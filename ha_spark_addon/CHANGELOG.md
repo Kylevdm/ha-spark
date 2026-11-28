@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.44.0
+
+- **Unavailable protection evidence raises a repair (#801).** On integration-owned sites, Home Assistant names the configured EV or dispatch evidence source and its entity when it stays unavailable or stale for 15 minutes, even when no hold exists. The repair clears when the source reports fresh evidence again or is removed from the integration options.
+- **Manual-refresh Octopus dispatches now update automatically (#802).** On integration-owned sites, ha-spark requests updated dispatches every five minutes while fresh evidence shows the car is plugged in or charging. It also refreshes after a change in charger status or plug state, with at least one minute between requests.
+- **Smart-charge purchases use the integration’s evidence options (#803).** On integration-owned sites, the add-on now checks the same EV and dispatch entities as the integration to verify that the car is drawing before buying battery charge. With dispatch handover enabled, `ha-spark health` warns if no fresh draw source is available. Both components move to API version 7; update them together.
+- **Dispatch holds can use the add-on’s Octopus schedule (#804).** If the Octopus entity hasn’t caught up, the integration can start or extend a hold when its own fresh evidence shows the EV is plugged in or drawing power. A corroborated dispatch also supports an opted-in hold handover; losing the add-on’s schedule does not release the hold early.
+
 ## 0.43.2
 
 - **Short smart-charge dispatches now charge the battery (#795).** With dispatch purchase handover on, a purchase needs the car drawing, but the half-hour plan ran before the charger started, so a 30-minute dispatch was never bought and longer ones lost their first half-hour. During a held dispatch the add-on now checks the charger each minute and re-plans once in that half-hour when the car starts drawing.
