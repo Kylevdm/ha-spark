@@ -1927,8 +1927,8 @@ get no daytime window; the plan names the refusal.
 **Dispatch purchase handover.** Off by default. Turn it on in the integration's
 **Options → Dispatch purchase handover** (native topologies only). It needs
 API version 6 on both sides; with an older add-on or integration the dispatch
-hold keeps refusing. The add-on proves the purchase only with API version 7
-(see the evidence settings above). When it is on, the plan buys from a started dispatch with
+hold keeps refusing. This add-on proves the purchase from the integration's
+evidence sources, which needs API version 7 (see the evidence settings above). When it is on, the plan buys from a started dispatch with
 the car drawing, as on an inverter without a coarse hold, and sends the window
 with its target SoC. The integration arms Slot 2 while the hold still has the
 power switch off, checks it by read-back, and only then turns the switch on. A forced charge window keeps the battery charging rather
