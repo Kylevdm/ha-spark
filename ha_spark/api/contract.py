@@ -14,15 +14,16 @@ so neither half can move a contract version alone.
 import math
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime, time
-from typing import Final
+from datetime import UTC, datetime, time, timedelta
+from typing import TYPE_CHECKING, Final
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
 from ha_spark import __version__
 from ha_spark.api.plan_status import PlanStatus, resolve
-from ha_spark.api.snapshot_v4 import SnapshotV4
+from ha_spark.api.snapshot_v4 import EVIDENCE_SOURCES, Evidence, SnapshotV4
 from ha_spark.api.topology_intake import MajorLoadReading, SupplyGuardBlock
 from ha_spark.authority import AuthorityState, HoldRecord
 from ha_spark.config import Settings
@@ -35,8 +36,11 @@ from ha_spark.energy.topology import MajorLoadObservation
 from ha_spark.energy.topology_record import LoadedTopology
 from ha_spark.energy.v2l import V2LSession, delivered_fraction, savings
 
-API_VERSION: Final = 6
-SUPPORTED_API_VERSIONS: Final = frozenset({1, 2, 3, 4, 5, 6})
+if TYPE_CHECKING:
+    from ha_spark.energy.plan_run import PlanRun
+
+API_VERSION: Final = 7
+SUPPORTED_API_VERSIONS: Final = frozenset({1, 2, 3, 4, 5, 6, 7})
 
 
 class SiteSnapshot(BaseModel):
@@ -103,6 +107,16 @@ def dispatch_handover(link: IntegrationLink | None) -> bool:
             and snapshot.dispatch_handover is True)
 
 
+def snapshot_evidence(link: IntegrationLink | None, now: datetime) -> Evidence | None:
+    """Read evidence options only from a current integration-owned v7 snapshot."""
+    if (link is None or link.skew or link.snapshot is None or link.snapshot.api_version < 7
+            or link.received_at is None or not 0 <= (now - link.received_at).total_seconds() <= 90
+            or abs((now - link.snapshot.sent_at).total_seconds()) > 300
+            or link.v4 is None or link.v4.owner != "integration" or link.v4.evidence_reason):
+        return None
+    return link.v4.evidence
+
+
 def snapshot_acceptable(
     previous: IntegrationLink, snapshot: SiteSnapshot, now: datetime,
     *, paired_site: str | None = None, v4: SnapshotV4 | None = None,
@@ -162,7 +176,7 @@ def link_view(link: IntegrationLink, now: datetime) -> dict[str, object]:
         "evidence": {
             key: {"validity": source.validity, "age_s": source.age_s,
                   "max_age_s": source.max_age_s, "via_sibling": source.via_sibling}
-            for key in type(link.v4.evidence).model_fields
+            for key in EVIDENCE_SOURCES
             if (source := getattr(link.v4.evidence, key)) is not None
             and source.source == "entity"
         } if (link.v4 is not None and link.v4.owner == "integration"
@@ -210,9 +224,9 @@ def plan_summary(
     soc_observation_ok: bool = False, session: V2LSession | None = None,
     settings: Settings | None = None, authority: AuthorityInputs | None = None,
     guard_limited: bool = False, topology: LoadedTopology | None = None,
-    export_acks: Iterable[str] = (),
+    export_acks: Iterable[str] = (), plan_run: "PlanRun | None" = None,
 ) -> dict[str, object]:
-    """Project the envelope and allowlisted display numbers for the request's api_version."""
+    """Project the envelope, display numbers and versioned dispatch evidence."""
     result: dict[str, object] = {
         "api_version": api_version,
         "release_version": __version__,
@@ -268,7 +282,35 @@ def plan_summary(
                              if topology is not None and topology.topology is not None else ())
         }
         result["export_acks"] = list(export_acks)
+    if api_version >= 7:
+        result["addon_dispatches"] = _addon_dispatches(settings, plan_run)
     return result
+
+
+def _addon_dispatches(settings: Settings | None, run: "PlanRun | None") -> dict[str, object] | None:
+    if settings is None or settings.tariff_provider != "octopus_intelligent" or run is None:
+        return None
+    inputs = run.inputs
+    report = inputs.evidence_freshness.get("octopus_dispatch")
+    fetched_at = _instant(report.own_reported_at) if report is not None else None
+    if not inputs.dispatches_trusted or fetched_at is None or inputs.now is None:
+        return None
+    geometry = inputs.geometry or compute_horizon_geometry(
+        inputs.now, run.cfg.window_start, run.cfg.window_end,
+        run.tz if isinstance(run.tz, ZoneInfo) else load_timezone(settings.timezone),
+    )
+    windows = [w for w in inputs.unrated_dispatches
+               if w.start < geometry.horizon_end and w.end > geometry.horizon_start]
+    # Validate the source window before clipping can hide an implausible one.
+    if any(not timedelta(0) < w.end - w.start <= timedelta(hours=12) for w in windows):
+        return None
+    clipped = sorted(
+        (max(w.start, geometry.horizon_start), min(w.end, geometry.horizon_end))
+        for w in windows
+    )[:16]
+    return {"fetched_at": fetched_at, "windows": [
+        {"start": start.isoformat(), "end": end.isoformat()} for start, end in clipped
+    ]}
 
 
 _RAW_STATE_STATUSES: Final = {

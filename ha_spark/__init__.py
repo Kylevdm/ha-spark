@@ -1,3 +1,3 @@
 """ha-spark: a local-first natural-language home automation agent for Home Assistant."""
 
-__version__ = "0.43.2"
+__version__ = "0.44.0"
