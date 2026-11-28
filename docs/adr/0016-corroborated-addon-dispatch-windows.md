@@ -29,14 +29,14 @@ when its own evidence corroborates it.
   read's `fetched_at`, at most 16, within the planning horizon. An untrusted
   read sends `null` (unknown), never an empty list.
 - **Validation.** Aware timestamps, `end > start`, at most 12 h long,
-  `fetched_at` not in the future and no older than the add-on's
-  `octopus_dispatch_max_age_seconds` default (45 min), on a counted, current
+  `fetched_at` no more than 60 s in the future (clock skew) and no older
+  than the add-on's `octopus_dispatch_max_age_seconds` default (45 min), on a counted, current
   heartbeat. Anything else is ignored.
 - **Corroboration.** A window counts only while it is active and the
   integration's own fresh evidence positively shows the car: EV status
   drawing (`charging`, `boosting`, `delivering`), EV power at least 1.4 kW,
-  residual grid import at least 3 kW, or the plug connected. "Not
-  contradicted" is not enough: `dispatch_kept`'s default-keep branch does not
+  or the plug connected. Residual grid import does not corroborate an add-on
+  window. "Not contradicted" is not enough: `dispatch_kept`'s default-keep branch does not
   admit an add-on window.
 - **Add only.** A corroborated add-on window can start or extend a dispatch
   hold, and counts as the live trusted dispatch for the handover (ADR-0015).

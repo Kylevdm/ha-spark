@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING
 
 from homeassistant.core import callback
 
+from .const import DOMAIN
+
 if TYPE_CHECKING:
     from .coordinator import SparkCoordinator
 
@@ -18,7 +20,9 @@ _SERVICE = "refresh_intelligent_dispatches"
 class DispatchRefresh:
     def __init__(self, coordinator: "SparkCoordinator") -> None:
         self._coordinator = coordinator
-        self._last_call: float | None = None
+        # Kept across an entry reload so a reload never bypasses the cooldown.
+        self._calls: dict[str, float] = coordinator.hass.data.setdefault(
+            f"{DOMAIN}.dispatch_refresh_last", {})
         self._ev_values: dict[str, str] = {}
         self._ev_changed = False
         self._task: asyncio.Task[None] | None = None
@@ -64,7 +68,8 @@ class DispatchRefresh:
         if self._task is not None and not self._task.done():
             return
         interval = 60 if self._ev_changed else 300
-        if self._last_call is not None and monotonic() - self._last_call < interval:
+        last_call = self._calls.get(c.entry.entry_id)
+        if last_call is not None and monotonic() - last_call < interval:
             return
         self._task = c.entry.async_create_background_task(
             c.hass, self._async_refresh(dispatch.entity_id), "Octopus dispatch refresh",
@@ -75,7 +80,7 @@ class DispatchRefresh:
         c = self._coordinator
         if not c.ownership.verified or c.ownership.owner != "integration":
             return
-        self._last_call = monotonic()
+        self._calls[c.entry.entry_id] = monotonic()
         self._ev_changed = False
         try:
             async with asyncio.timeout(20):

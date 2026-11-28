@@ -297,7 +297,12 @@ class NativeHolds:
             elif dispatch_end is not None or backed is not None:
                 # A backed hold lasts at least to its add-on window's end; the
                 # entity may still correct its own end within that.
-                end = max(e for e in (dispatch_end, backed) if e is not None)
+                ends = [e for e in (dispatch_end, backed) if e is not None]
+                if not evidence.dispatch_trusted and h.trusted_end is not None:
+                    # Untrusted entity: add-on windows only extend, never
+                    # shorten, the last trusted end (ADR-0016).
+                    ends.append(h.trusted_end)
+                end = max(ends)
                 h = h.model_copy(update={"pending_release": False, "trusted_end": end})
             else:
                 # Unknown evidence re-arms an unfinished release until the last trusted end.

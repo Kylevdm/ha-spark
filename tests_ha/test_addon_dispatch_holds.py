@@ -273,3 +273,31 @@ async def test_backing_needs_a_dispatch_hold(held_site: SparkCoordinator) -> Non
     inverter = next(iter(c.native.inverters.values()))
     assert c.holds._backed_end(inverter, NOW, evidence, ()) is None
     assert not c.holds.addon_backed
+
+
+async def test_an_unavailable_entity_keeps_its_longer_end_over_a_shorter_addon_window(
+    held_site: SparkCoordinator, native_transport: FakeSolisDevice,
+    aioclient_mock: AiohttpClientMocker, freezer: FrozenDateTimeFactory,
+) -> None:
+    # The entity holds to 17:00 then goes unavailable while a corroborated
+    # Kraken window ends at 14:30: the hold keeps 17:00 (ADR-0016 add only).
+    c = held_site
+    block = fixture("addon_dispatches")
+    addon_end = datetime.fromisoformat(block["windows"][0]["end"])
+    entity_end = NOW.replace(hour=17)
+    assert addon_end < entity_end
+    report_car(c, "EV Connected")
+    report_dispatch(c, entity_end)
+    await heartbeat(c, aioclient_mock, block)
+    await tick(c)
+    c.hass.states.async_set("binary_sensor.dispatch", "unavailable")
+    await tick(c)
+    assert c.authority.state is not None
+    (hold,) = c.authority.state.holds
+    assert hold.trusted_end == entity_end
+    freezer.move_to(addon_end + timedelta(minutes=1))
+    report_car(c, "EV Connected")
+    c.hass.states.async_set("binary_sensor.dispatch", "unavailable")
+    await tick(c)
+    assert c.authority.state is not None and c.authority.state.holds
+    assert native_transport.holding[43007] == 222

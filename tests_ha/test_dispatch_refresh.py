@@ -10,6 +10,7 @@ from homeassistant.helpers.event import EventStateChangedData, async_track_state
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
 from custom_components.ha_spark.coordinator import SparkCoordinator
+from custom_components.ha_spark.dispatch_refresh import DispatchRefresh
 from tests_ha.test_native_holds import hass_config_dir, hass_storage, held_site  # noqa: F401
 
 DISPATCH = "binary_sensor.dispatch"
@@ -201,3 +202,19 @@ async def test_slow_dispatch_refresh_times_out_without_delaying_hold(
         unsub()
         # Let the timeout run at teardown even if an assertion failed.
         freezer.tick(timedelta(seconds=30))
+
+
+async def test_a_reload_keeps_the_refresh_cooldown(
+    refresh_site: SparkCoordinator, refresh_calls: list[dict[str, Any]], freezer: Any,
+) -> None:
+    c = refresh_site
+    c.control.startup_complete = False
+    c.hass.states.async_set("sensor.plug", "EV connected")
+    await tick(c, freezer)
+    assert len(refresh_calls) == 1
+    # A fresh refresher, as an entry reload builds, still honours the floor.
+    reloaded = DispatchRefresh(c)
+    freezer.tick(timedelta(seconds=30))
+    reloaded.async_tick(datetime.now(UTC))
+    await c.hass.async_block_till_done(wait_background_tasks=True)
+    assert len(refresh_calls) == 1

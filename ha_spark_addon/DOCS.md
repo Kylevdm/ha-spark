@@ -182,7 +182,10 @@ sign. Set each configured source's `*_max_age_s`. Continue to Site topology
 and **Save topology** to apply the evidence draft. On a site the integration
 controls, the add-on uses these same sources to prove a started dispatch is
 charging the car before it plans a dispatch purchase; its own copies of these
-settings are ignored there, and `ha-spark health` says which are in effect. A
+settings are ignored there, and `ha-spark health` says which are in effect.
+This needs API version 7 on both sides: with an older integration the add-on
+proves no dispatch purchase. With dispatch handover on and no fresh draw
+source (EV status, EV power or grid import), `ha-spark health` warns. A
 configured source that stays unavailable or stale for 15 minutes raises a
 repair naming it.
 
@@ -1924,7 +1927,8 @@ get no daytime window; the plan names the refusal.
 **Dispatch purchase handover.** Off by default. Turn it on in the integration's
 **Options → Dispatch purchase handover** (native topologies only). It needs
 API version 6 on both sides; with an older add-on or integration the dispatch
-hold keeps refusing. When it is on, the plan buys from a started dispatch with
+hold keeps refusing. The add-on proves the purchase only with API version 7
+(see the evidence settings above). When it is on, the plan buys from a started dispatch with
 the car drawing, as on an inverter without a coarse hold, and sends the window
 with its target SoC. The integration arms Slot 2 while the hold still has the
 power switch off, checks it by read-back, and only then turns the switch on. A forced charge window keeps the battery charging rather
