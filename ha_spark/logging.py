@@ -19,6 +19,8 @@ def setup_logging(level: str = "INFO") -> None:
     # websockets' DEBUG trace logs every frame, including HA's auth message
     # with its access token and raw HA error objects.
     logging.getLogger("websockets").setLevel(logging.INFO)
+    # aiosqlite's DEBUG trace logs SQL statements and their bound parameters.
+    logging.getLogger("aiosqlite").setLevel(logging.INFO)
     if _CONFIGURED:
         logging.getLogger().setLevel(level.upper())
         return

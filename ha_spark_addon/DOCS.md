@@ -400,8 +400,9 @@ is `validation unknown`, also a warning. A native inverter with a nonempty
 `solis_control_hub` is `inconsistent` and fails that check. Resolve repairs and
 restore the channel rather than treating unknown as validated. **Happy Hour**
 reports the Weekend Happy Hour booking source: `disabled`, `not configured`
-(naming the missing setting), a failed read as a warning (no Happy Hour is
-planned), `no booking`, or each booked hour's date and start-end times on the
+(naming the missing setting), a failed read as a warning naming the failed
+step, such as `auth rejected`, `query HTTP 503` or `schema drift` (no Happy
+Hour is planned), `no booking`, or each booked hour's date and start-end times on the
 household clock. Each booking shows the remaining allowance when underway,
 or whether and when a baseline was saved before it starts. If the counter is
 unusable, the row shows `allowance unusable: <reason>` and the booking uses the
