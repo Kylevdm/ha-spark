@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.44.2
+
+- **Weekend Happy Hours are read again, for real this time.** 0.44.1 fixed where the token comes from, but Octopus's backend endpoint also accepts the token only without the `JWT` prefix, so reads still failed. ha-spark now sends it the way the Octopus integration does.
+
 ## 0.44.1
 
 - **Weekend Happy Hours are read again.** Octopus's backend endpoint stopped offering the token exchange, so every Happy Hour read failed and no booked Happy Hour was planned. ha-spark now gets its Octopus token from the public API, as the other Octopus reads do, and sends only the booking query to the backend endpoint.
