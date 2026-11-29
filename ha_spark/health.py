@@ -13,7 +13,7 @@ import asyncio
 import math
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, datetime, time, timedelta, tzinfo
 from enum import Enum
 from pathlib import Path
 from uuid import UUID
@@ -53,9 +53,8 @@ from ha_spark.energy.octopus import (
 from ha_spark.energy.planner import LIMITS_UNAVAILABLE_REASON
 from ha_spark.energy.profile import history_coverage
 from ha_spark.energy.session_allowance import (
+    AllowanceOutcome,
     SessionAllowanceCounter,
-    allowance_source_identity,
-    max_plausible_import_kw,
     read_grid_import,
 )
 from ha_spark.energy.soc_integrity import SocStatus
@@ -568,32 +567,39 @@ async def check_export_event_provider(settings: Settings) -> CheckResult:
     )
 
 
-async def _happy_hour_allowance_note(
-    settings: Settings, bookings: tuple[HappyHourBooking, ...], now: datetime,
-) -> str | None:
-    """Name why a booking's import allowance cannot be counted, or ``None`` if usable."""
+async def _happy_hour_allowance_notes(
+    settings: Settings, bookings: tuple[HappyHourBooking, ...], now: datetime, tz: tzinfo,
+) -> list[str]:
+    """Report each booking's allowance or saved-baseline status without writing."""
     sessions = tuple(
         FreeSession("happy_hour", booking.event_id, booking.start, booking.end)
         for booking in bookings if booking.end > now
     )
     if not sessions:
-        return None
+        return []
     try:
         async with HomeAssistantRest(
             settings.ha_rest_url, settings.auth_token, timeout=settings.ha_timeout,
         ) as rest:
             grid_import = await read_grid_import(settings, rest, now)
-        outcome = await SessionAllowanceCounter(
-            settings.db_path,
-            identity=allowance_source_identity(settings),
-            max_jump_kw=max_plausible_import_kw(settings),
-        ).inspect(
+        outcome = await SessionAllowanceCounter.from_settings(settings).inspect(
             sessions, reading=grid_import.reading, reason=grid_import.reason, now=now,
         )
     except Exception as exc:  # noqa: BLE001 - a diagnostic must never abort health
-        return f"allowance unusable: counter read failed ({type(exc).__name__})"
-    reason = outcome.reason or next(iter(outcome.session_reasons.values()), None)
-    return f"allowance unusable: {reason}" if reason else None
+        outcome = AllowanceOutcome(reason=f"counter read failed ({type(exc).__name__})")
+    notes = []
+    for session in sessions:
+        reason = outcome.session_reasons.get(session.session_id) or outcome.reason
+        if reason:
+            status = f"allowance unusable: {reason}"
+        elif now >= session.start:
+            status = f"underway: {outcome.remaining_kwh[session.session_id]:.2f} kWh remaining"
+        elif (baseline := outcome.baseline_at.get(session.session_id)) is not None:
+            status = f"baseline saved at {baseline.astimezone(tz):%Y-%m-%d %H:%M}"
+        else:
+            status = "no baseline yet"
+        notes.append(f"{session.start.astimezone(tz):%Y-%m-%d %H:%M}: {status}")
+    return notes
 
 
 async def check_happy_hour(settings: Settings) -> CheckResult:
@@ -625,11 +631,9 @@ async def check_happy_hour(settings: Settings) -> CheckResult:
         for booking in reading.bookings
     )
     detail = f"booked: {times}"
-    note = await _happy_hour_allowance_note(
-        settings, reading.bookings, datetime.now(UTC),
-    )
-    if note:
-        detail += f"; {note}"
+    notes = await _happy_hour_allowance_notes(settings, reading.bookings, datetime.now(UTC), tz)
+    if notes:
+        detail += "; " + "; ".join(notes)
     return CheckResult("Happy Hour", Status.OK, detail)
 
 

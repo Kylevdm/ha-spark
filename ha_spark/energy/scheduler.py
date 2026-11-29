@@ -157,7 +157,7 @@ from ha_spark.energy.horizon import HorizonGeometry
 from ha_spark.energy.ledger import ForecastLedger
 from ha_spark.energy.ledger_backfill import backfill_energy_ledger
 from ha_spark.energy.meter_pull import MeterPullOutcome, pull_meter_history
-from ha_spark.energy.models import ChargeIntent, ChargePlan, DispatchSlot, LoadForecast
+from ha_spark.energy.models import ChargeIntent, ChargePlan, DispatchSlot, FreeSession, LoadForecast
 from ha_spark.energy.native_export_notices import notify_export_transitions
 from ha_spark.energy.plan_run import PlanRun, StoredPlanRun, current_plan
 from ha_spark.energy.publish import plan_to_payload
@@ -171,6 +171,7 @@ from ha_spark.energy.readiness_ledger import (
 )
 from ha_spark.energy.readiness_measurements import RETRY_DELAY, record_closed_days
 from ha_spark.energy.report import format_plan
+from ha_spark.energy.session_allowance import SessionAllowanceCounter, read_grid_import
 from ha_spark.energy.soc_integrity import SocMeasurement, SocStatus
 from ha_spark.energy.soc_monitor import SocMonitor, SocMonitorSnapshot, observe_soc
 from ha_spark.energy.solar_forecasts import SolarForecastStore
@@ -207,7 +208,8 @@ log = get_logger(__name__)
 
 # How often the signal sampler records occupancy/heat-pump/temperature signals.
 SIGNAL_SAMPLE_INTERVAL = timedelta(minutes=30)
-
+# Sample the Happy Hour meter in this window before a cached booking starts.
+BASELINE_SAMPLE_LEAD = timedelta(minutes=10)
 
 REPLAN_INTERVAL = timedelta(minutes=30)
 
@@ -471,6 +473,46 @@ async def _record_evening_forecast(settings: Settings, run: PlanRun, source: Sol
         log.warning("Recording evening-plan solar forecast failed")
 
 
+def _log_happy_hour_misses(run: PlanRun) -> None:
+    inputs = run.inputs
+    if (now := getattr(inputs, "now", None)) is None or not inputs.happy_hour_trusted:
+        return
+    geometry = inputs.geometry_for(run.cfg)
+    tz = run.tz or now.tzinfo
+    now = now.astimezone(UTC)
+    view = run.plan.view
+    projected_soc = {point.at: point.soc_pct for point in view.soc} if view and view.soc else {}
+    bought = {
+        p.session_id for p in run.plan.daytime_purchases
+        if p.overlay == "happy_hour" and not p.refused and p.energy_kwh > 0
+    }
+    for session in inputs.free_sessions:
+        if session.kind != "happy_hour" or session.session_id in bought:
+            continue
+        start, end = session.start.astimezone(UTC), session.end.astimezone(UTC)
+        in_horizon = (geometry is not None
+                      and start < geometry.horizon_end and end > geometry.horizon_start)
+        if end <= now or (start > now and not in_horizon):
+            continue
+        reason = (inputs.happy_hour_session_reasons.get(session.session_id)
+                  or inputs.happy_hour_source_reason)
+        if reason is None:
+            soc_at_start = projected_soc.get(max(now, start), inputs.soc_now)
+            if inputs.happy_hour_remaining_kwh.get(session.session_id, 0) <= 0:
+                reason = "no remaining session allowance"
+            elif not inputs.soc.ok:
+                reason = "SoC is untrusted"
+            elif soc_at_start >= run.cfg.target_cap:
+                reason = "no headroom (SoC at or above the target cap)"
+            else:
+                reason = "no purchase fits the planned tariff and charge limits"
+        log.info(
+            "Happy Hour %s–%s: no purchase; %s",
+            start.astimezone(tz).strftime("%Y-%m-%d %H:%M"),
+            end.astimezone(tz).strftime("%H:%M"), reason,
+        )
+
+
 async def run_once(
     settings: Settings,
     *,
@@ -547,6 +589,7 @@ async def run_once(
                 for_logging=True,
             ),
         )
+        _log_happy_hour_misses(run)
         intent = plan.charge_intent
         assert intent is not None  # planner always sets it
         device = (
@@ -712,6 +755,24 @@ async def _run_derived_rerive(settings: Settings) -> None:
         )
     for note in result.degradation:
         log.info("Derived base-load rerive: %s", note)
+
+
+async def _sample_happy_hour_baselines(
+    settings: Settings, sessions: tuple[FreeSession, ...], now: datetime,
+) -> None:
+    """Read the counter only; the booking evidence came from the last gather."""
+    try:
+        async with HomeAssistantRest(
+            settings.ha_rest_url, settings.auth_token, timeout=settings.ha_timeout,
+        ) as rest:
+            meter = await read_grid_import(settings, rest, now)
+        if meter.reason is not None:
+            log.debug("Happy Hour baseline sample unavailable: %s", meter.reason)
+        await SessionAllowanceCounter.from_settings(settings).update(
+            sessions, reading=meter.reading, reason=meter.reason, now=now,
+        )
+    except Exception:  # noqa: BLE001 - sampling must never break the control loop
+        log.warning("Happy Hour baseline sampling failed; will retry next tick")
 
 
 async def sample_signals(settings: Settings, now: datetime) -> None:
@@ -2151,6 +2212,7 @@ async def _run_paired(
     last_readiness_slot: datetime | None = None
     readiness_evaluated: date | None = None
     readiness_task: asyncio.Task[None] | None = None
+    baseline_sessions: tuple[FreeSession, ...] = ()
     ledger_task: asyncio.Task[None] | None = None
     backfill_task: asyncio.Task[bool] | None = None
     backfill_retry_at: datetime | None = None
@@ -2242,6 +2304,7 @@ async def _run_paired(
                     monitor.invalidate_fallback_confirmation()
                 # Never reuse a previous plan's command across a hot reload.
                 last_plan = None
+                baseline_sessions = ()
                 last_revision = None
                 last_applied_plan = None
                 last_trusted_holds = None
@@ -2505,6 +2568,12 @@ async def _run_paired(
                             recovery_retry_not_before = now + RECOVERY_RETRY_DELAY
                     replanned = True
                     state.set_plan(plan, result.plan_run)
+                    gathered = result.plan_run.run.inputs if result.plan_run is not None else None
+                    baseline_sessions = (
+                        tuple(s for s in gathered.free_sessions if s.kind == "happy_hour")
+                        if gathered is not None and getattr(gathered, "happy_hour_trusted", False)
+                        else ()
+                    )
                     last_run_slot = _slot_start(now)
                     last_plan = plan
                     last_revision = result.revision
@@ -2628,6 +2697,14 @@ async def _run_paired(
             # Recorder and notice I/O must never delay the next protection tick.
             if readiness_task is None or readiness_task.done():
                 readiness_task = asyncio.create_task(record_readiness(settings, now))
+            # Awaited, not a task: a sample committed after the next gather's
+            # newer report would latch the booking as "report time went backwards".
+            # One bounded HA read (ha_timeout), like the signal sampler below.
+            if any(
+                timedelta(0) < session.start.astimezone(UTC) - now.astimezone(UTC)
+                <= BASELINE_SAMPLE_LEAD for session in baseline_sessions
+            ):
+                await _sample_happy_hour_baselines(settings, baseline_sessions, now)
             if last_signal_at is None or now - last_signal_at >= SIGNAL_SAMPLE_INTERVAL:
                 try:
                     await sample_signals(settings, now)

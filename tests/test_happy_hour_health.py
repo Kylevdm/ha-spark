@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
@@ -12,7 +13,11 @@ import httpx
 import pytest
 import respx
 
+from ha_spark import health
 from ha_spark.config import Settings
+from ha_spark.energy import octopus
+from ha_spark.energy.models import FreeSession
+from ha_spark.energy.session_allowance import GridImport, SessionAllowanceCounter
 from ha_spark.health import Status, check_happy_hour
 from tests.octopus_helpers import token_response
 
@@ -142,6 +147,56 @@ async def test_booked_lists_times_on_the_household_clock() -> None:
     for when in expected:
         assert when in row.detail
     assert "8066" not in row.detail  # event ids stay out of the detail
+
+
+@pytest.mark.parametrize("seed_underway", [True, False])
+@respx.mock
+async def test_health_names_the_status_of_each_booking(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seed_underway: bool,
+) -> None:
+    start = datetime(2026, 6, 13, 10, tzinfo=UTC)
+    now = start + timedelta(minutes=40)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> datetime:
+            return now.astimezone(tz)
+
+    monkeypatch.setattr(health, "datetime", Clock)
+    # Keep the supplier parser's clock aligned with the fixed health time.
+    monkeypatch.setattr(octopus, "datetime", Clock)
+    settings = _settings(
+        ha_url="http://ha.test", ha_token="private", db_path=str(tmp_path / "db"),
+        happy_hour_import_entity="sensor.smart_import",
+    )
+    hours = [start + timedelta(hours=i) for i in range(4)]
+    _mock([token_response(), _reply([
+        _event(8066 + i, hours[i], hours[i + 1]) for i in range(3)
+    ])])
+    meter = respx.get("http://ha.test/api/states/sensor.smart_import")
+    meter.respond(200, json={
+        "entity_id": "sensor.smart_import", "state": "104", "last_reported": now.isoformat(),
+        "attributes": {"unit_of_measurement": "kWh"},
+    })
+    counter = SessionAllowanceCounter.from_settings(settings)
+    if seed_underway:
+        await counter.update(
+            [FreeSession("happy_hour", "8066", hours[0], hours[1])],
+            reading=GridImport(100, start), reason=None, now=start,
+        )
+    saved = start + timedelta(minutes=30)
+    await counter.update(
+        [FreeSession("happy_hour", "8067", hours[1], hours[2])],
+        reading=GridImport(103, saved), reason=None, now=saved,
+    )
+    row = await check_happy_hour(settings)
+    status = ("underway: 12.00 kWh remaining" if seed_underway
+              else "allowance unusable: no trustworthy start baseline")
+    assert f"2026-06-13 11:00: {status}" in row.detail
+    assert "2026-06-13 12:00: baseline saved at 2026-06-13 11:30" in row.detail
+    assert "2026-06-13 13:00: no baseline yet" in row.detail
+    assert "sensor.smart_import" not in row.detail
+    assert "8066" not in row.detail
 
 
 @respx.mock
