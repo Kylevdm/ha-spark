@@ -280,18 +280,18 @@ def test_history_day_range_hour_buckets_keep_dst_days_real(tmp_path, monkeypatch
 
 def test_history_repeated_midnight_starts_at_the_first_one(tmp_path, monkeypatch):
     havana = ZoneInfo("America/Havana")
-    # 00:40 in the second occurrence of the repeated midnight hour.
-    frozen = datetime(2026, 11, 1, 5, 40, tzinfo=UTC).astimezone(havana)
+    # Use Havana's historical 2025 fall-back: 00:40 in the second midnight hour.
+    frozen = datetime(2025, 11, 2, 5, 40, tzinfo=UTC).astimezone(havana)
     assert frozen.fold == 1
     _frozen_server_clock(monkeypatch, frozen)
     with owner_client(_state(tmp_path, timezone="America/Havana")) as client:
         response = client.get("/api/history", params={
-            "resolution": "slot", "from": "2026-11-01T00:00:00-04:00",
+            "resolution": "slot", "from": "2025-11-02T00:00:00-04:00",
             "to": frozen.isoformat(),
         })
     assert response.status_code == 200
     starts = [b["start"] for b in response.json()["buckets"]]
-    assert starts[0] == "2026-11-01T00:00:00-04:00"
+    assert starts[0] == "2025-11-02T00:00:00-04:00"
     assert len(starts) == 4  # both occurrences of the repeated hour
 
 
