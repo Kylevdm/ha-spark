@@ -159,13 +159,15 @@ def _daytime_window(intent: ChargeIntent) -> tuple[datetime, datetime, float, fl
 
 def _daytime_bank_a(window: tuple[datetime, datetime, float, float], settings: Settings,
                     voltage_v: float, limit_a: float) -> float:
-    """Bank current that buys the window's energy evenly, never above the bank limit."""
+    """Buy energy evenly, or keep a zero-energy hold in charge mode at the bank limit."""
     start, end, energy, _target = window
     hours = (end - start).total_seconds() / 3600
     eff = settings.charge_efficiency if settings.charge_efficiency > 0 else 1.0
     if hours <= 0 or voltage_v <= 0:
         return 0.0
-    return min(limit_a, max(0.0, energy) / eff * 1000 / (hours * voltage_v))
+    if energy <= 0:
+        return limit_a
+    return min(limit_a, energy / eff * 1000 / (hours * voltage_v))
 
 
 def _export_intent(

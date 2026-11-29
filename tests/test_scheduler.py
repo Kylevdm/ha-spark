@@ -1299,8 +1299,10 @@ async def test_minute_ticks_arm_on_the_hour_happy_hour_before_first_plan(
 
 
 @pytest.mark.parametrize("source_failure", [False, True])
+@pytest.mark.parametrize("third_energy", [0.0, 1.0])
 async def test_run_once_logs_each_missed_happy_hour(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, source_failure: bool,
+    third_energy: float,
 ) -> None:
     settings = Settings(ha_url="http://ha.test", ha_token="t")
     caplog.set_level(logging.INFO, logger=scheduler.__name__)
@@ -1308,7 +1310,7 @@ async def test_run_once_logs_each_missed_happy_hour(
     hour = timedelta(hours=1)
     sessions = tuple(FreeSession("happy_hour", f"private-id-{i}", start + i * hour,
                                  start + (i + 1) * hour) for i in range(3))
-    plan = _plan_at(90.0)
+    plan = _plan_at(100.0)
     cfg = replace(sources.build_config(settings, settings.battery_voltage_v), target_cap=90.0)
     inputs = PlannerInputs(
         soc=plan.soc, solar_tomorrow_kwh=0, predicted_home_load_kwh=24,
@@ -1319,10 +1321,10 @@ async def test_run_once_logs_each_missed_happy_hour(
             sessions[0].session_id: "no trustworthy start baseline",
         },
     )
-    # A purchase in the third booking suppresses its miss line.
+    # A fill or a zero-energy hold in the third booking suppresses its miss line.
     plan = replace(plan, daytime_purchases=(DaytimePurchase(
         (4, 5), start + 2 * hour, start + 2.5 * hour, "happy_hour", "booked",
-        sessions[2].session_id, 0.0, 1.0, "purchase",
+        sessions[2].session_id, 0.0, third_energy, "admitted purchase",
     ),))
     _patch_run_once_io(monkeypatch, plan, _AmpsDevice({90.0: 0}, 50.0))
     monkeypatch.setattr(scheduler, "current_plan", AsyncMock(return_value=PlanRun(
@@ -1334,7 +1336,7 @@ async def test_run_once_logs_each_missed_happy_hour(
     first = ("grid import entity is unreadable" if source_failure
              else "no trustworthy start baseline")
     second = ("grid import entity is unreadable" if source_failure
-              else "no headroom (SoC at or above the target cap)")
+              else "no headroom (battery full)")
     assert lines == [
         f"Happy Hour 2026-06-13 11:00–12:00: no purchase; {first}",
         f"Happy Hour 2026-06-13 12:00–13:00: no purchase; {second}",

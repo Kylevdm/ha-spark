@@ -47,6 +47,18 @@ def test_free_session_fills_cap_and_shrinks_next_overnight():
     assert max(point.soc_pct for point in plan.view.soc) == pytest.approx(config.target_cap)
 
 
+@pytest.mark.parametrize("start_soc", [90, 97, 100])
+def test_free_electricity_does_not_fill_above_cap_or_send_a_hold(start_soc):
+    config = cfg(strategy="fill")
+    now = datetime(2026, 1, 12, 12, tzinfo=LONDON)
+    inputs = slot_inputs(now, config, free_sessions=(
+        FreeSession("free_electricity", "x", now, now + timedelta(hours=1)),
+    ))
+    plan = planned(replace(inputs, soc=_soc(start_soc)), config)
+    assert plan.daytime_purchases == ()
+    assert plan.charge_intent.daytime_windows == ()
+
+
 def test_morning_shortfall_uses_live_soc_not_a_planned_purchase():
     config = cfg(capacity_kwh=20, buffer_pct=0)
     now = datetime(2026, 1, 12, 5, 40, tzinfo=LONDON)

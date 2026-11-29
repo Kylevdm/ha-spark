@@ -1899,7 +1899,8 @@ the latest report must be at most 10 minutes old. An unset, unreadable, stale,
 backwards or implausible reading falls back to the ordinary tariff. Changing
 meters invalidates saved baselines. The **Happy Hour** health row shows each
 booking's baseline status, remaining allowance or failure reason. The plan log
-reports when a booking buys nothing. Free Electricity has no cap.
+reports when a booking neither charges nor keeps the battery full. Free
+Electricity has no session allowance.
 
 **Import-price overlay.** Each slot has one winner: holds, then Axle export
 events, then negative explicit prices, then Free Electricity, then Happy Hour.
@@ -1912,11 +1913,15 @@ off-peak rate for its remaining time. A planned dispatch or a live dispatch
 flag alone does not buy.
 
 **Daytime purchase.** The planner charges towards the target cap within the
-device, bank and site limits and the major-load reserve. The next overnight
-purchase shrinks by what was bought, not by an anticipated free session. On a
-coarse-hold inverter such as Solis, a purchase inside an EV or dispatch hold is
-kept as a refused diagnostic naming the hold. It sends no dated charge window
-and leaves the overnight purchase unchanged. The one exception is a started
+device, bank and site limits and the major-load reserve. A booked Happy Hour
+can fill to 100%, above the target cap. If the battery is already full and
+allowance and charging capacity remain, the dated window keeps it from
+discharging so the house runs on free grid import. Once a plan tick sees the
+allowance is exhausted, it stops requesting that window. The next overnight
+purchase shrinks by the energy the battery gains or keeps, not by an anticipated
+free session. On a coarse-hold inverter such as Solis, a purchase inside an EV
+or dispatch hold is kept as a refused diagnostic naming the hold. It sends no
+dated charge window and leaves the overnight purchase unchanged. The one exception is a started
 dispatch purchase under the dispatch purchase handover below.
 
 **Native Solis actuation only.** On an integration-owned native Solis site in

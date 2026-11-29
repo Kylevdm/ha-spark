@@ -1,0 +1,1 @@
+- Booked Happy Hours can fill the battery to 100% and keep it full while the house runs on free grid import.

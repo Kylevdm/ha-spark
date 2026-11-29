@@ -482,12 +482,12 @@ def _log_happy_hour_misses(run: PlanRun) -> None:
     now = now.astimezone(UTC)
     view = run.plan.view
     projected_soc = {point.at: point.soc_pct for point in view.soc} if view and view.soc else {}
-    bought = {
+    handled = {
         p.session_id for p in run.plan.daytime_purchases
-        if p.overlay == "happy_hour" and not p.refused and p.energy_kwh > 0
+        if p.overlay == "happy_hour" and not p.refused
     }
     for session in inputs.free_sessions:
-        if session.kind != "happy_hour" or session.session_id in bought:
+        if session.kind != "happy_hour" or session.session_id in handled:
             continue
         start, end = session.start.astimezone(UTC), session.end.astimezone(UTC)
         in_horizon = (geometry is not None
@@ -502,8 +502,8 @@ def _log_happy_hour_misses(run: PlanRun) -> None:
                 reason = "no remaining session allowance"
             elif not inputs.soc.ok:
                 reason = "SoC is untrusted"
-            elif soc_at_start >= run.cfg.target_cap:
-                reason = "no headroom (SoC at or above the target cap)"
+            elif soc_at_start >= 100.0:
+                reason = "no headroom (battery full)"
             else:
                 reason = "no purchase fits the planned tariff and charge limits"
         log.info(

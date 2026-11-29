@@ -631,7 +631,9 @@ The energy a booked Happy Hour can still provide: up to 16 kWh per booking,
 less a fixed 10% margin, the forecast house load for that hour and grid import
 already counted against it. Bookings never share their allowance. An unusable
 cumulative import reading means ordinary tariff prices, not assumed free
-energy. This is distinct from the supply guard's charging allowance.
+energy. When the allowance runs out, the Happy Hour no longer fills or keeps
+the battery full (ADR-0017). This is distinct from the supply guard's charging
+allowance.
 
 **Import-price overlay**:
 The choice of one import-price offer for each slot, over the ordinary tariff.
@@ -641,11 +643,13 @@ session overlay in that slot. A purchase names the winning offer and any offer
 set aside.
 
 **Daytime purchase**:
-A named charge towards the target cap outside the overnight window, with its
-evidence, price and reason. It can use a free session, an explicit dynamic price
-below the overnight price, or a started dispatch half-hour at the off-peak
-rate. The next overnight purchase shrinks by what was bought, not by an
-anticipated session. A purchase inside an EV or dispatch hold on a coarse-hold
+A named charge outside the overnight window, with its evidence, price and
+reason. It can use a free session, an explicit dynamic price below the overnight
+price, or a started dispatch half-hour at the off-peak rate. It charges towards
+the target cap, except that a booked Happy Hour can fill to 100% and keep the
+battery full on free grid import, even with no energy to buy (ADR-0017). The
+next overnight purchase shrinks by the energy the battery gains or keeps, not
+by an anticipated session. A purchase inside an EV or dispatch hold on a coarse-hold
 inverter such as Solis remains a refused diagnostic naming the hold. It adds
 no energy or cost benefit and sends no dated charge window. The one exception
 is a started dispatch purchase under the owner's **hold handover** opt-in. A
