@@ -1518,7 +1518,8 @@ def _daytime_purchases(
         j = i + 1
         while (j < stop and not blocked[j] and not negative_price[j]
                and schedule.import_sessions[j] == session
-               and (not happy_hour or (schedule.import_allowances[j] or 0) > 0)
+               and (not happy_hour or (j < len(schedule.import_allowances)
+                                       and (schedule.import_allowances[j] or 0) > 0))
                and geometry.window_fracs[j] == 0):
             j += 1
         start = max(session.start.astimezone(UTC), geometry.slot_starts[i].astimezone(UTC),
@@ -1529,7 +1530,7 @@ def _daytime_purchases(
             inputs, cfg, limits, efficiency, geometry, start, end,
             i, j, loads, observations,
         )
-        target_cap = 100.0 if happy_hour else cfg.target_cap
+        window_cap_pct = 100.0 if happy_hour else cfg.target_cap
         run_cap = max(0.0, cfg.capacity_kwh * (100.0 - cfg.min_soc) / 100) if happy_hour else cap
         bounds = (max(0.0, run_cap - energy), budget, sum(capacities))
         amount = min(bounds)
@@ -1584,10 +1585,14 @@ def _daytime_purchases(
                 evidence=evidence, session_id=session.session_id, effective_price=price,
                 energy_kwh=amount, reason=reason, slot_energy_kwh=delivered,
             ))
+            # A Happy Hour that fills to full (or holds) targets 100 %, which
+            # native apply sends at the bank limit (ADR-0017). An allowance- or
+            # rate-bound fill keeps its projected SoC, so it stays evenly sized.
+            fills_to_full = happy_hour and (hold_full or amount == bounds[0])
             windows.append(DatedChargeWindow(
                 start, end,
-                100.0 if hold_full else min(
-                    target_cap, cfg.min_soc + energy / cfg.capacity_kwh * 100,
+                100.0 if fills_to_full else min(
+                    window_cap_pct, cfg.min_soc + energy / cfg.capacity_kwh * 100,
                 ),
                 amount,
             ))
@@ -1990,7 +1995,10 @@ def compute_plan(
             _clamp(
                 cfg.min_soc + (usable_at_window + required) / cfg.capacity_kwh * 100,
                 cfg.min_soc,
-                before_ceiling,
+                # The after-window pass carries above-cap energy into a Happy
+                # Hour; the path must start from the same balance.
+                100.0 if any(p.overlay == "happy_hour" and not p.refused
+                             for p in daytime_purchases) else before_ceiling,
             ) if inputs.geometry is not None else target_soc
         )
         soc_path = _soc_path(

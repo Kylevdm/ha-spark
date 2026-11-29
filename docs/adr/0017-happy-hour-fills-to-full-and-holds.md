@@ -23,17 +23,22 @@ for the hour and is limited to dispatches on a native site (ADR-0016).
 ## Decision
 
 - **Fill to 100 %.** A Happy Hour run's headroom is measured to 100 %, not to
-  the target cap. Its dated window carries target 100 %. Other daytime
-  purchases (Free Electricity, dynamic prices, dispatch top-ups) keep the
-  target cap.
+  the target cap. A run that the headroom limits (it fills to full) carries
+  target 100 %; one that the allowance or the charge rate limits carries its
+  projected SoC. Other daytime purchases (Free Electricity, dynamic prices,
+  dispatch top-ups) keep the target cap.
 - **Hold when full.** A Happy Hour run with no headroom, but with session
   allowance left and charge capacity, still yields an admitted zero-kWh
   purchase that names the hold, and a dated window over the run. The plan
   models the battery as not draining in those slots: the house is on free
   import.
-- **Current.** A merged dated window whose stored energy is zero is sent at the
-  bank's charge limit, not 0 A, so the inverter stays in charge mode. A full
-  battery draws nothing extra.
+- **Current.** A merged dated window whose target is 100 % (a fill to full or
+  a hold) is sent at the bank's charge limit, so the inverter stays in charge
+  mode. A near-full battery's few Wh never size it to about 0 A, and a full
+  battery draws nothing extra. A headroom-limited fill uses no more than the
+  allowance, which already excludes the forecast house load, so charging at the
+  limit stays within it. Other windows keep even sizing; negative energy sizes
+  0 A.
 - **End on exhaustion.** No remaining allowance, or an untrusted counter, means
   no run, so no window, and the next plan's `none` request clears it. This
   works at plan-tick granularity. Using 16 kWh within one hour would take more

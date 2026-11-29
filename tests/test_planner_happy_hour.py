@@ -304,3 +304,34 @@ def test_exhausted_hour_changes_nothing_beside_another_purchase():
     mixed = planned(replace(inputs, free_sessions=(happy, free)), config)
     assert ordinary.daytime_purchases
     assert mixed == ordinary
+
+
+def test_above_cap_battery_in_the_window_holds_and_the_path_agrees():
+    # astra #12: a battery already above the cap inside the overnight window
+    # reaches a noon Happy Hour full, so the hold and the SoC path must agree.
+    config = cfg(capacity_kwh=4)
+    inputs = replace(hour_inputs(config, now=datetime(2026, 1, 12, 2, tzinfo=LONDON)),
+                     soc=_soc(100))
+    n = len(inputs.load_slots)
+    noon = inputs.now.replace(hour=12)
+    inputs = replace(inputs, load_slots=(0.0,) * n, free_sessions=(
+        replace(inputs.free_sessions[0], start=noon, end=noon + timedelta(hours=1)),))
+    plan = planned(inputs, config)
+    hold, = plan.daytime_purchases
+    assert hold.energy_kwh == 0 and not hold.refused
+    assert plan.charge_intent.daytime_windows[0].target_soc_pct == 100
+    assert plan.target_soc == plan.charge_intent.target_soc_pct == config.target_cap
+    assert dict(plan.soc_path)[noon] == pytest.approx(100)
+    assert dict(plan.soc_path)[noon + timedelta(hours=1)] == pytest.approx(100)
+
+
+def test_short_allowance_tuple_ends_the_run_without_crashing():
+    # astra #2: with a complete live-price vector the daytime pass runs even
+    # when the session vectors are short; a missing slot allowance ends the run.
+    config = cfg(capacity_kwh=4)
+    inputs = replace(hour_inputs(config), soc=_soc(50))
+    schedule = apply_import_overlay(fixed_schedule(inputs, config), inputs, config)
+    schedule = replace(schedule, import_allowances=schedule.import_allowances[:1],
+                       explicit_import_prices=tuple(schedule.prices))
+    purchase, = compute_plan(inputs, config, schedule).daytime_purchases
+    assert purchase.slot_range == (0, 1)

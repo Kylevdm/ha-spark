@@ -409,19 +409,22 @@ async def test_snapshot_owner_alone_never_selects_native_path(tmp_path, monkeypa
     assert not queue.pending
 
 
-@pytest.mark.parametrize(("second_kwh", "expected_a"), [(0, 62), (2, 20)])
-def test_merged_happy_hour_window_current(second_kwh, expected_a):
+@pytest.mark.parametrize(("first_target", "second_kwh", "expected_a"),
+                         [(100, 0, 62), (100, 2, 62), (90, 2, 20)])
+def test_merged_happy_hour_window_current(first_target, second_kwh, expected_a):
+    # A window targeting 100 % (a Happy Hour filling to full or holding) takes
+    # the bank limit for the whole merged Slot 2, so its hold never sizes ~0 A.
     from dataclasses import replace
     from datetime import timedelta
 
     from tests.test_native_dated_charge import START, _build, _dated, _intent, _window
 
-    hold = replace(_window(0, 1, 0), target_soc_pct=100)
+    hold = replace(_window(0, 1, 0), target_soc_pct=first_target)
     next_window = _window(1, 2, second_kwh)
     [dated] = _dated(_build(_intent(hold, next_window), api_version=6))
     assert dated["request"] == "window"
     assert dated["current_a"] == expected_a  # allocation rounds down to whole amps
-    assert dated["target_soc_pct"] == 100
+    assert dated["target_soc_pct"] == max(first_target, next_window.target_soc_pct)
     assert dated["start"] == START.isoformat().replace("+00:00", "Z")
     assert dated["end"] == (START + timedelta(hours=2)).isoformat().replace("+00:00", "Z")
 
@@ -437,15 +440,19 @@ def test_hold_current_is_zero_without_positive_duration_and_voltage(hours, volta
                            SETTINGS, voltage_v, 62.5) == 0
 
 
-@pytest.mark.parametrize("energy_kwh", [-1, 0, 100])
-def test_daytime_bank_current_stays_within_bank_limit(energy_kwh):
+@pytest.mark.parametrize(("energy_kwh", "target", "expected_a"),
+                         [(0, 100, 62.5), (0.001, 100, 62.5), (100, 100, 62.5),
+                          (100, 90, 62.5), (0, 90, 0.0), (-1, 100, 0.0), (-1, 90, 0.0)])
+def test_daytime_bank_current_stays_within_bank_limit(energy_kwh, target, expected_a):
     from datetime import timedelta
 
     from ha_spark.api.native_apply import _daytime_bank_a
     from tests.test_native_dated_charge import SETTINGS, START
 
-    assert _daytime_bank_a((START, START + timedelta(hours=1), energy_kwh, 100),
-                           SETTINGS, 50, 62.5) == 62.5
+    # Target 100 % takes the bank limit, even for a near-full battery; negative
+    # energy fails closed at 0 A; nothing exceeds the limit.
+    assert _daytime_bank_a((START, START + timedelta(hours=1), energy_kwh, target),
+                           SETTINGS, 50, 62.5) == expected_a
 
 
 def test_export_intent_golden():
