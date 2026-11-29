@@ -402,9 +402,10 @@ restore the channel rather than treating unknown as validated. **Happy Hour**
 reports the Weekend Happy Hour booking source: `disabled`, `not configured`
 (naming the missing setting), a failed read as a warning (no Happy Hour is
 planned), `no booking`, or each booked hour's date and start-end times on the
-household clock. A booked hour can add `allowance unusable: <reason>` when
-the session allowance counter cannot be used; the booking then uses the ordinary
-tariff. **Free Electricity** reports `disabled`, `not configured` (set the
+household clock. Each booking shows the remaining allowance when underway,
+or whether and when a baseline was saved before it starts. If the counter is
+unusable, the row shows `allowance unusable: <reason>` and the booking uses the
+ordinary tariff. **Free Electricity** reports `disabled`, `not configured` (set the
 Octopus API key and account number), `read failed (<reason>)`, `not enrolled`,
 `no session`, or `listed:` with session start and end timestamps. **Meter
 history** reports the newest stored Octopus interval and any background pull
@@ -1874,11 +1875,13 @@ These are runtime settings in ha-spark's own store, not the Supervisor
 | --- | --- | --- |
 | `octopus_backend_api_url` | `https://api.backend.octopus.energy/v1` | Octopus backend endpoint for Weekend Happy Hour bookings. Blank turns that source off. The endpoint is undocumented and may change without notice. |
 | `happy_hour_enabled` | `true` | Read booked Weekend Happy Hours. |
+| `happy_hour_import_entity` | blank | Cumulative grid-import meter for Happy Hours. Blank uses `derive_grid_import_entity`; base-load derivation is unchanged. |
 | `free_electricity_enabled` | `true` | Read Free Electricity Sessions for an enrolled account. |
 
 Both sources are read-only and use the existing `octopus_api_key` and
 `octopus_account_number`. Happy Hour needs an existing booking and a usable
-cumulative grid-import entity, `derive_grid_import_entity`. Free Electricity
+cumulative grid-import meter. Prefer a fine-resolution energy sensor that
+reports regularly even when unchanged. Free Electricity
 uses the public Octopus API and counts a listed session only when the account
 is enrolled. It needs no import counter because it has no cap. ha-spark never
 books, cancels or changes an account, and uses no third-party session feed.
@@ -1889,9 +1892,14 @@ counts as no free session; a failed read does not invent one.
 10% margin and the forecast house load for that hour. Grid import already
 counted against the booking reduces what remains. The counter is kept per
 booking in the add-on's SQLite store and survives restarts; adjacent bookings
-never pool their allowance. An unset, unreadable, stale, backwards or implausible
-cumulative reading falls back to the ordinary tariff. The **Happy Hour** health
-row names why the session allowance is unusable. Free Electricity has no cap.
+never pool their allowance. The daemon samples the meter every minute in the
+10 minutes before a known booking, without polling Octopus. A report from up to
+60 minutes before the start can serve as the baseline; once the hour starts,
+the latest report must be at most 10 minutes old. An unset, unreadable, stale,
+backwards or implausible reading falls back to the ordinary tariff. Changing
+meters invalidates saved baselines. The **Happy Hour** health row shows each
+booking's baseline status, remaining allowance or failure reason. The plan log
+reports when a booking buys nothing. Free Electricity has no cap.
 
 **Import-price overlay.** Each slot has one winner: holds, then Axle export
 events, then negative explicit prices, then Free Electricity, then Happy Hour.

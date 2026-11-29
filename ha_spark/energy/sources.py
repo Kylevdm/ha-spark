@@ -56,8 +56,6 @@ from ha_spark.energy.octopus import (
 from ha_spark.energy.session_allowance import (
     AllowanceOutcome,
     SessionAllowanceCounter,
-    allowance_source_identity,
-    max_plausible_import_kw,
     read_grid_import,
 )
 from ha_spark.energy.soc_integrity import SocMeasurement, SocStatus
@@ -1070,11 +1068,7 @@ async def gather_inputs(
     )
     try:
         if happy_booked or await asyncio.to_thread(Path(settings.db_path).exists):
-            counter = SessionAllowanceCounter(
-                settings.db_path,
-                identity=allowance_source_identity(settings),
-                max_jump_kw=max_plausible_import_kw(settings),
-            )
+            counter = SessionAllowanceCounter.from_settings(settings)
             if happy_booked:
                 grid_import = await read_grid_import(settings, rest, now)
                 allowances = await counter.update(
@@ -1166,6 +1160,8 @@ async def gather_inputs(
         free_electricity_trusted=session_readings.free_electricity.trusted,
         happy_hour_trusted=session_readings.happy_hour.trusted,
         happy_hour_remaining_kwh=allowances.remaining_kwh,
+        happy_hour_source_reason=allowances.reason,
+        happy_hour_session_reasons=allowances.session_reasons,
         solar_tomorrow_kwh=solar_kwh,
         predicted_home_load_kwh=forecast.total_kwh,
         dispatches=dispatches,

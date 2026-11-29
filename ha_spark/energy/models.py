@@ -344,6 +344,9 @@ class PlannerInputs:
     # tests, the backtest, the v1 daily path); read it through
     # :meth:`geometry_for`, which derives the legacy layout from the config.
     geometry: HorizonGeometry | None = None
+    # Counter diagnostics for the plan log only. Never used to size a purchase.
+    happy_hour_source_reason: str | None = None
+    happy_hour_session_reasons: dict[str, str] = field(default_factory=dict)
 
     @property
     def soc_now(self) -> float:

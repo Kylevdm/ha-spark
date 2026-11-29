@@ -20,6 +20,8 @@ from ha_spark.energy.session_allowance import (
     GridImport,
     SessionAllowanceCounter,
     SessionAllowanceStore,
+    allowance_source_identity,
+    read_counter,
     read_grid_import,
 )
 from ha_spark.energy.soc_integrity import SocMeasurement, SocStatus
@@ -38,12 +40,28 @@ MAX_JUMP_KW = 18.0
 
 @pytest.mark.parametrize("age_seconds,usable", [(600, True), (601, False)])
 @respx.mock
-async def test_grid_import_freshness_uses_ten_minutes(
+async def test_read_counter_default_freshness_uses_ten_minutes(
     tmp_path: Path, age_seconds: int, usable: bool,
 ) -> None:
     settings = _settings(tmp_path)
     respx.get(f"{HA}/states/{GRID}").mock(return_value=_state(
         "100.0", last_reported=START - timedelta(seconds=age_seconds),
+    ))
+    async with HomeAssistantRest(settings.ha_rest_url, settings.auth_token) as rest:
+        result = await read_counter(rest, GRID, START)
+    assert (result.reading is not None) is usable
+    if not usable:
+        assert result.reason == "stale"
+
+
+@pytest.mark.parametrize("seconds,usable", [(3600, True), (3601, False)])
+@respx.mock
+async def test_happy_hour_meter_accepts_reports_up_to_an_hour_old(
+    tmp_path: Path, seconds: int, usable: bool,
+) -> None:
+    settings = _settings(tmp_path)
+    respx.get(f"{HA}/states/{GRID}").mock(return_value=_state(
+        "100.0", last_reported=START - timedelta(seconds=seconds),
     ))
     async with HomeAssistantRest(settings.ha_rest_url, settings.auth_token) as rest:
         result = await read_grid_import(settings, rest, START)
@@ -284,7 +302,7 @@ async def test_adjacent_hours_are_counted_separately(tmp_path: Path) -> None:
     }
 
 
-async def test_second_hour_needs_its_own_start_boundary_reading(tmp_path: Path) -> None:
+async def test_second_hour_can_use_its_own_earlier_baseline(tmp_path: Path) -> None:
     first = _session("first")
     second = _session("second", START + timedelta(hours=1), START + timedelta(hours=2))
     db_path = tmp_path / "t.db"
@@ -293,8 +311,7 @@ async def test_second_hour_needs_its_own_start_boundary_reading(tmp_path: Path) 
         [first, second], reading=GridImport(100.0, START), reason=None, now=START,
     )
 
-    # At 12:30 the second hour has not started. Reporting its full allowance is
-    # fine, but the 12:30 reading must not be persisted as its 13:00 baseline.
+    # At 12:30 the second hour can use this report as a conservative baseline.
     future = await counter.update(
         [first, second], reading=GridImport(104.0, START + timedelta(minutes=30)),
         reason=None, now=START + timedelta(minutes=30),
@@ -303,16 +320,20 @@ async def test_second_hour_needs_its_own_start_boundary_reading(tmp_path: Path) 
         "first": pytest.approx(12.0), "second": pytest.approx(16.0),
     }
     async with SessionAllowanceStore(str(db_path)) as store:
-        assert await store.load("second") is None
+        second_row = await store.load("second")
+    assert second_row is not None
+    assert second_row.baseline_at == START + timedelta(minutes=30)
+    assert second_row.baseline_kwh == 104.0
 
-    # No trustworthy reading at 13:00: the 13:30 reading cannot become the
-    # second hour's start baseline by time passing.
-    missing = await counter.update(
-        [first, second], reading=GridImport(108.0, START + timedelta(minutes=90)),
-        reason=None, now=START + timedelta(minutes=90),
+    # A fresh report one minute into the second hour counts from that baseline.
+    counted = await counter.update(
+        [first, second], reading=GridImport(108.0, START + timedelta(minutes=61)),
+        reason=None, now=START + timedelta(minutes=61),
     )
-    assert missing.remaining_kwh == {"first": pytest.approx(8.0)}
-    assert missing.session_reasons == {"second": "no trustworthy start baseline"}
+    assert counted.remaining_kwh == {
+        "first": pytest.approx(8.0), "second": pytest.approx(12.0),
+    }
+    assert counted.session_reasons == {}
 
 
 async def test_a_reading_just_before_the_start_becomes_and_rolls_the_baseline(
@@ -338,17 +359,16 @@ async def test_a_reading_just_before_the_start_becomes_and_rolls_the_baseline(
     assert counted.remaining_kwh == {"hh-1": pytest.approx(14.0)}
 
 
-async def test_a_pre_start_reading_cannot_become_the_next_hours_baseline(
+async def test_a_report_over_an_hour_before_start_cannot_become_the_baseline(
     tmp_path: Path,
 ) -> None:
     second = _session("second", START + timedelta(hours=1), START + timedelta(hours=2))
     db_path = tmp_path / "t.db"
 
-    # At 12:30 the hour has not started: report its full allowance, persist
-    # nothing. A 12:30 reading is not the 13:00 start reading.
+    # At 11:59 the hour has not started: report its full allowance, persist nothing.
+    early = START - timedelta(minutes=1)
     before = await _counter(db_path).update(
-        [second], reading=GridImport(104.0, START + timedelta(minutes=30)),
-        reason=None, now=START + timedelta(minutes=30),
+        [second], reading=GridImport(104.0, early), reason=None, now=early,
     )
     assert before.remaining_kwh == {"second": HAPPY_HOUR_ALLOWANCE_KWH}
     async with SessionAllowanceStore(str(db_path)) as store:
@@ -356,11 +376,10 @@ async def test_a_pre_start_reading_cannot_become_the_next_hours_baseline(
 
     # Time passing does not make that same pre-start reading authoritative.
     boundary = await _counter(db_path).update(
-        [second], reading=GridImport(104.0, START + timedelta(minutes=30)),
-        reason=None, now=START + timedelta(hours=1),
+        [second], reading=GridImport(104.0, early), reason=None, now=second.start,
     )
     assert boundary.remaining_kwh == {}
-    assert boundary.session_reasons == {"second": "no trustworthy start baseline"}
+    assert boundary.session_reasons == {"second": "grid import reading is stale"}
 
     # Nor can a later reading invent the missing boundary baseline.
     later = await _counter(db_path).update(
@@ -369,6 +388,92 @@ async def test_a_pre_start_reading_cannot_become_the_next_hours_baseline(
     )
     assert later.remaining_kwh == {}
     assert later.session_reasons == {"second": "no trustworthy start baseline"}
+
+
+async def test_an_implausible_pre_start_roll_is_latched(tmp_path: Path) -> None:
+    session = _session()
+    db_path = tmp_path / "t.db"
+    at = START - timedelta(minutes=1)
+    await _counter(db_path).update(
+        [session], reading=GridImport(100, at), reason=None, now=at,
+    )
+    jump = await _counter(db_path).update(
+        [session], reading=GridImport(110, START), reason=None, now=START,
+    )
+    assert jump.remaining_kwh == {}
+    assert jump.session_reasons == {"hh-1": "grid import jump is implausible"}
+    later = START + timedelta(minutes=1)
+    restarted = await _counter(db_path).update(
+        [session], reading=GridImport(100.01, later), reason=None, now=later,
+    )
+    assert restarted.remaining_kwh == {}
+    assert restarted.session_reasons == jump.session_reasons
+
+
+@pytest.mark.parametrize("save_baseline", [True, False])
+async def test_underway_booking_cannot_use_old_pre_start_report(
+    tmp_path: Path, save_baseline: bool,
+) -> None:
+    session = _session()
+    counter = _counter(tmp_path / "t.db")
+    at = START - timedelta(minutes=50)
+    report = GridImport(100.0, at)
+    if save_baseline:
+        early = await counter.update([session], reading=report, reason=None, now=at)
+        assert early.baseline_at == {session.session_id: at}
+    for minutes in (0, 20):
+        outcome = await counter.update(
+            [session], reading=report, reason=None, now=START + timedelta(minutes=minutes),
+        )
+        assert outcome.remaining_kwh == {}
+        assert outcome.session_reasons == {session.session_id: "grid import reading is stale"}
+
+
+@respx.mock
+async def test_same_report_is_stale_underway_but_saves_upcoming_baseline(tmp_path: Path) -> None:
+    first = _session("first")
+    second = _session("second", END, END + timedelta(hours=1))
+    settings = _settings(tmp_path)
+    report_at = START + timedelta(minutes=30)
+    respx.get(f"{HA}/states/{GRID}").mock(return_value=_state("104", last_reported=report_at))
+    now = START + timedelta(minutes=50)
+    async with HomeAssistantRest(settings.ha_rest_url, settings.auth_token) as rest:
+        meter = await read_grid_import(settings, rest, now)
+    outcome = await SessionAllowanceCounter.from_settings(settings).update(
+        [first, second], reading=meter.reading, reason=meter.reason, now=now,
+    )
+    assert outcome.reason is None
+    assert outcome.session_reasons == {"first": "grid import reading is stale"}
+    assert outcome.remaining_kwh == {"second": 16.0}
+    assert outcome.baseline_at == {"second": report_at}
+
+
+@respx.mock
+async def test_dedicated_meter_overrides_blank_fallback_and_changes_identity(
+    tmp_path: Path,
+) -> None:
+    fallback = _settings(tmp_path)
+    blank = _settings(tmp_path, happy_hour_import_entity="  ")
+    dedicated = _settings(tmp_path, happy_hour_import_entity=" sensor.smart_import ")
+    assert allowance_source_identity(fallback) == allowance_source_identity(blank)
+    old = respx.get(f"{HA}/states/{GRID}").mock(return_value=_state("100"))
+    new = respx.get(f"{HA}/states/sensor.smart_import").mock(return_value=_state("29000"))
+    async with HomeAssistantRest(fallback.ha_rest_url, fallback.auth_token) as rest:
+        assert (await read_grid_import(fallback, rest, START)).reading == GridImport(100, START)
+        first = await read_grid_import(blank, rest, START)
+        switched = await read_grid_import(dedicated, rest, START)
+    assert old.call_count == 2 and new.call_count == 1
+    assert switched.reading == GridImport(29000, START)
+    session = _session()
+    saved = await SessionAllowanceCounter.from_settings(blank).update(
+        [session], reading=first.reading, reason=first.reason, now=START,
+    )
+    assert saved.remaining_kwh == {session.session_id: 16.0}
+    rejected = await SessionAllowanceCounter.from_settings(dedicated).update(
+        [session], reading=switched.reading, reason=switched.reason, now=START,
+    )
+    assert rejected.remaining_kwh == {}
+    assert rejected.session_reasons == {session.session_id: "grid import source identity changed"}
 
 
 async def test_old_session_rows_are_pruned_after_the_session_ends(tmp_path: Path) -> None:
@@ -425,18 +530,20 @@ async def test_cleanup_cadence_survives_new_counter_instances(tmp_path: Path) ->
         [old], reading=GridImport(100.0, START), reason=None, now=START,
     )
 
+    async with SessionAllowanceStore(str(db_path)) as store:
+        saved = await store.load("old")
+    assert saved is not None
     first_cleanup = START + timedelta(hours=3)
     await _counter(db_path).update(
         [], reading=None, reason=None, now=first_cleanup,
     )
     async with SessionAllowanceStore(str(db_path)) as store:
         assert await store.load("old") is None
+        # Reinsert the old row directly: an underway evaluation no longer
+        # accepts a stale report to create a baseline (decision C).
+        await store.save(saved)
 
-    # Recreate an already-expired row after that cleanup slot. New counter
-    # instances inside the same hour must not prune it again.
-    await _counter(db_path).update(
-        [old], reading=GridImport(100.0, START), reason=None, now=first_cleanup,
-    )
+    # New counter instances inside the same hour must not prune it again.
     await _counter(db_path).update(
         [], reading=None, reason=None,
         now=first_cleanup + timedelta(minutes=5),
@@ -583,6 +690,21 @@ async def test_health_does_not_create_a_missing_data_store(
     row = await health.check_happy_hour(settings)
     assert "allowance unusable" not in row.detail
     assert not db_path.exists()
+
+
+async def test_inspect_does_not_add_allowance_table_to_existing_store(tmp_path: Path) -> None:
+    import aiosqlite
+
+    db_path = tmp_path / "t.db"
+    now = START - timedelta(minutes=5)
+    async with aiosqlite.connect(db_path) as db:
+        await db.execute("CREATE TABLE other_table (id INTEGER)")
+        outcome = await _counter(db_path).inspect(
+            [_session()], reading=GridImport(100, now), reason=None, now=now,
+        )
+        async with db.execute("SELECT name FROM sqlite_master WHERE type = ?", ("table",)) as cur:
+            assert list(await cur.fetchall()) == [("other_table",)]
+    assert outcome.baseline_at == {}
 
 
 async def test_failed_schema_initialization_closes_connection(

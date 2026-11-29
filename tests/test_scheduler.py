@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
@@ -32,9 +33,12 @@ from ha_spark.energy.models import (
     ChargeIntent,
     ChargePlan,
     DaytimePurchase,
+    FreeSession,
     LoadForecast,
+    PlannerInputs,
 )
-from ha_spark.energy.plan_run import PlanRun, StoredPlanRun
+from ha_spark.energy.octopus import HappyHourBooking, HappyHourReading
+from ha_spark.energy.plan_run import PlanRun, StoredPlanRun, current_plan
 from ha_spark.energy.scheduler import (
     SIGNAL_SAMPLE_INTERVAL,
     charge_current_changed,
@@ -45,6 +49,7 @@ from ha_spark.energy.scheduler import (
     setpoint_changed,
     should_run,
 )
+from ha_spark.energy.session_allowance import SessionAllowanceCounter, SessionAllowanceStore
 from ha_spark.energy.soc_integrity import SocMeasurement, SocStatus
 from ha_spark.energy.soc_monitor import SocMonitor
 from ha_spark.energy.solar_source import SolarSource
@@ -1186,6 +1191,154 @@ async def test_run_forever_polls_session_sources_every_half_hour(
     assert [b - a for a, b in zip(free_calls, free_calls[1:], strict=False)] == [
         timedelta(minutes=30)
     ] * 47
+
+
+@pytest.mark.parametrize("native", [False, True])
+@respx.mock
+async def test_minute_ticks_arm_on_the_hour_happy_hour_before_first_plan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    native: bool,
+) -> None:
+    settings = Settings(
+        ha_url="http://ha.test", ha_token="t", db_path=str(tmp_path / "db"),
+        octopus_api_key="sk_test", octopus_account_number="A-1234ABCD",
+        derive_grid_import_entity="sensor.grid_import", free_electricity_enabled=False,
+    )
+    if native:
+        assert seed_authority(settings, "observe").handover("pending_integration") == "retired"
+    start = datetime(2026, 6, 13, 10, tzinfo=UTC)
+    end = start + timedelta(hours=1)
+    ticks = [start + timedelta(minutes=m) for m in (-29, *range(-11, 0), 1)]
+    now = ticks[0]
+    supplier_polls = []
+    meter_reads = []
+    plans = []
+    sampler_calls = []
+    sampling = False
+
+    def on_tick(tick: datetime) -> None:
+        nonlocal now
+        now = tick
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> datetime:
+            return now.astimezone(tz)
+
+    async def happy(_s: ConfigSettings, *, now: datetime) -> HappyHourReading:
+        supplier_polls.append(now)
+        return HappyHourReading(now, (HappyHourBooking("booked", start, end),))
+
+    def meter(_request: httpx.Request) -> httpx.Response:
+        if sampling:
+            meter_reads.append(now)
+        value = 100 + (now - start).total_seconds() / 60000
+        return httpx.Response(200, json={
+            "entity_id": "sensor.grid_import", "state": str(value),
+            "attributes": {"unit_of_measurement": "kWh"}, "last_reported": now.isoformat(),
+        })
+
+    async def plan_once(s: ConfigSettings, **_kw: object) -> scheduler.RunResult:
+        if now >= start:
+            async with SessionAllowanceStore(s.db_path, read_only=True) as store:
+                row = await store.load("booked")
+            assert row is not None and row.baseline_at == start - timedelta(minutes=1)
+        async with HomeAssistantRest(s.ha_rest_url, s.auth_token) as rest:
+            run = await current_plan(
+                s, rest, soc=SocMeasurement(SocStatus.OK, now, 20, now),
+                source=entities_source(s),
+            )
+        plans.append((now, run))
+        return scheduler.RunResult(run.plan, run.plan, plan_run=StoredPlanRun(run, False))
+
+    sample = scheduler._sample_happy_hour_baselines
+    update = SessionAllowanceCounter.update
+
+    async def fail_first_sample(self, sessions, **kwargs):
+        if kwargs["now"] == start - timedelta(minutes=10):
+            raise OSError("private disk error")
+        return await update(self, sessions, **kwargs)
+
+    async def track_sampler(*args) -> None:
+        nonlocal sampling
+        sampler_calls.append(args[2])
+        sampling = True
+        try:
+            await sample(*args)
+        finally:
+            sampling = False
+
+    respx.get("http://ha.test/api/states/sensor.grid_import").mock(side_effect=meter)
+    respx.route(url__startswith="http://ha.test").respond(404)
+    monkeypatch.setattr(sources, "datetime", Clock)
+    monkeypatch.setattr(sources, "fetch_happy_hours", happy)
+    monkeypatch.setattr(sources, "predict_home_load", AsyncMock(return_value=LoadForecast(
+        total_kwh=24, slots=(0.5,) * 48, source="test",
+    )))
+    monkeypatch.setattr(scheduler, "run_once", plan_once)
+    for name in ("sample_signals", "record_closed_days", "record_slot", "fill_closed_days"):
+        monkeypatch.setattr(scheduler, name, AsyncMock())
+    monkeypatch.setattr(scheduler, "reconcile_tick", AsyncMock(
+        return_value=scheduler.ReconcileResult([], None),
+    ))
+    monkeypatch.setattr(scheduler, "_sample_happy_hour_baselines", track_sampler)
+    monkeypatch.setattr(SessionAllowanceCounter, "update", fail_first_sample)
+    stop = _patch_loop(monkeypatch, ticks, on_tick=on_tick)
+    with pytest.raises(stop):
+        await run_forever(settings)
+
+    assert [at for at, _ in plans] == [ticks[0], ticks[-1]]
+    assert supplier_polls == [ticks[0], ticks[-1]]
+    assert meter_reads == ticks[2:-1]
+    assert len(sampler_calls) == 10
+    assert caplog.messages.count("Happy Hour baseline sampling failed; will retry next tick") == 1
+    assert "private disk error" not in caplog.text
+    assert plans[-1][1].inputs.happy_hour_remaining_kwh == {"booked": pytest.approx(15.998)}
+    assert any(p.overlay == "happy_hour" for p in plans[-1][1].plan.daytime_purchases)
+    assert all(call.request.method == "GET" for call in respx.calls)
+
+
+@pytest.mark.parametrize("source_failure", [False, True])
+async def test_run_once_logs_each_missed_happy_hour(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, source_failure: bool,
+) -> None:
+    settings = Settings(ha_url="http://ha.test", ha_token="t")
+    caplog.set_level(logging.INFO, logger=scheduler.__name__)
+    start = datetime(2026, 6, 13, 10, tzinfo=UTC)
+    hour = timedelta(hours=1)
+    sessions = tuple(FreeSession("happy_hour", f"private-id-{i}", start + i * hour,
+                                 start + (i + 1) * hour) for i in range(3))
+    plan = _plan_at(90.0)
+    cfg = replace(sources.build_config(settings, settings.battery_voltage_v), target_cap=90.0)
+    inputs = PlannerInputs(
+        soc=plan.soc, solar_tomorrow_kwh=0, predicted_home_load_kwh=24,
+        now=start + timedelta(minutes=1), horizon_start=start, free_sessions=sessions,
+        happy_hour_trusted=True, happy_hour_remaining_kwh={sessions[1].session_id: 16.0},
+        happy_hour_source_reason="grid import entity is unreadable" if source_failure else None,
+        happy_hour_session_reasons={} if source_failure else {
+            sessions[0].session_id: "no trustworthy start baseline",
+        },
+    )
+    # A purchase in the third booking suppresses its miss line.
+    plan = replace(plan, daytime_purchases=(DaytimePurchase(
+        (4, 5), start + 2 * hour, start + 2.5 * hour, "happy_hour", "booked",
+        sessions[2].session_id, 0.0, 1.0, "purchase",
+    ),))
+    _patch_run_once_io(monkeypatch, plan, _AmpsDevice({90.0: 0}, 50.0))
+    monkeypatch.setattr(scheduler, "current_plan", AsyncMock(return_value=PlanRun(
+        plan, inputs, cfg, sources.build_schedule(settings, inputs, cfg), "test",
+        LoadForecast(total_kwh=24, slots=None, source="test"), tz=ZoneInfo("Europe/London"),
+    )))
+    await run_once(settings, source=entities_source(settings))
+    lines = [line for line in caplog.messages if line.startswith("Happy Hour ")]
+    first = ("grid import entity is unreadable" if source_failure
+             else "no trustworthy start baseline")
+    second = ("grid import entity is unreadable" if source_failure
+              else "no headroom (SoC at or above the target cap)")
+    assert lines == [
+        f"Happy Hour 2026-06-13 11:00–12:00: no purchase; {first}",
+        f"Happy Hour 2026-06-13 12:00–13:00: no purchase; {second}",
+    ]
 
 
 async def test_run_forever_records_control_loop_tick(monkeypatch: pytest.MonkeyPatch) -> None:
