@@ -1,1 +1,0 @@
-- **Weekend Happy Hours are read again.** Octopus's backend endpoint stopped offering the token exchange, so every Happy Hour read failed and no booked Happy Hour was planned. ha-spark now gets its Octopus token from the public API, as the other Octopus reads do, and sends only the booking query to the backend endpoint.

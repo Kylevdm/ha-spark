@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.44.1
+
+- **Weekend Happy Hours are read again.** Octopus's backend endpoint stopped offering the token exchange, so every Happy Hour read failed and no booked Happy Hour was planned. ha-spark now gets its Octopus token from the public API, as the other Octopus reads do, and sends only the booking query to the backend endpoint.
+
 ## 0.44.0
 
 - **Unavailable protection evidence raises a repair (#801).** On integration-owned sites, Home Assistant names the configured EV or dispatch evidence source and its entity when it stays unavailable or stale for 15 minutes, even when no hold exists. The repair clears when the source reports fresh evidence again or is removed from the integration options.
