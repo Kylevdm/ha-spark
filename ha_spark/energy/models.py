@@ -231,7 +231,8 @@ class DaytimePurchase:
 
     ``refused`` purchases are diagnostic only: they keep their potential energy
     and reason in the plan view, but contribute nothing to sizing, costing, the
-    SoC path or a charge intent.
+    SoC path or a charge intent. An admitted Happy Hour can have zero stored
+    energy: its dated window keeps a full battery from discharging.
     """
 
     slot_range: tuple[int, int]

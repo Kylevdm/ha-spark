@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.45.0
+
+- **Booked Happy Hours fill the battery to 100% and keep it full (#809).** A booked Weekend Happy Hour now charges past the target cap to 100%, and when the battery is already full it still arms the hour's charge window so the battery stops discharging and the house runs on free grid import. Once the hour's allowance is used up, the next plan stops holding. The battery can finish a Happy Hour above the target cap, so the next overnight charge shrinks and sunny afternoons have less room for solar. Native Solis sites only; see ADR-0017.
+
 ## 0.44.3
 
 - **Booked Weekend Happy Hours get their start baseline (#809).** Plans ran just after each half-hour, so an on-the-hour Happy Hour never had a meter reading in the 10 minutes before it started and bought nothing. The daemon now reads the import meter every minute in the 10 minutes before a known booking, without polling Octopus, and a report from up to an hour before the start can serve as the baseline. Once the hour starts, the latest report must still be at most 10 minutes old.
