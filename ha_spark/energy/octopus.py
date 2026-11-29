@@ -783,12 +783,15 @@ async def kraken_graphql(
     variables: dict[str, Any],
     *,
     token_url: str | None = None,
+    auth_prefix: str = "JWT ",
 ) -> Any:
     """POST one read-only GraphQL query with the shared Kraken token; return its JSON.
 
     `graphql_url` must be built from configured settings. The token is minted at
     (and shared per) `token_url`, which defaults to `graphql_url`; the backend
-    endpoint has no token mutation, so its reader mints at the public one. If
+    endpoint has no token mutation, so its reader mints at the public one, and
+    it accepts only the bare token, so that reader passes an empty
+    `auth_prefix` (the Octopus HA integration sends it bare to both). If
     Kraken rejects a token this call did not mint itself, the token is replaced
     once and the query retried once.
 
@@ -801,11 +804,13 @@ async def kraken_graphql(
     mint_url = token_url or graphql_url
     token, minted = await _kraken_token(client, mint_url, api_key)
     body = {"query": query, "variables": variables}
-    response = await client.post(graphql_url, json=body, headers={"Authorization": f"JWT {token}"})
+    response = await client.post(
+        graphql_url, json=body, headers={"Authorization": f"{auth_prefix}{token}"}
+    )
     if _auth_rejected(response) and not minted:
         token, _minted = await _kraken_token(client, mint_url, api_key, rejected=token)
         response = await client.post(
-            graphql_url, json=body, headers={"Authorization": f"JWT {token}"}
+            graphql_url, json=body, headers={"Authorization": f"{auth_prefix}{token}"}
         )
     if _auth_rejected(response):
         # Still refused: no later read is handed this token.
@@ -989,7 +994,7 @@ async def fetch_happy_hours(
             payload = await kraken_graphql(
                 client, graphql_url, settings.octopus_api_key,
                 _HAPPY_HOURS_QUERY, {"account": settings.octopus_account_number},
-                token_url=token_url,
+                token_url=token_url, auth_prefix="",
             )
         reply = _HappyHourResponse.model_validate(payload)
     except (httpx.HTTPError, ValueError, OctopusApiError, RecursionError):
