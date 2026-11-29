@@ -99,7 +99,7 @@ async def test_one_booked_hour_is_read() -> None:
     assert body == {"query": QUERY, "variables": {"account": "A-1234ABCD"}}
     assert "mutation" not in body["query"]
     assert "A-1234ABCD" not in body["query"]
-    assert route.calls[0].request.headers["Authorization"] == "JWT jwt-private"
+    assert route.calls[0].request.headers["Authorization"] == "jwt-private"
 
 
 @respx.mock
@@ -323,7 +323,7 @@ async def test_the_token_is_minted_at_the_public_endpoint_and_used_at_the_backen
     assert "obtainKrakenToken" in json.loads(public.calls[0].request.content)["query"]
     assert backend.call_count == 1
     assert "obtainKrakenToken" not in json.loads(backend.calls[0].request.content)["query"]
-    assert backend.calls[0].request.headers["Authorization"] == "JWT jwt-private"
+    assert backend.calls[0].request.headers["Authorization"] == "jwt-private"
     assert reading.bookings == (_booking("8066", *BOOKED),)
 
 
