@@ -619,9 +619,10 @@ async def check_happy_hour(settings: Settings) -> CheckResult:
         return CheckResult("Happy Hour", Status.OK, f"not configured; set {names}")
     reading = await fetch_happy_hours(settings)
     if reading.bookings is None:
+        kind = f" ({reading.failure})" if reading.failure is not None else ""
         return CheckResult(
             "Happy Hour", Status.WARN,
-            "Happy Hour read failed; no Happy Hour is planned",
+            f"Happy Hour read failed{kind}; no Happy Hour is planned",
         )
     if not reading.bookings:
         return CheckResult("Happy Hour", Status.OK, "no booking")

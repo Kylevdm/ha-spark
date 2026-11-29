@@ -111,6 +111,7 @@ async def test_read_failed_warns_and_leaks_nothing(
     assert row.name == "Happy Hour"
     assert row.status is Status.WARN
     assert row.detail.endswith("no Happy Hour is planned")
+    assert row.detail == "Happy Hour read failed (query HTTP 500); no Happy Hour is planned"
     # The detail holds no secret and no endpoint; httpx itself logs request
     # URLs at INFO, so the log is swept for credentials only.
     secrets = ("sk_test", "jwt-private", "A-1234ABCD")

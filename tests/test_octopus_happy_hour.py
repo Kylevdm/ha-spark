@@ -17,6 +17,7 @@ from ha_spark.energy.octopus import (
     fetch_happy_hours,
     happy_hour_source,
 )
+from ha_spark.health import Status, check_happy_hour
 from tests.octopus_helpers import token_response
 
 API = "http://backend.test/v1"
@@ -76,7 +77,8 @@ BOOKED = ("2026-11-08T11:00:00+00:00", "2026-11-08T12:00:00+00:00")
 
 
 @respx.mock
-async def test_one_booked_hour_is_read() -> None:
+async def test_one_booked_hour_is_read(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG, logger="ha_spark.energy.octopus")
     route = _mock([
         token_response(),
         _reply([
@@ -88,6 +90,8 @@ async def test_one_booked_hour_is_read() -> None:
     reading = await fetch_happy_hours(_settings(), now=NOW)
     assert reading.bookings == (_booking("8066", *BOOKED),)
     assert reading.read_at == NOW
+    assert reading.failure is None
+    assert not [record for record in caplog.records if record.name == "ha_spark.energy.octopus"]
     # One mint at the public endpoint, then exactly the one read query, with only
     # the account number as a variable, at the backend.
     assert [str(call.request.url) for call in respx.calls] == [MINT, GRAPHQL]
@@ -188,11 +192,16 @@ def _booked_payload() -> dict[str, Any]:
 MISSING = object()
 
 
+BODY_SENTINEL = "private-response-body"
+ERROR_SENTINEL = "private-error-message"
+
+
 def _failures() -> dict[str, list[Any]]:
-    echo = "sk_test jwt-private A-1234ABCD"
+    echo = f"sk_test jwt-private A-1234ABCD {BODY_SENTINEL}"
+    error = f"{echo} {ERROR_SENTINEL}"
     payload = _booked_payload()
     graphql_errors = httpx.Response(200, json={
-        "errors": [{"message": echo}], "data": payload["data"],
+        "errors": [{"message": error}], "data": payload["data"],
     })
 
     def whh(**changes: Any) -> dict[str, Any]:
@@ -225,10 +234,16 @@ def _failures() -> dict[str, list[Any]]:
     responses: dict[str, list[Any]] = {
         "http": [token_response(), httpx.Response(500, text=echo)],
         "auth_401": [token_response(), httpx.Response(401, text=echo)],
-        "transport": [token_response(), httpx.ConnectError(echo)],
+        "transport": [token_response(), httpx.ConnectError(error)],
         "not_json": [token_response(), httpx.Response(200, text=echo)],
         "non_dict_reply": [token_response(), httpx.Response(200, json=[echo])],
         "graphql_errors": [token_response(), graphql_errors],
+        "graphql_errors_no_data": [token_response(), httpx.Response(200, json={
+            "errors": [{"message": error}, {"message": error}],
+        })],
+        "graphql_errors_not_list": [token_response(), httpx.Response(200, json={
+            "errors": error, "data": payload["data"],
+        })],
         "data_missing": [token_response(), httpx.Response(200, json={"nope": echo})],
         "data_null": [token_response(), httpx.Response(200, json={"data": None, "errors": None})],
         "saving_sessions_missing": [token_response(), httpx.Response(200, json={"data": {}})],
@@ -256,13 +271,60 @@ def _failures() -> dict[str, list[Any]]:
     return responses
 
 
+def _expected_kind(failure: str) -> str:
+    if failure.startswith("whh_"):
+        return "schema drift"
+    return {
+        "http": "query HTTP 500",
+        "auth_401": "query HTTP 401",
+        "transport": "transport error",
+        "not_json": "reply not JSON",
+        "graphql_errors": "GraphQL errors (1)",
+        "graphql_errors_no_data": "GraphQL errors (2)",
+    }.get(failure, "reply shape")
+
+
+def _assert_failed_warning(caplog: pytest.LogCaptureFixture, kind: str) -> None:
+    records = [r for r in caplog.records if r.name == "ha_spark.energy.octopus"]
+    assert [(r.levelno, r.getMessage()) for r in records] == [
+        (logging.WARNING, f"Happy Hour read failed ({kind}); no Happy Hour is planned"),
+    ]
+    assert records[0].exc_info is None
+
+
 @pytest.mark.parametrize("failure", sorted(_failures()))
 @respx.mock
-async def test_bad_replies_fail_the_read_never_raise_never_book(failure: str) -> None:
+async def test_bad_replies_fail_the_read_never_raise_never_book(
+    failure: str, caplog: pytest.LogCaptureFixture,
+) -> None:
     _mock(_failures()[failure])
     reading = await fetch_happy_hours(_settings(), now=NOW)
     assert reading.bookings is None
     assert reading.read_at == NOW
+    kind = _expected_kind(failure)
+    assert reading.failure == kind
+    _assert_failed_warning(caplog, kind)
+
+
+@pytest.mark.parametrize("reply, kind", [
+    (httpx.Response(503, text=BODY_SENTINEL), "auth request failed"),
+    (httpx.ConnectError(ERROR_SENTINEL), "auth request failed"),
+    (httpx.Response(200, text=BODY_SENTINEL), "auth request failed"),
+    (RecursionError(ERROR_SENTINEL), "auth request failed"),
+    (httpx.Response(200, json=[BODY_SENTINEL]), "auth request failed"),
+    (httpx.Response(200, json={"data": {}}), "auth request failed"),
+    (httpx.Response(200, json={"errors": [{"message": ERROR_SENTINEL}]}), "auth rejected"),
+], ids=["http", "transport", "not-json", "too-deep", "shape", "no-token", "rejected"])
+@respx.mock
+async def test_mint_failure_never_queries_or_books(
+    reply: httpx.Response | Exception, kind: str, caplog: pytest.LogCaptureFixture,
+) -> None:
+    mint = respx.post(MINT).mock(side_effect=[reply])
+    reading = await fetch_happy_hours(_settings(), now=NOW)
+    assert mint.call_count == len(respx.calls) == 1
+    assert reading.bookings is None
+    assert reading.failure == kind
+    _assert_failed_warning(caplog, kind)
 
 
 @pytest.mark.parametrize("start, end", [
@@ -306,10 +368,14 @@ def test_source_never_depends_on_tariff_provider() -> None:
     {"octopus_backend_api_url": ""},
 ])
 @respx.mock
-async def test_inactive_source_sends_nothing_and_fails_quietly(kw: dict[str, Any]) -> None:
+async def test_inactive_source_sends_nothing_and_fails_quietly(
+    kw: dict[str, Any], caplog: pytest.LogCaptureFixture,
+) -> None:
     reading = await fetch_happy_hours(_settings(**kw), now=NOW)
     assert reading.bookings is None
     assert not respx.calls
+    assert reading.failure is None
+    assert not [record for record in caplog.records if record.name == "ha_spark.energy.octopus"]
 
 
 @respx.mock
@@ -354,12 +420,11 @@ async def test_a_read_time_with_no_offset_is_replaced_by_the_clock() -> None:
 
 
 @respx.mock
-async def test_a_failed_read_logs_one_fixed_sentence(caplog: pytest.LogCaptureFixture) -> None:
+async def test_a_failed_read_logs_one_safe_warning(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.WARNING, logger="ha_spark.energy.octopus")
     _mock([token_response(), httpx.Response(500, text="sk_test")])
     await fetch_happy_hours(_settings(), now=NOW)
-    messages = [r.getMessage() for r in caplog.records if r.name == "ha_spark.energy.octopus"]
-    assert messages == ["Happy Hour read failed; no Happy Hour is planned"]
+    _assert_failed_warning(caplog, "query HTTP 500")
 
 
 @pytest.mark.parametrize(
@@ -371,12 +436,23 @@ async def test_secrets_never_appear_anywhere(
     failure: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.DEBUG)
-    _mock(_failures()[failure])
-    reading = await fetch_happy_hours(_settings(), now=NOW)
-    exposed = caplog.text + repr(reading) + str(reading)
+    replies = _failures()[failure]
+    _, second_reply = _failures()[failure]
+    _mock([*replies, second_reply])  # the health check reuses the cached token
+    settings = _settings()
+    reading = await fetch_happy_hours(settings, now=NOW)
+    row = await check_happy_hour(settings)
+    assert row.status is Status.WARN
+    assert row.detail == (
+        f"Happy Hour read failed ({_expected_kind(failure)}); no Happy Hour is planned"
+    )
+    record_args = repr([record.args for record in caplog.records])
+    exposed = caplog.text + record_args + repr(reading) + str(reading) + row.detail
     assert "sk_test" not in exposed
     assert "jwt-private" not in exposed
     assert "A-1234ABCD" not in exposed
+    assert BODY_SENTINEL not in exposed
+    assert ERROR_SENTINEL not in exposed
 
 
 def test_new_settings_are_addon_owned_and_not_secret() -> None:
@@ -411,7 +487,11 @@ async def test_a_text_id_is_kept_only_when_it_is_digits() -> None:
 
 
 @respx.mock
-async def test_a_reply_nested_too_deeply_to_decode_fails_the_read() -> None:
-    _mock([token_response(), RecursionError()])
+async def test_a_reply_nested_too_deeply_to_decode_fails_the_read(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _mock([token_response(), RecursionError(ERROR_SENTINEL)])
     reading = await fetch_happy_hours(_settings(), now=NOW)
     assert reading.bookings is None
+    assert reading.failure == "reply not JSON"
+    _assert_failed_warning(caplog, "reply not JSON")

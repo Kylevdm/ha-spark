@@ -695,6 +695,10 @@ def _token_expiry(token: str) -> datetime | None:
         return None
 
 
+class _KrakenAuthRejected(OctopusApiError):
+    """Kraken returned GraphQL errors instead of minting a token."""
+
+
 async def _obtain_kraken_token(client: httpx.AsyncClient, graphql_url: str, api_key: str) -> str:
     """Exchange the Octopus API key for a short-lived Kraken GraphQL JWT.
 
@@ -711,14 +715,14 @@ async def _obtain_kraken_token(client: httpx.AsyncClient, graphql_url: str, api_
         )
         response.raise_for_status()
         payload = response.json()
-    except (httpx.HTTPError, httpx.InvalidURL, ValueError):
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError, RecursionError):
         failed = True
     if failed:
         raise OctopusApiError("Octopus GraphQL auth request failed: HTTP or payload error")
     if not isinstance(payload, dict):
         raise OctopusApiError("Octopus GraphQL auth returned an invalid payload")
     if payload.get("errors"):
-        raise OctopusApiError("Octopus GraphQL auth rejected")
+        raise _KrakenAuthRejected("Octopus GraphQL auth rejected")
     data = payload.get("data")
     obtained = data.get("obtainKrakenToken") if isinstance(data, dict) else None
     token = obtained.get("token") if isinstance(obtained, dict) else None
@@ -916,11 +920,13 @@ class HappyHourReading:
     """One Happy Hour read: ``bookings`` is ``None`` when the read failed.
 
     ``()`` means read with no booking; a non-empty tuple means booked. The
-    planner treats a failed read as no session, never as a booking.
+    planner treats a failed read as no session, never as a booking. ``failure``
+    is a safe diagnostic kind for an attempted read that failed.
     """
 
     read_at: datetime
     bookings: tuple[HappyHourBooking, ...] | None
+    failure: str | None = None
 
 
 def happy_hour_source(settings: Settings) -> Literal["disabled", "not_configured", "active"]:
@@ -970,6 +976,13 @@ def _booking_instant(raw: object) -> datetime:
     return instant
 
 
+def _failed_happy_hour_read(read_at: datetime, kind: str) -> HappyHourReading:
+    # Call only with fixed kinds (plus an optional status or count), outside
+    # exception handlers: the failed request carries credentials.
+    log.warning("Happy Hour read failed (%s); no Happy Hour is planned", kind)
+    return HappyHourReading(read_at, None, kind)
+
+
 async def fetch_happy_hours(
     settings: Settings, *, now: datetime | None = None
 ) -> HappyHourReading:
@@ -988,7 +1001,8 @@ async def fetch_happy_hours(
         return HappyHourReading(read_at, None)
     graphql_url = f"{settings.octopus_backend_api_url.rstrip('/')}/graphql/"
     token_url = f"{settings.octopus_api_url.rstrip('/')}/graphql/"
-    reply: _HappyHourResponse | None = None
+    payload: Any = None
+    failure: str | None = None
     try:
         async with httpx.AsyncClient(timeout=settings.ha_timeout) as client:
             payload = await kraken_graphql(
@@ -996,13 +1010,31 @@ async def fetch_happy_hours(
                 _HAPPY_HOURS_QUERY, {"account": settings.octopus_account_number},
                 token_url=token_url, auth_prefix="",
             )
+    except _KrakenAuthRejected:
+        failure = "auth rejected"
+    except OctopusApiError:
+        failure = "auth request failed"
+    except httpx.HTTPStatusError as exc:
+        failure = f"query HTTP {int(exc.response.status_code)}"
+    except httpx.HTTPError:
+        failure = "transport error"
+    except (ValueError, RecursionError):
+        failure = "reply not JSON"  # includes replies nested too deeply to decode
+    if failure is not None:
+        return _failed_happy_hour_read(read_at, failure)
+
+    # GraphQL errors can arrive without data. Count only an actual errors list;
+    # the model below rejects malformed error fields and invalid data shapes.
+    errors = payload.get("errors") if isinstance(payload, dict) else None
+    if isinstance(errors, list) and errors:
+        return _failed_happy_hour_read(read_at, f"GraphQL errors ({len(errors)})")
+    reply: _HappyHourResponse | None = None
+    try:
         reply = _HappyHourResponse.model_validate(payload)
-    except (httpx.HTTPError, ValueError, OctopusApiError, RecursionError):
-        pass  # RecursionError: a reply nested too deeply to decode
-    if reply is None or reply.errors:
-        # Fixed text, outside the handler: the failed request carries the token.
-        log.warning("Happy Hour read failed; no Happy Hour is planned")
-        return HappyHourReading(read_at, None)
+    except (ValueError, RecursionError):
+        pass
+    if reply is None:
+        return _failed_happy_hour_read(read_at, "reply shape")
     bookings: dict[str, HappyHourBooking] = {}
     for event in reply.data.savingSessions.account.joinedEvents:
         if event.eventType != "WEEKEND_HAPPY_HOUR":
@@ -1010,8 +1042,7 @@ async def fetch_happy_hours(
         event_id = _happy_hour_event_id(event.eventId)
         if event_id is None or event.startAt is None or event.endAt is None:
             # A missing field or a wrong-typed id is schema drift, not a booking.
-            log.warning("Happy Hour read failed; no Happy Hour is planned")
-            return HappyHourReading(read_at, None)
+            return _failed_happy_hour_read(read_at, "schema drift")
         try:
             start = _booking_instant(event.startAt)
             end = _booking_instant(event.endAt)
