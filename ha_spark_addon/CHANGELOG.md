@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.44.3
+
+- **Booked Weekend Happy Hours get their start baseline (#809).** Plans ran just after each half-hour, so an on-the-hour Happy Hour never had a meter reading in the 10 minutes before it started and bought nothing. The daemon now reads the import meter every minute in the 10 minutes before a known booking, without polling Octopus, and a report from up to an hour before the start can serve as the baseline. Once the hour starts, the latest report must still be at most 10 minutes old.
+- **A dedicated Happy Hour meter (#809).** Set `happy_hour_import_entity` to count Happy Hour import with a different cumulative meter, ideally a fine-resolution one that reports regularly even when unchanged. Blank keeps using `derive_grid_import_entity`, and base-load tracking is unchanged. Health shows each booking's baseline, remaining allowance or failure reason, and the plan log says why a booked hour bought nothing.
+
 ## 0.44.2
 
 - **Weekend Happy Hours are read again, for real this time.** 0.44.1 fixed where the token comes from, but Octopus's backend endpoint also accepts the token only without the `JWT` prefix, so reads still failed. ha-spark now sends it the way the Octopus integration does.
