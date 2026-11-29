@@ -21,6 +21,9 @@ from tests.octopus_helpers import token_response
 
 API = "http://backend.test/v1"
 GRAPHQL = f"{API}/graphql/"
+# The backend endpoint has no token mutation: the token is minted at the public one.
+PUBLIC = "http://octo.test/v1"
+MINT = f"{PUBLIC}/graphql/"
 # The one read-only query the reader may send; anything else is a bug.
 QUERY = """
 query HappyHours($account: String!) {
@@ -34,11 +37,19 @@ NOW = datetime(2026, 11, 1, 10, 0, tzinfo=UTC)
 def _settings(**kw: Any) -> Settings:
     base = dict(
         octopus_backend_api_url=API,
+        octopus_api_url=PUBLIC,
         octopus_api_key="sk_test",
         octopus_account_number="A-1234ABCD",
     )
     base.update(kw)
     return Settings(**base)  # type: ignore[arg-type]
+
+
+def _mock(side_effect: list[Any]) -> respx.Route:
+    """Mint the token at the public endpoint, then answer the backend queries."""
+    mint, *replies = side_effect
+    respx.post(MINT).mock(side_effect=[mint])
+    return respx.post(GRAPHQL).mock(side_effect=replies)
 
 
 def _event(
@@ -66,7 +77,7 @@ BOOKED = ("2026-11-08T11:00:00+00:00", "2026-11-08T12:00:00+00:00")
 
 @respx.mock
 async def test_one_booked_hour_is_read() -> None:
-    route = respx.post(GRAPHQL).mock(side_effect=[
+    route = _mock([
         token_response(),
         _reply([
             _event(8066, *BOOKED),
@@ -77,21 +88,23 @@ async def test_one_booked_hour_is_read() -> None:
     reading = await fetch_happy_hours(_settings(), now=NOW)
     assert reading.bookings == (_booking("8066", *BOOKED),)
     assert reading.read_at == NOW
-    # Exactly the one read query, with only the account number as a variable.
-    assert route.call_count == 2
-    mint = json.loads(route.calls[0].request.content)
+    # One mint at the public endpoint, then exactly the one read query, with only
+    # the account number as a variable, at the backend.
+    assert [str(call.request.url) for call in respx.calls] == [MINT, GRAPHQL]
+    mint = json.loads(respx.calls[0].request.content)
     assert "obtainKrakenToken" in mint["query"]  # the shared helper's token exchange
     assert set(mint["variables"]) == {"apiKey"}
-    body = json.loads(route.calls[1].request.content)
+    assert route.call_count == 1
+    body = json.loads(route.calls[0].request.content)
     assert body == {"query": QUERY, "variables": {"account": "A-1234ABCD"}}
     assert "mutation" not in body["query"]
     assert "A-1234ABCD" not in body["query"]
-    assert route.calls[1].request.headers["Authorization"] == "JWT jwt-private"
+    assert route.calls[0].request.headers["Authorization"] == "JWT jwt-private"
 
 
 @respx.mock
 async def test_adjacent_booked_hours_stay_separate_bookings() -> None:
-    respx.post(GRAPHQL).mock(side_effect=[
+    _mock([
         token_response(),
         _reply([
             _event(8067, "2026-11-08T12:00:00+00:00", "2026-11-08T13:00:00+00:00"),
@@ -107,7 +120,7 @@ async def test_adjacent_booked_hours_stay_separate_bookings() -> None:
 
 @respx.mock
 async def test_other_event_types_mean_no_booking() -> None:
-    respx.post(GRAPHQL).mock(side_effect=[
+    _mock([
         token_response(),
         _reply([_event("t", *BOOKED, kind="TURN_DOWN")]),
     ])
@@ -122,14 +135,14 @@ async def test_offered_slots_are_never_returned_as_bookings() -> None:
         "events": [_event(9999, "2026-11-08T14:00:00+00:00", "2026-11-08T15:00:00+00:00")],
         "account": {"joinedEvents": [_event("t", *BOOKED, kind="TURN_DOWN")]},
     }}}
-    respx.post(GRAPHQL).mock(side_effect=[token_response(), httpx.Response(200, json=offered)])
+    _mock([token_response(), httpx.Response(200, json=offered)])
     reading = await fetch_happy_hours(_settings(), now=NOW)
     assert reading.bookings == ()
 
 
 @respx.mock
 async def test_a_booking_under_way_is_kept() -> None:
-    respx.post(GRAPHQL).mock(side_effect=[
+    _mock([
         token_response(),
         _reply([_event(8068, "2026-11-01T09:30:00+00:00", "2026-11-01T11:00:00+00:00")]),
     ])
@@ -141,7 +154,7 @@ async def test_a_booking_under_way_is_kept() -> None:
 
 @respx.mock
 async def test_past_booking_is_history_not_a_booking() -> None:
-    respx.post(GRAPHQL).mock(side_effect=[
+    _mock([
         token_response(),
         _reply([
             _event(7001, "2026-10-04T11:00:00+00:00", "2026-10-04T12:00:00+00:00"),
@@ -154,7 +167,7 @@ async def test_past_booking_is_history_not_a_booking() -> None:
 
 @respx.mock
 async def test_one_entry_per_event_id() -> None:
-    respx.post(GRAPHQL).mock(side_effect=[
+    _mock([
         token_response(),
         _reply([
             _event(8066, *BOOKED),
@@ -246,7 +259,7 @@ def _failures() -> dict[str, list[Any]]:
 @pytest.mark.parametrize("failure", sorted(_failures()))
 @respx.mock
 async def test_bad_replies_fail_the_read_never_raise_never_book(failure: str) -> None:
-    respx.post(GRAPHQL).mock(side_effect=_failures()[failure])
+    _mock(_failures()[failure])
     reading = await fetch_happy_hours(_settings(), now=NOW)
     assert reading.bookings is None
     assert reading.read_at == NOW
@@ -265,7 +278,7 @@ async def test_bad_replies_fail_the_read_never_raise_never_book(failure: str) ->
 ])
 @respx.mock
 async def test_unusable_times_drop_only_that_booking(start: Any, end: Any) -> None:
-    respx.post(GRAPHQL).mock(side_effect=[
+    _mock([
         token_response(),
         _reply([
             _event(8066, start, end),
@@ -300,22 +313,23 @@ async def test_inactive_source_sends_nothing_and_fails_quietly(kw: dict[str, Any
 
 
 @respx.mock
-async def test_requests_go_only_to_the_backend_endpoint() -> None:
-    public = respx.post("http://octo.test/graphql/").mock(
-        side_effect=[token_response(), _reply([])]
-    )
-    backend = respx.post(GRAPHQL).mock(
-        side_effect=[token_response(), _reply([_event(8066, *BOOKED)])]
-    )
+async def test_the_token_is_minted_at_the_public_endpoint_and_used_at_the_backend() -> None:
+    # The backend endpoint dropped `obtainKrakenToken` (live, 2026-11-29): a mint
+    # sent there fails every read, so only the query may go to the backend.
+    public = respx.post(MINT).mock(side_effect=[token_response()])
+    backend = respx.post(GRAPHQL).mock(side_effect=[_reply([_event(8066, *BOOKED)])])
     reading = await fetch_happy_hours(_settings(), now=NOW)
-    assert public.call_count == 0
-    assert backend.call_count == 2
+    assert public.call_count == 1
+    assert "obtainKrakenToken" in json.loads(public.calls[0].request.content)["query"]
+    assert backend.call_count == 1
+    assert "obtainKrakenToken" not in json.loads(backend.calls[0].request.content)["query"]
+    assert backend.calls[0].request.headers["Authorization"] == "JWT jwt-private"
     assert reading.bookings == (_booking("8066", *BOOKED),)
 
 
 @respx.mock
 async def test_one_shared_token_serves_repeated_reads() -> None:
-    respx.post(GRAPHQL).mock(side_effect=[
+    _mock([
         token_response(), _reply([_event(8066, *BOOKED)]), _reply([_event(8066, *BOOKED)]),
     ])
     await fetch_happy_hours(_settings(), now=NOW)
@@ -325,7 +339,7 @@ async def test_one_shared_token_serves_repeated_reads() -> None:
 
 @respx.mock
 async def test_read_time_defaults_to_the_clock() -> None:
-    respx.post(GRAPHQL).mock(side_effect=[token_response(), _reply([])])
+    _mock([token_response(), _reply([])])
     before = datetime.now(UTC)
     reading = await fetch_happy_hours(_settings())
     assert before <= reading.read_at <= datetime.now(UTC)
@@ -333,7 +347,7 @@ async def test_read_time_defaults_to_the_clock() -> None:
 
 @respx.mock
 async def test_a_read_time_with_no_offset_is_replaced_by_the_clock() -> None:
-    respx.post(GRAPHQL).mock(side_effect=[token_response(), _reply([_event(8066, *BOOKED)])])
+    _mock([token_response(), _reply([_event(8066, *BOOKED)])])
     reading = await fetch_happy_hours(_settings(), now=datetime(2020, 1, 1))
     assert reading.read_at.tzinfo is not None
     assert reading.bookings is not None
@@ -342,7 +356,7 @@ async def test_a_read_time_with_no_offset_is_replaced_by_the_clock() -> None:
 @respx.mock
 async def test_a_failed_read_logs_one_fixed_sentence(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.WARNING, logger="ha_spark.energy.octopus")
-    respx.post(GRAPHQL).mock(side_effect=[token_response(), httpx.Response(500, text="sk_test")])
+    _mock([token_response(), httpx.Response(500, text="sk_test")])
     await fetch_happy_hours(_settings(), now=NOW)
     messages = [r.getMessage() for r in caplog.records if r.name == "ha_spark.energy.octopus"]
     assert messages == ["Happy Hour read failed; no Happy Hour is planned"]
@@ -357,7 +371,7 @@ async def test_secrets_never_appear_anywhere(
     failure: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.DEBUG)
-    respx.post(GRAPHQL).mock(side_effect=_failures()[failure])
+    _mock(_failures()[failure])
     reading = await fetch_happy_hours(_settings(), now=NOW)
     exposed = caplog.text + repr(reading) + str(reading)
     assert "sk_test" not in exposed
@@ -384,20 +398,20 @@ async def test_offered_slots_are_not_a_fallback_for_no_bookings() -> None:
         "events": [_event(9999, "2026-11-08T14:00:00+00:00", "2026-11-08T15:00:00+00:00")],
         "account": {"joinedEvents": []},
     }}}
-    respx.post(GRAPHQL).mock(side_effect=[token_response(), httpx.Response(200, json=offered)])
+    _mock([token_response(), httpx.Response(200, json=offered)])
     reading = await fetch_happy_hours(_settings(), now=NOW)
     assert reading.bookings == ()
 
 
 @respx.mock
 async def test_a_text_id_is_kept_only_when_it_is_digits() -> None:
-    respx.post(GRAPHQL).mock(side_effect=[token_response(), _reply([_event("8066", *BOOKED)])])
+    _mock([token_response(), _reply([_event("8066", *BOOKED)])])
     reading = await fetch_happy_hours(_settings(), now=NOW)
     assert reading.bookings == (_booking("8066", *BOOKED),)
 
 
 @respx.mock
 async def test_a_reply_nested_too_deeply_to_decode_fails_the_read() -> None:
-    respx.post(GRAPHQL).mock(side_effect=[token_response(), RecursionError()])
+    _mock([token_response(), RecursionError()])
     reading = await fetch_happy_hours(_settings(), now=NOW)
     assert reading.bookings is None

@@ -5,11 +5,12 @@ Auth). Account agreement rates and planned Intelligent dispatches use the Kraken
 GraphQL API, which needs a short-lived JWT exchanged for the API key first
 (``obtainKrakenToken``) — never logged, and never echoed in any error message.
 Weekend Happy Hour bookings are read from the undocumented Octopus backend
-GraphQL endpoint (``octopus_backend_api_url``, ADR-0004) with the same shared
-token, read-only, degrading to a failed reading on any error.
+GraphQL endpoint (``octopus_backend_api_url``, ADR-0004), read-only, degrading to
+a failed reading on any error. That endpoint no longer offers
+``obtainKrakenToken``, so the reader uses the public endpoint's shared token.
 
 Every GraphQL read goes through ``kraken_graphql``, which shares one in-memory
-token per endpoint (#688): minted on first use, replaced shortly before its
+token per minting endpoint (#688): minted on first use, replaced shortly before its
 expiry, and replaced once more (with one retry of the call) when Kraken rejects
 it. The token is never persisted.
 """
@@ -780,12 +781,16 @@ async def kraken_graphql(
     api_key: str,
     query: str,
     variables: dict[str, Any],
+    *,
+    token_url: str | None = None,
 ) -> Any:
     """POST one read-only GraphQL query with the shared Kraken token; return its JSON.
 
-    `graphql_url` must be built from configured settings. If Kraken rejects a
-    token this call did not mint itself, the token is replaced once and the
-    query retried once.
+    `graphql_url` must be built from configured settings. The token is minted at
+    (and shared per) `token_url`, which defaults to `graphql_url`; the backend
+    endpoint has no token mutation, so its reader mints at the public one. If
+    Kraken rejects a token this call did not mint itself, the token is replaced
+    once and the query retried once.
 
     Raises `OctopusApiError` (fixed text) when no token can be obtained, and
     lets `httpx.HTTPError` / `ValueError` from the query itself through, so each
@@ -793,19 +798,20 @@ async def kraken_graphql(
     failed read with fixed text and `from None`: the failed request carries the
     token in its headers.
     """
-    token, minted = await _kraken_token(client, graphql_url, api_key)
+    mint_url = token_url or graphql_url
+    token, minted = await _kraken_token(client, mint_url, api_key)
     body = {"query": query, "variables": variables}
     response = await client.post(graphql_url, json=body, headers={"Authorization": f"JWT {token}"})
     if _auth_rejected(response) and not minted:
-        token, _minted = await _kraken_token(client, graphql_url, api_key, rejected=token)
+        token, _minted = await _kraken_token(client, mint_url, api_key, rejected=token)
         response = await client.post(
             graphql_url, json=body, headers={"Authorization": f"JWT {token}"}
         )
     if _auth_rejected(response):
         # Still refused: no later read is handed this token.
-        cached = _kraken_tokens.get(graphql_url)
+        cached = _kraken_tokens.get(mint_url)
         if cached is not None and cached.token == token:
-            del _kraken_tokens[graphql_url]
+            del _kraken_tokens[mint_url]
     response.raise_for_status()
     return response.json()
 
@@ -976,12 +982,14 @@ async def fetch_happy_hours(
         # Disabled or unconfigured: no request, and no booking implied.
         return HappyHourReading(read_at, None)
     graphql_url = f"{settings.octopus_backend_api_url.rstrip('/')}/graphql/"
+    token_url = f"{settings.octopus_api_url.rstrip('/')}/graphql/"
     reply: _HappyHourResponse | None = None
     try:
         async with httpx.AsyncClient(timeout=settings.ha_timeout) as client:
             payload = await kraken_graphql(
                 client, graphql_url, settings.octopus_api_key,
                 _HAPPY_HOURS_QUERY, {"account": settings.octopus_account_number},
+                token_url=token_url,
             )
         reply = _HappyHourResponse.model_validate(payload)
     except (httpx.HTTPError, ValueError, OctopusApiError, RecursionError):
