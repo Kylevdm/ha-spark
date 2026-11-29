@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.45.1
+
+- **Debug logs no longer show database values (#743).** With `log_level: debug`, the SQLite library logged every statement with the values it read and wrote. Its logger now stays at INFO, like the other noisy libraries, so stored values never reach the add-on log.
+- **Happy Hour read failures say which step failed (#807).** The warning and the **Happy Hour** health row now name the failed step, for example `auth rejected`, `query HTTP 503`, `transport error`, `reply not JSON`, `GraphQL errors (2)`, `reply shape` or `schema drift`. They still never show a token, key, account number or Octopus's reply.
+
 ## 0.45.0
 
 - **Booked Happy Hours fill the battery to 100% and keep it full (#809).** A booked Weekend Happy Hour now charges past the target cap to 100%, and when the battery is already full it still arms the hour's charge window so the battery stops discharging and the house runs on free grid import. Once the hour's allowance is used up, the next plan stops holding. The battery can finish a Happy Hour above the target cap, so the next overnight charge shrinks and sunny afternoons have less room for solar. Native Solis sites only; see ADR-0017.
