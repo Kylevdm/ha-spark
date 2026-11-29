@@ -395,14 +395,16 @@ async def test_disabled_or_unconfigured_sources_are_never_called(
 
 @respx.mock
 async def test_mocked_octopus_sessions_reach_the_cache() -> None:
+    # Both readers mint at the public endpoint (the backend has no token mutation).
+    respx.post("http://octo.test/v1/graphql/", content__contains=b"obtainKrakenToken").mock(
+        return_value=token_response(),
+    )
     respx.post("http://octo.test/v1/graphql/").mock(side_effect=[
-        token_response(),
         httpx.Response(200, json=_free_payload(
             START + timedelta(minutes=30), START + timedelta(minutes=90),
         )),
     ])
     respx.post("http://backend.test/v1/graphql/").mock(side_effect=[
-        token_response(),
         httpx.Response(200, json=_happy_payload(
             START + timedelta(hours=2), START + timedelta(hours=3),
         )),
@@ -463,8 +465,8 @@ async def test_mocked_happy_hour_reaches_planner_inputs(
     monkeypatch.setattr(sources, "predict_home_load", fake_load)
     respx.get(f"{HA}/states/sensor.soc").mock(return_value=_state("sensor.soc", "20"))
     respx.route(method="GET", url__startswith=HA).mock(return_value=httpx.Response(404))
+    respx.post("http://octo.test/v1/graphql/").mock(side_effect=[token_response()])
     respx.post("http://backend.test/v1/graphql/").mock(side_effect=[
-        token_response(),
         httpx.Response(200, json=_happy_payload(
             START + timedelta(hours=2), START + timedelta(hours=3),
         )),

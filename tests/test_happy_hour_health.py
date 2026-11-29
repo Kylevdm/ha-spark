@@ -18,18 +18,28 @@ from tests.octopus_helpers import token_response
 
 API = "http://backend.test/v1"
 GRAPHQL = f"{API}/graphql/"
+# The backend endpoint has no token mutation: the token is minted at the public one.
+PUBLIC = "http://octo.test/v1"
 ECHO = "sk_test jwt-private A-1234ABCD"
 
 
 def _settings(**kw: Any) -> Settings:
     base = dict(
         octopus_backend_api_url=API,
+        octopus_api_url=PUBLIC,
         octopus_api_key="sk_test",
         octopus_account_number="A-1234ABCD",
         timezone="Europe/London",
     )
     base.update(kw)
     return Settings(**base)  # type: ignore[arg-type]
+
+
+def _mock(side_effect: list[Any]) -> None:
+    """Mint the token at the public endpoint, then answer the backend queries."""
+    mint, *replies = side_effect
+    respx.post(f"{PUBLIC}/graphql/").mock(side_effect=[mint])
+    respx.post(GRAPHQL).mock(side_effect=replies)
 
 
 def _future_hour(hour: int) -> tuple[datetime, datetime]:
@@ -89,7 +99,7 @@ async def test_read_failed_warns_and_leaks_nothing(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     caplog.set_level(logging.DEBUG)
-    respx.post(GRAPHQL).mock(side_effect=[
+    _mock([
         token_response(), httpx.Response(500, text=ECHO + " http://backend.test"),
     ])
     row = await check_happy_hour(_settings())
@@ -107,7 +117,7 @@ async def test_read_failed_warns_and_leaks_nothing(
 
 @respx.mock
 async def test_no_booking_is_ok() -> None:
-    respx.post(GRAPHQL).mock(side_effect=[token_response(), _reply([])])
+    _mock([token_response(), _reply([])])
     row = await check_happy_hour(_settings())
     assert row.status is Status.OK
     assert "no booking" in row.detail
@@ -118,7 +128,7 @@ async def test_no_booking_is_ok() -> None:
 async def test_booked_lists_times_on_the_household_clock() -> None:
     first_start, first_end = _future_hour(11)
     second_start, second_end = _future_hour(12)
-    respx.post(GRAPHQL).mock(side_effect=[token_response(), _reply([
+    _mock([token_response(), _reply([
         _event(8066, first_start, first_end),
         _event(8067, second_start, second_end),
     ])])
@@ -152,7 +162,7 @@ async def test_run_health_runs_the_happy_hour_check(
     monkeypatch.setattr(health, "check_discharge_ceiling", lambda *_: [])
     monkeypatch.setattr(health, "check_evidence_freshness", AsyncMock(return_value=[]))
     start, end = _future_hour(11)
-    respx.post(GRAPHQL).mock(side_effect=[token_response(), _reply([_event(8066, start, end)])])
+    _mock([token_response(), _reply([_event(8066, start, end)])])
     rows = await health.run_health(_settings(db_path=str(tmp_path / "db")))
     row = next(r for r in rows if r.name == "Happy Hour")
     assert row.status is Status.OK
