@@ -13,6 +13,7 @@ from ha_spark.config import Settings
 from ha_spark.energy import energy_ledger
 from ha_spark.energy.energy_ledger import EnergyLedger, capture_rates
 from ha_spark.energy.models import FlexibilityEvent, FreeSession, PricePoint
+from ha_spark.energy.readiness_measurements import REQUIRED
 from ha_spark.energy.stats import summarise
 from tests.test_readiness_ledger import START, revision
 
@@ -400,6 +401,36 @@ async def test_counter_reset_recovery_is_rejected_and_the_next_slot_recovers(
             settled.components["grid_import"].provenance) == (1, "boundary")
     assert caplog.messages == ["Energy ledger rejected an implausible interval"]
     assert "27800" not in caplog.text
+
+
+@respx.mock
+async def test_simultaneous_solis_counter_resets_reject_the_recovery_slot(tmp_path, caplog):
+    settings = settings_for(tmp_path, **{
+        f"derive_{name}_entity": f"sensor.{name}" for name in REQUIRED if name != "grid_import"
+    })
+    ledger = EnergyLedger(settings.db_path)
+    recovery_boundary = CLOSE + HALF_HOUR
+    settled_boundary = recovery_boundary + HALF_HOUR
+    lifetimes = {name: 28_000 + 100 * i for i, name in enumerate(REQUIRED)}
+    for name, lifetime in lifetimes.items():
+        counter(f"sensor.{name}", (str(lifetime), START), ("0", CLOSE),
+                (str(lifetime + 0.5), recovery_boundary),
+                (str(lifetime + 1.25), settled_boundary))
+    for tick in (START, CLOSE, recovery_boundary, settled_boundary):
+        await ledger.record_boundary(settings, tick, capture_rates(settings, tick, revision()))
+
+    reset, recovery, settled = await ledger.slots(START, settled_boundary)
+    for name, lifetime in lifetimes.items():
+        flow = reset.components[name]
+        assert (flow.kwh, flow.provenance, flow.reason) == (None, "absent", "counter_reset")
+        flow = recovery.components[name]
+        assert (flow.kwh, flow.provenance, flow.reason) == (None, "absent", "rejected")
+        flow = settled.components[name]
+        assert (flow.kwh, flow.provenance) == (0.75, "boundary")
+        assert str(lifetime) not in caplog.text
+    assert recovery.house_load_kwh is recovery.base_load_kwh is None
+    assert settled.house_load_kwh == settled.base_load_kwh == 0.75
+    assert caplog.messages == ["Energy ledger rejected an implausible interval"]
 
 
 @respx.mock

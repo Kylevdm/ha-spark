@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.45.2
+
+- **Native Solis lifetime energy totals no longer show false resets (#792).** Zero or backwards readings now show as unavailable instead of making Home Assistant count the inverter’s lifetime energy as new usage after a reconnect. Daily, monthly and yearly totals still reset normally.
+
 ## 0.45.1
 
 - **Debug logs no longer show database values (#743).** With `log_level: debug`, the SQLite library logged every statement with the values it read and wrote. Its logger now stays at INFO, like the other noisy libraries, so stored values never reach the add-on log.
