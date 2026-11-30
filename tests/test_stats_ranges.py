@@ -232,3 +232,17 @@ def test_clamp_end_matches_history_at_every_edge() -> None:
     assert clamp_end(start, end, start) == start.astimezone(UTC)  # starts now: empty
     assert clamp_end(start, end, end + timedelta(days=3)) == end.astimezone(UTC)  # past
     assert clamp_end(start, end, start - timedelta(hours=1)) == end.astimezone(UTC)  # future
+
+
+def test_hour_coverage_sums_to_the_day_across_a_45_minute_zone_rollback():
+    # Chatham falls back 03:45 +13:45 -> 02:45 +12:45: a 45-minute bucket and a
+    # 15-minute repeat must not lose the slot that straddles the change.
+    tz = ZoneInfo("Pacific/Chatham")
+    start, end = range_bounds("day", date(2026, 4, 5), tz)
+    count = (end - start) // timedelta(minutes=30)
+    rows = [priced_row(start + i * timedelta(minutes=30), 1) for i in range(count)]
+    hours = summarise(rows, start, end, tz, "hour")
+    day = summarise(rows, start, end, tz, "day")
+    assert sum(b.totals.total_slots for b in hours.buckets) == count == 50
+    assert day.buckets[0].totals.total_slots == count
+    assert all(b.totals.covered_slots == b.totals.total_slots for b in hours.buckets)

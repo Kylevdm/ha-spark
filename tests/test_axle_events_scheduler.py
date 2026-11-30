@@ -22,7 +22,10 @@ from tests.test_energy_ledger import settings_for
 
 @respx.mock
 @pytest.mark.parametrize("mode", ["observe", "protect", "optimise"])
-async def test_daemon_keeps_acceptance_when_notice_ack_removes_it(tmp_path, monkeypatch, mode):
+@pytest.mark.parametrize("arrives_mid_tick", [False, True])
+async def test_daemon_keeps_acceptance_when_notice_ack_removes_it(
+    tmp_path, monkeypatch, mode, arrives_mid_tick,
+):
     settings = settings_for(tmp_path).model_copy(update={"axle_event_rate_gbp_kwh": 1.75})
     authority = AuthorityStore(settings)
     authority.initialise()
@@ -36,8 +39,14 @@ async def test_daemon_keeps_acceptance_when_notice_ack_removes_it(tmp_path, monk
 
     def app(state):
         app_states.append(state)
-        state.integration_link = replace(native_link(settings), v4=v4)
+        first = replace(v4, export=()) if arrives_mid_tick else v4
+        state.integration_link = replace(native_link(settings), v4=first)
         return object()
+
+    async def snapshot_arrives(*_args, **_kwargs):
+        # A heartbeat lands during the awaits between the tick's top and the notice pass.
+        [state] = app_states
+        state.integration_link = replace(state.integration_link, v4=v4)
 
     notify = scheduler.notify_export_transitions
 
@@ -49,6 +58,8 @@ async def test_daemon_keeps_acceptance_when_notice_ack_removes_it(tmp_path, monk
 
     monkeypatch.setattr(scheduler, "build_app", app)
     monkeypatch.setattr(scheduler, "notify_export_transitions", ack_and_replace)
+    if arrives_mid_tick:
+        monkeypatch.setattr(scheduler, "notify_remapped_holds", snapshot_arrives)
     monkeypatch.setattr(scheduler, "snapshot_soc", lambda *_: None)
     monkeypatch.setattr(scheduler, "run_once", AsyncMock(return_value=SimpleNamespace(
         plan=plan_revision().run.plan, applied_plan=None, plan_run=None, revision=None,

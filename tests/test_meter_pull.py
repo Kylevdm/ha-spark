@@ -150,15 +150,46 @@ async def test_multi_day_outage_resumes_from_the_newest_stored_interval(
 
 
 @respx.mock
-async def test_history_beginning_mid_day_is_complete_from_its_first_interval(
+async def test_a_partial_first_publication_is_refetched_from_midnight(
+    settings: Settings,
+) -> None:
+    # The first pull asked for all of yesterday and got only its final half-hour.
+    yesterday = MIDNIGHT - timedelta(days=1)
+    async with ConsumptionStore(settings.db_path) as store:
+        await store.upsert(intervals(MIDNIGHT - SLOT, 1), "api", now=NOW)
+
+    route = respx.get(URL).mock(return_value=page(reading(yesterday)))
+    assert await pull_meter_history(settings, NOW) == MeterPullOutcome.OK
+    assert route.calls.last.request.url.params["period_from"] == yesterday.isoformat()
+
+
+@respx.mock
+async def test_an_off_grid_row_does_not_hide_a_missing_half_hour(settings: Settings) -> None:
+    yesterday = MIDNIGHT - timedelta(days=1)
+    missing = yesterday + 24 * SLOT
+    rows = [row for row in intervals(yesterday, 48) if row.start != missing]
+    rows.append(ConsumptionInterval(missing + timedelta(minutes=5),
+                                    missing + timedelta(minutes=35), 1.0))
+    async with ConsumptionStore(settings.db_path) as store:
+        await store.upsert(rows, "api", now=NOW)
+
+    route = respx.get(URL).mock(return_value=page(reading(missing)))
+    assert await pull_meter_history(settings, NOW) == MeterPullOutcome.OK
+    assert route.calls.last.request.url.params["period_from"] == yesterday.isoformat()
+
+
+@respx.mock
+async def test_an_unpublished_yesterday_after_a_complete_day_starts_at_its_midnight(
     settings: Settings,
 ) -> None:
     yesterday = MIDNIGHT - timedelta(days=1)
     async with ConsumptionStore(settings.db_path) as store:
-        await store.upsert(intervals(yesterday + 20 * SLOT, 28), "api", now=NOW)
+        await store.upsert(intervals(yesterday - timedelta(days=1), 48), "api", now=NOW)
 
-    assert await pull_meter_history(settings, NOW) == MeterPullOutcome.UP_TO_DATE
-    assert not respx.calls
+    route = respx.get(URL).mock(return_value=page(reading(yesterday)))
+    assert await pull_meter_history(settings, NOW) == MeterPullOutcome.OK
+    assert route.calls.last.request.url.params["period_from"] == yesterday.isoformat()
+    assert (await read_meter_history(settings.db_path)).period_from == yesterday
 
 
 @respx.mock

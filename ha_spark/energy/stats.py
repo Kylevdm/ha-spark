@@ -87,6 +87,7 @@ def _energise(buckets: tuple[StatsBucket, ...]) -> StatsResult:
 
 PRICEABLE = frozenset({"boundary", "statistics_fill"})
 _HOUR = timedelta(hours=1)
+_TICK = timedelta(microseconds=1)
 
 
 AxleStatus = Literal["unknown", "cancelled", "delivered", "partial", "missed"]
@@ -532,11 +533,14 @@ def summarise(
             right = left
             while right < len(energy.buckets) and costs.slots[right].start.astimezone(UTC) < stop:
                 right += 1
-            # Only fully elapsed half-hours are expected: the bucket's open slot
-            # is usage so far, not a gap in its coverage.
+            # Expected: the household half-hours starting in this bucket (a 45-minute
+            # zone's bucket can end mid-slot), counting only fully elapsed ones: the
+            # range's open slot is usage so far, not a gap in its coverage.
+            first = start - ((start - cursor) // HALF_HOUR) * HALF_HOUR
+            last = min(stop, end - HALF_HOUR + _TICK)
+            expected = max(0, -((first - last) // HALF_HOUR))
             totals = _range_totals(_energise(energy.buckets[left:right]),
-                                   _sum_costs(costs.slots[left:right]),
-                                   (stop - cursor) // HALF_HOUR)
+                                   _sum_costs(costs.slots[left:right]), expected)
             buckets.append(RangeBucket(label, totals))
             cursor, left = stop, right
     earnings = costs.axle_earnings_by_day

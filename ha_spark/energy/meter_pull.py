@@ -13,7 +13,7 @@ import aiosqlite
 from ha_spark.config import Settings
 from ha_spark.energy.forecast import load_timezone
 from ha_spark.energy.octopus import ConsumptionReadError, fetch_consumption
-from ha_spark.energy.readiness_measurements import HALF_HOUR, day_bounds
+from ha_spark.energy.slot_measurements import HALF_HOUR, day_bounds
 from ha_spark.energy.store import ConsumptionStore, has_meter_table, open_meter_db, read_consumption
 from ha_spark.logging import get_logger
 
@@ -132,16 +132,16 @@ async def pull_meter_history(settings: Settings, now: datetime) -> MeterPullOutc
                 lower, upper = day_bounds(day - timedelta(days=offset), settings.timezone)
                 if upper <= history.first_start:
                     break  # Do not backfill days before meter history began.
-                # History that began mid-day is complete from its first interval.
-                expected_from = max(lower, history.first_start)
-                count = sum(expected_from <= at < upper for at in starts)
-                if count != (upper - expected_from) // HALF_HOUR:
+                # Every household half-hour start must be stored; an off-grid extra
+                # row never stands in for a missing one.
+                grid = (lower + i * HALF_HOUR for i in range((upper - lower) // HALF_HOUR))
+                if not all(at in starts for at in grid):
                     start = lower
                     break
             # Never start later than the old resume point: after a multi-day outage the
             # newest incomplete day is yesterday, and the days before it are missing too.
             if history.latest_start is not None and history.latest_end is not None and (
-                history.latest_end < midnight
+                history.latest_end < yesterday
             ):
                 start = history.latest_start if start is None else min(start, history.latest_start)
         if start is None and history.latest_end is not None and history.latest_end >= midnight:

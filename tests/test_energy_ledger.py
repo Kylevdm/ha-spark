@@ -524,7 +524,9 @@ def _runtime_imports(node, package):
             yield from _runtime_imports(child, package)
 
 
-@pytest.mark.parametrize("name", ["energy_ledger", "stats", "axle_events"])
+@pytest.mark.parametrize(
+    "name", ["energy_ledger", "stats", "axle_events", "meter_pull", "slot_measurements"],
+)
 def test_statistics_runtime_imports_have_no_transitive_write_path(name):
     root = Path(energy_ledger.__file__).parents[2]
     seen = set()

@@ -6,6 +6,7 @@ from datetime import timedelta
 from pathlib import Path
 from threading import get_ident
 
+import aiosqlite
 import pytest
 import respx
 
@@ -288,3 +289,6 @@ async def test_restarted_recorder_uses_only_the_newest_64_trusted_reads(
     await recorder.record_tick(settings, now, None, True)
     [event] = await AxleEventStore(settings.db_path).events(START, END)
     assert event.cancelled_at == cancelled_at
+    async with aiosqlite.connect(settings.db_path) as db:
+        async with db.execute("SELECT COUNT(*) FROM axle_event_reads") as cursor:
+            assert await cursor.fetchone() == (min(64, later_reads + 1),)
