@@ -3,11 +3,12 @@
 import asyncio
 from dataclasses import replace
 from pathlib import Path
+from threading import get_ident
 
 import respx
 
 from ha_spark.api.snapshot_v4 import Event, Export, ExportTransition, SnapshotV4
-from ha_spark.energy.axle_events import AxleEventRecorder, AxleEventStore
+from ha_spark.energy.axle_events import AxleEvent, AxleEventRecorder, AxleEventStore
 from ha_spark.energy.energy_ledger import EnergyLedger, RateEvidence
 from ha_spark.energy.export_store import ExportEventStore
 from ha_spark.energy.models import ExportIntent, FlexibilityEvent
@@ -145,6 +146,27 @@ async def test_tripped_record_uses_measured_delivery_and_needs_the_whole_window(
     [scored] = axle_outcomes(events, await ledger.slots(START, END)).events
     assert scored.event.stop_reason == "tripped"
     assert (scored.outcome, scored.delivered_kwh, scored.earnings_gbp) == ("partial", 1, 1)
+
+
+async def test_events_decode_rows_off_the_event_loop(tmp_path, monkeypatch):
+    settings = settings_for(tmp_path)
+    recorder = AxleEventRecorder()
+    rev = plan_revision()
+    recorder.capture_native(snapshot("accepted"), settings, rev)
+    await recorder.record_tick(settings, START, rev, True)
+
+    loop_thread = get_ident()
+    validation_threads = []
+    validate = AxleEvent.model_validate
+
+    def track_validation(row):
+        validation_threads.append(get_ident())
+        return validate(row)
+
+    monkeypatch.setattr(AxleEvent, "model_validate", staticmethod(track_validation))
+    [event] = await AxleEventStore(settings.db_path).events(START, END)
+    assert validation_threads and loop_thread not in validation_threads
+    assert (event.start, event.end, event.accepted_at) == (START, END, ACCEPTED)
 
 
 async def test_missing_store_is_not_created(tmp_path):

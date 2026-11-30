@@ -140,7 +140,10 @@ class AxleEventStore:
                 "cancelled_at, stop_reason FROM axle_events WHERE start < ? AND end > ? "
                 "ORDER BY start, end", (_key(end), _key(start)),
             ) as cursor:
-                return [AxleEvent.model_validate(dict(row)) for row in await cursor.fetchall()]
+                rows = await cursor.fetchall()
+        return await asyncio.to_thread(
+            lambda: [AxleEvent.model_validate(dict(row)) for row in rows],
+        )
 
 
 async def window_evidence(
