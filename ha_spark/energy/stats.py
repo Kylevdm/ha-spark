@@ -6,14 +6,14 @@ import math
 from bisect import bisect_left
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
-from datetime import UTC, date, datetime, time, timedelta, tzinfo
+from datetime import UTC, date, datetime, time, timedelta, timezone, tzinfo
 from itertools import chain
 from typing import TYPE_CHECKING, Literal
 from zoneinfo import ZoneInfo
 
 from ha_spark.energy.energy_ledger import LedgerSlot, RateEvidence
 from ha_spark.energy.models import ConsumptionInterval, ForecastHistoryRecord
-from ha_spark.energy.readiness_measurements import COMPONENTS, HALF_HOUR, day_bounds
+from ha_spark.energy.slot_measurements import COMPONENTS, HALF_HOUR, day_bounds
 from ha_spark.energy.tariff import HAPPY_HOUR_ALLOWANCE_KWH
 
 if TYPE_CHECKING:
@@ -87,6 +87,7 @@ def _energise(buckets: tuple[StatsBucket, ...]) -> StatsResult:
 
 PRICEABLE = frozenset({"boundary", "statistics_fill"})
 _HOUR = timedelta(hours=1)
+_TICK = timedelta(microseconds=1)
 
 
 AxleStatus = Literal["unknown", "cancelled", "delivered", "partial", "missed"]
@@ -444,6 +445,28 @@ def _range_totals(energy: StatsResult, costs: CostResult, count: int) -> RangeTo
     )
 
 
+def _hour_bounds(cursor: datetime, tz: tzinfo) -> tuple[datetime, datetime]:
+    local = cursor.astimezone(tz)
+    offset = local.utcoffset()
+    label = local.replace(minute=0, second=0, microsecond=0)
+    # Compute the next wall hour as if the cursor's offset stayed in force.
+    stop = cursor + (_HOUR - (local - label))
+    if stop.astimezone(tz).utcoffset() != offset:
+        # ZoneInfo changes offset at most once within an hour. Find that instant
+        # in UTC, where every instant is unambiguous.
+        lo = cursor
+        while stop - lo > datetime.resolution:
+            mid = lo + (stop - lo) // 2
+            if mid.astimezone(tz).utcoffset() == offset:
+                lo = mid
+            else:
+                stop = mid
+    if offset is not None and label.utcoffset() != offset:
+        # A short hour's floor can be skipped or precede the repeated part.
+        label = label.replace(tzinfo=timezone(offset))
+    return label, stop
+
+
 def summarise(
     rows: Iterable[LedgerSlot], start: datetime, end: datetime, tz: tzinfo,
     resolution: Resolution, events: Sequence[AxleEvent] = (), *,
@@ -494,13 +517,7 @@ def summarise(
         cursor, left = start, 0
         while cursor < end:
             if resolution == "hour":
-                label = cursor.astimezone(tz).replace(minute=0, second=0, microsecond=0)
-                # One real hour from the label's instant: across a clock change the
-                # bucket ends at the transition, and the repeated hour is its own
-                # bucket, distinct by offset.
-                stop = label.astimezone(UTC) + _HOUR
-                if stop <= cursor:  # a rollback inside the hour still advances
-                    stop = cursor + HALF_HOUR
+                label, stop = _hour_bounds(cursor, tz)
             else:
                 day = cursor.astimezone(tz).date()
                 if resolution == "month":
@@ -516,11 +533,14 @@ def summarise(
             right = left
             while right < len(energy.buckets) and costs.slots[right].start.astimezone(UTC) < stop:
                 right += 1
-            # Only fully elapsed half-hours are expected: the bucket's open slot
-            # is usage so far, not a gap in its coverage.
+            # Expected: the household half-hours starting in this bucket (a 45-minute
+            # zone's bucket can end mid-slot), counting only fully elapsed ones: the
+            # range's open slot is usage so far, not a gap in its coverage.
+            first = start - ((start - cursor) // HALF_HOUR) * HALF_HOUR
+            last = min(stop, end - HALF_HOUR + _TICK)
+            expected = max(0, -((first - last) // HALF_HOUR))
             totals = _range_totals(_energise(energy.buckets[left:right]),
-                                   _sum_costs(costs.slots[left:right]),
-                                   (stop - cursor) // HALF_HOUR)
+                                   _sum_costs(costs.slots[left:right]), expected)
             buckets.append(RangeBucket(label, totals))
             cursor, left = stop, right
     earnings = costs.axle_earnings_by_day

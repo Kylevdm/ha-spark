@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.46.0
+
+- **Late Axle acceptances no longer borrow a newer plan’s commitment (#745).** Event history shows committed energy as unknown when acceptance evidence arrives late, while still capturing the configured rate. Recent trusted supplier reads, once stored, survive add-on restarts, so they can still show that a late-reported event was cancelled.
+- **Octopus meter pulls retry missing half-hours (#746).** If Octopus publishes only part of a day, the pull retries from household midnight on the newest incomplete day in the last seven days, even if that day's final reading is already stored. After a longer gap it still catches up from the newest stored reading. This lets reconciliation pick up late readings without retrying older holes indefinitely.
+- **Hourly statistics follow the household clock through half-hour changes (#761).** In zones such as Australia/Lord_Howe, the short hour now counts just its own half-hour of energy, costs and coverage. The repeated part of an hour is shown separately with its own UTC offset, and hourly coverage in 45-minute-offset zones such as Pacific/Chatham adds up to the day.
+
 ## 0.45.2
 
 - **Native Solis lifetime energy totals no longer show false resets (#792).** Zero or backwards readings now show as unavailable instead of making Home Assistant count the inverter’s lifetime energy as new usage after a reconnect. Daily, monthly and yearly totals still reset normally.

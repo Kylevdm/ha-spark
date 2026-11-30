@@ -1702,6 +1702,11 @@ remove the credit.
 
 Accepted export events are recorded on add-on-owned and integration-owned sites
 with their window, direction, committed energy, event rate and lifecycle state.
+If ha-spark first sees an acceptance more than two minutes after it happened
+(for example after the add-on was down), the committed energy is recorded as
+unknown rather than taken from a later plan, so that event's outcome shows
+`unknown`. Recent supplier reads are stored, so a cancellation is still
+recognised across a restart.
 Outcome and delivered energy are worked out from the ledger each time
 statistics are read, so a later fill can change them. Estimated earnings = grid export measured in the window × the event
 rate ha-spark recorded. This is a credit in actual cost and battery savings;
@@ -1747,8 +1752,10 @@ hours counts as failed so a new one can start.
 #### Meter history
 
 The background Octopus pull fetches the previous day's grid-import intervals
-once they are published, using the configured credentials, and resumes from the
-newest stored interval. A failure shows as a `Meter history` row in `health`
+once they are published, using the configured credentials. It resumes from
+household midnight of the newest day in the last seven that is missing any
+half-hour, so a partly published day is completed later; after a longer gap it
+catches up from the newest stored interval. A failure shows as a `Meter history` row in `health`
 and retries hourly. The store is used only for reconciliation in `stats`; it
 does not feed the load forecast. `import-csv` rejects the whole file on any
 invalid row. `pull-consumption` still works.

@@ -15,7 +15,7 @@ async def test_stats_shows_daily_axle_earnings_and_delivery_rate(tmp_path, monke
     settings = settings_for(tmp_path).model_copy(update={"timezone": "UTC"})
     recorder = AxleEventRecorder()
     revision = plan_revision()
-    recorder.capture_native(snapshot("accepted"), settings, revision)
+    recorder.capture_native(snapshot("accepted"), settings, revision, now=ACCEPTED)
     await recorder.record_tick(settings, ACCEPTED, revision, True)
     monkeypatch.setattr(EnergyLedger, "slots", AsyncMock(return_value=[
         row(exported=2), row(START + HALF_HOUR, exported=1),
@@ -31,7 +31,7 @@ async def _stats_text(tmp_path, monkeypatch, capsys, rows, *, event=True):
     if event:
         recorder = AxleEventRecorder()
         revision = plan_revision()
-        recorder.capture_native(snapshot("accepted"), settings, revision)
+        recorder.capture_native(snapshot("accepted"), settings, revision, now=ACCEPTED)
         await recorder.record_tick(settings, ACCEPTED, revision, True)
     monkeypatch.setattr(EnergyLedger, "slots", AsyncMock(return_value=rows))
     assert await _cmd_stats(settings, kind="day", at=START.date().isoformat()) == 0

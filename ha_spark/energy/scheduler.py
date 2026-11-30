@@ -2264,7 +2264,11 @@ async def _run_paired(
         while True:
             settings = state.settings  # hot-reloaded by POST /api/config
             # Retain lifecycle facts before the notice pass can acknowledge them.
-            axle_recorder.capture_native(state.integration_link.v4, settings, last_revision)
+            # The real clock, like the integration's acceptance stamps; reading the
+            # scripted tick clock here would consume the tests' scripted ticks.
+            axle_recorder.capture_native(
+                state.integration_link.v4, settings, last_revision, now=utc_datetime.now(UTC),
+            )
             # Capture with the settings snapshot, before any I/O can accept a save.
             context.planned_generation.set(context.config_generation)
             # The accepted limits this tick plans under, captured with their key so
@@ -2290,6 +2294,12 @@ async def _run_paired(
                         await send_notification(settings, rest, "ha-spark authority fault", fault)
                     await notify_remapped_holds(settings, rest)
                     if retired:
+                        # A snapshot may have arrived during the awaits above: capture the
+                        # exact one the notice pass is about to acknowledge (no await between).
+                        axle_recorder.capture_native(
+                            state.integration_link.v4, settings, last_revision,
+                            now=utc_datetime.now(UTC),
+                        )
                         await notify_export_transitions(
                             settings, rest, state.integration_link,
                             acknowledged=state.acknowledged_exports,

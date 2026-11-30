@@ -57,6 +57,55 @@ def test_hour_buckets_follow_the_household_clock(day, count, slots):
         assert "2026-03-29T01:00:00+00:00" not in labels
 
 
+@pytest.mark.parametrize(("zone", "day", "before", "change", "after"), [
+    pytest.param("Australia/Lord_Howe", date(2026, 10, 4), "+10:30",
+                 [(2, "+11:00", 0, 30)], "+11:00", id="lord-howe-spring"),
+    pytest.param("Australia/Lord_Howe", date(2026, 4, 5), "+11:00",
+                 [(1, "+10:30", 1, 30)], "+10:30", id="lord-howe-autumn"),
+    pytest.param("Europe/London", date(2026, 10, 25), "+01:00",
+                 [(1, "+00:00", 1, 60)], "+00:00", id="london-autumn"),
+])
+def test_hour_buckets_split_at_wall_hours_and_offset_changes(zone, day, before, change, after):
+    tz = ZoneInfo(zone)
+    start, end = range_bounds("day", day, tz)
+    step = timedelta(minutes=30)
+    count = (end - start) // step
+    # Distinct readings expose slots assigned to the wrong hour.
+    imported = list(range(1, count + 1))
+    rows = [priced_row(start + i * step, kwh) for i, kwh in enumerate(imported)]
+
+    hours = summarise(rows, start, end, tz, "hour")
+    labels = [(h, before, 0, 60) for h in range(2)] + change
+    labels += [(h, after, 0, 60) for h in range(change[-1][0] + 1, 24)]
+    cursor = start
+    for bucket, (hour, offset, fold, minutes) in zip(hours.buckets, labels, strict=True):
+        stop = cursor + timedelta(minutes=minutes)
+        assert bucket.start.isoformat() == f"{day}T{hour:02d}:00:00{offset}"
+        assert bucket.start.fold == fold
+        assert bucket.totals.total_slots == bucket.totals.covered_slots == minutes // 30
+        assert bucket.totals.energy.components_kwh["grid_import"] == sum(
+            imported[(cursor - start) // step:(stop - start) // step]
+        )
+        cursor = stop
+    assert cursor == end
+    assert hours.totals.energy.components_kwh["grid_import"] == sum(imported)
+    assert hours.totals == summarise(rows, start, end, tz, "slot").totals
+
+
+def test_hour_bucket_ends_at_offset_change_before_next_whole_hour():
+    # Pyongyang jumped from 23:30 to midnight; the range continues past the transition.
+    tz = ZoneInfo("Asia/Pyongyang")
+    start = datetime(2018, 5, 4, 14, 30, tzinfo=UTC)
+    change = start + timedelta(minutes=30)
+    end = change + timedelta(hours=1)
+    hours = summarise([priced_row(start, 2), priced_row(change, 3)], start, end, tz, "hour")
+    assert [b.start.isoformat() for b in hours.buckets] == [
+        "2018-05-04T23:00:00+08:30", "2018-05-05T00:00:00+09:00",
+    ]
+    assert [b.totals.total_slots for b in hours.buckets] == [1, 2]
+    assert [b.totals.energy.components_kwh["grid_import"] for b in hours.buckets] == [2, 3]
+
+
 def test_hour_buckets_price_and_total_like_slot_resolution():
     start = datetime(2026, 3, 30, 23, tzinfo=UTC)  # March 31 on the household clock
     end = start + timedelta(hours=1)
@@ -183,3 +232,17 @@ def test_clamp_end_matches_history_at_every_edge() -> None:
     assert clamp_end(start, end, start) == start.astimezone(UTC)  # starts now: empty
     assert clamp_end(start, end, end + timedelta(days=3)) == end.astimezone(UTC)  # past
     assert clamp_end(start, end, start - timedelta(hours=1)) == end.astimezone(UTC)  # future
+
+
+def test_hour_coverage_sums_to_the_day_across_a_45_minute_zone_rollback():
+    # Chatham falls back 03:45 +13:45 -> 02:45 +12:45: a 45-minute bucket and a
+    # 15-minute repeat must not lose the slot that straddles the change.
+    tz = ZoneInfo("Pacific/Chatham")
+    start, end = range_bounds("day", date(2026, 4, 5), tz)
+    count = (end - start) // timedelta(minutes=30)
+    rows = [priced_row(start + i * timedelta(minutes=30), 1) for i in range(count)]
+    hours = summarise(rows, start, end, tz, "hour")
+    day = summarise(rows, start, end, tz, "day")
+    assert sum(b.totals.total_slots for b in hours.buckets) == count == 50
+    assert day.buckets[0].totals.total_slots == count
+    assert all(b.totals.covered_slots == b.totals.total_slots for b in hours.buckets)

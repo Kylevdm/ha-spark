@@ -16,7 +16,7 @@ from ha_spark.energy import meter_pull
 from ha_spark.energy.meter_pull import MeterPullOutcome, pull_meter_history, read_meter_history
 from ha_spark.energy.models import ConsumptionInterval
 from ha_spark.energy.octopus import OctopusApiError, fetch_consumption
-from ha_spark.energy.store import read_consumption
+from ha_spark.energy.store import ConsumptionStore, read_consumption
 from ha_spark.health import Status, check_meter_history
 
 API = "https://supplier.test/v1"
@@ -45,25 +45,151 @@ def page(*rows: dict[str, object], next_url: str | None = None) -> httpx.Respons
     return httpx.Response(200, json={"results": rows, "next": next_url})
 
 
+def intervals(first: datetime, slots: int) -> list[ConsumptionInterval]:
+    return [ConsumptionInterval(first + i * SLOT, first + (i + 1) * SLOT, 1.0)
+            for i in range(slots)]
+
+
 @respx.mock
-async def test_pull_resumes_at_latest_interval_and_stops_at_household_midnight(
+async def test_pull_refetches_partial_yesterday_from_household_midnight(
     settings: Settings,
 ) -> None:
     first = MIDNIGHT - timedelta(days=1)
     last = MIDNIGHT - SLOT
-    route = respx.get(URL).mock(side_effect=[page(reading(first)), page(reading(last, 2.0))])
+    starts = [first + i * SLOT for i in range(48)]
+    route = respx.get(URL).mock(side_effect=[
+        page(reading(last), reading(first + SLOT)),
+        page(*(reading(start) for start in reversed(starts))),
+    ])
 
     assert await pull_meter_history(settings, NOW) == MeterPullOutcome.OK
-    assert await pull_meter_history(settings, NOW + timedelta(hours=1)) == MeterPullOutcome.OK
-    outcome = await pull_meter_history(settings, NOW + timedelta(hours=2))
-    assert outcome == MeterPullOutcome.UP_TO_DATE
+    assert await pull_meter_history(settings, NOW + SLOT) == MeterPullOutcome.NOT_DUE
+    assert route.call_count == 1
+    assert await pull_meter_history(settings, NOW + 2 * SLOT) == MeterPullOutcome.OK
     assert route.call_count == 2
     for call in route.calls:
         assert call.request.url.params["period_from"] == first.isoformat()
         assert call.request.url.params["period_to"] == MIDNIGHT.isoformat()
+    assert (await read_meter_history(settings.db_path)).period_from == first
     assert await read_consumption(settings.db_path, first, MIDNIGHT) == [
-        ConsumptionInterval(first, first + SLOT, 1.0), ConsumptionInterval(last, MIDNIGHT, 2.0),
+        ConsumptionInterval(start, start + SLOT, 1.0) for start in starts
     ]
+
+
+@pytest.mark.parametrize(("midnight", "slots"), [
+    pytest.param(MIDNIGHT, 48, id="ordinary"),
+    pytest.param(datetime(2026, 3, 29, 23, tzinfo=UTC), 46, id="spring-forward"),
+    pytest.param(datetime(2026, 10, 26, tzinfo=UTC), 50, id="fall-back"),
+])
+@respx.mock
+async def test_complete_household_day_needs_no_request(
+    settings: Settings, midnight: datetime, slots: int,
+) -> None:
+    first = midnight - slots * SLOT
+    now = midnight + timedelta(hours=9)
+    async with ConsumptionStore(settings.db_path) as store:
+        await store.upsert(intervals(first, slots), "api", now=now)
+
+    assert await pull_meter_history(settings, now) == MeterPullOutcome.UP_TO_DATE
+    assert not respx.calls
+
+
+@pytest.mark.parametrize("days_ago", [7, 8])
+@respx.mock
+async def test_gap_retries_stop_at_seven_household_days(settings: Settings, days_ago: int) -> None:
+    first = MIDNIGHT - timedelta(days=8)
+    day_start = MIDNIGHT - timedelta(days=days_ago)
+    missing = day_start + SLOT
+    async with ConsumptionStore(settings.db_path) as store:
+        await store.upsert(
+            (row for row in intervals(first, 8 * 48) if row.start != missing), "api", now=NOW,
+        )
+
+    if days_ago == 8:
+        assert await pull_meter_history(settings, NOW) == MeterPullOutcome.UP_TO_DATE
+        assert not respx.calls
+    else:
+        route = respx.get(URL).mock(return_value=page(reading(missing)))
+        assert await pull_meter_history(settings, NOW) == MeterPullOutcome.AWAITING_PUBLICATION
+        assert route.call_count == 1
+        assert route.calls.last.request.url.params["period_from"] == day_start.isoformat()
+        assert route.calls.last.request.url.params["period_to"] == MIDNIGHT.isoformat()
+
+
+@respx.mock
+async def test_pull_prefers_newest_incomplete_day_even_if_it_has_no_rows(
+    settings: Settings,
+) -> None:
+    yesterday = MIDNIGHT - timedelta(days=1)
+    missing_day = MIDNIGHT - timedelta(days=2)
+    earlier = MIDNIGHT - timedelta(days=3)
+    async with ConsumptionStore(settings.db_path) as store:
+        await store.upsert(intervals(earlier, 1) + intervals(yesterday, 48), "api", now=NOW)
+
+    route = respx.get(URL).mock(return_value=page(reading(missing_day)))
+    assert await pull_meter_history(settings, NOW) == MeterPullOutcome.AWAITING_PUBLICATION
+    assert route.call_count == 1
+    assert route.calls.last.request.url.params["period_from"] == missing_day.isoformat()
+    assert route.calls.last.request.url.params["period_to"] == MIDNIGHT.isoformat()
+
+
+@respx.mock
+async def test_multi_day_outage_resumes_from_the_newest_stored_interval(
+    settings: Settings,
+) -> None:
+    # Day -4 is stored up to 14:00 local; days -3..-1 were never pulled.
+    first = MIDNIGHT - timedelta(days=4)
+    async with ConsumptionStore(settings.db_path) as store:
+        await store.upsert(intervals(first, 28), "api", now=NOW)
+    latest = first + 27 * SLOT
+
+    route = respx.get(URL).mock(return_value=page(reading(MIDNIGHT - SLOT)))
+    assert await pull_meter_history(settings, NOW) == MeterPullOutcome.OK
+    assert route.calls.last.request.url.params["period_from"] == latest.isoformat()
+    assert route.calls.last.request.url.params["period_to"] == MIDNIGHT.isoformat()
+
+
+@respx.mock
+async def test_a_partial_first_publication_is_refetched_from_midnight(
+    settings: Settings,
+) -> None:
+    # The first pull asked for all of yesterday and got only its final half-hour.
+    yesterday = MIDNIGHT - timedelta(days=1)
+    async with ConsumptionStore(settings.db_path) as store:
+        await store.upsert(intervals(MIDNIGHT - SLOT, 1), "api", now=NOW)
+
+    route = respx.get(URL).mock(return_value=page(reading(yesterday)))
+    assert await pull_meter_history(settings, NOW) == MeterPullOutcome.OK
+    assert route.calls.last.request.url.params["period_from"] == yesterday.isoformat()
+
+
+@respx.mock
+async def test_an_off_grid_row_does_not_hide_a_missing_half_hour(settings: Settings) -> None:
+    yesterday = MIDNIGHT - timedelta(days=1)
+    missing = yesterday + 24 * SLOT
+    rows = [row for row in intervals(yesterday, 48) if row.start != missing]
+    rows.append(ConsumptionInterval(missing + timedelta(minutes=5),
+                                    missing + timedelta(minutes=35), 1.0))
+    async with ConsumptionStore(settings.db_path) as store:
+        await store.upsert(rows, "api", now=NOW)
+
+    route = respx.get(URL).mock(return_value=page(reading(missing)))
+    assert await pull_meter_history(settings, NOW) == MeterPullOutcome.OK
+    assert route.calls.last.request.url.params["period_from"] == yesterday.isoformat()
+
+
+@respx.mock
+async def test_an_unpublished_yesterday_after_a_complete_day_starts_at_its_midnight(
+    settings: Settings,
+) -> None:
+    yesterday = MIDNIGHT - timedelta(days=1)
+    async with ConsumptionStore(settings.db_path) as store:
+        await store.upsert(intervals(yesterday - timedelta(days=1), 48), "api", now=NOW)
+
+    route = respx.get(URL).mock(return_value=page(reading(yesterday)))
+    assert await pull_meter_history(settings, NOW) == MeterPullOutcome.OK
+    assert route.calls.last.request.url.params["period_from"] == yesterday.isoformat()
+    assert (await read_meter_history(settings.db_path)).period_from == yesterday
 
 
 @respx.mock
