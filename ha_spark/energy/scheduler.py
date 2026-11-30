@@ -2264,7 +2264,9 @@ async def _run_paired(
         while True:
             settings = state.settings  # hot-reloaded by POST /api/config
             # Retain lifecycle facts before the notice pass can acknowledge them.
-            axle_recorder.capture_native(state.integration_link.v4, settings, last_revision)
+            axle_recorder.capture_native(
+                state.integration_link.v4, settings, last_revision, now=utc_datetime.now(UTC),
+            )
             # Capture with the settings snapshot, before any I/O can accept a save.
             context.planned_generation.set(context.config_generation)
             # The accepted limits this tick plans under, captured with their key so
