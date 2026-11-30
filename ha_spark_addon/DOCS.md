@@ -95,7 +95,10 @@ it.
 The native inverter's previous-period energy sensors (yesterday, last month
 and last year) are disabled by default and have no state class, so they keep
 no long-term statistics. The lifetime totals keep `total_increasing`; use them
-for the Energy dashboard. If you enabled a previous-period sensor before this
+for the Energy dashboard. A lifetime total that reads zero, or less than its
+last value since the integration loaded (as can happen for one poll after a
+reconnect), shows as unavailable while it does, instead of a false meter reset.
+If you enabled a previous-period sensor before this
 change, Home Assistant may show a "no longer has a state class" repair for it.
 Fix it in **Developer tools → Statistics**, which offers to delete the old
 long-term statistics. History and the current value are unaffected.
