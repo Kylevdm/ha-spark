@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 from collections import deque
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, NamedTuple, Self
 
@@ -28,6 +28,9 @@ if TYPE_CHECKING:
 log = get_logger(__name__)
 StopReason = Literal["aborted", "tripped", "unverified"]
 Identity = tuple[str, datetime, datetime]
+# Allow two normal minute ticks for a native acceptance and its corresponding replan.
+ACCEPTANCE_MAX_DELAY = timedelta(minutes=2)
+_RECENT_READ_LIMIT = 64
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS axle_events (
     event_id TEXT PRIMARY KEY,
@@ -39,6 +42,13 @@ CREATE TABLE IF NOT EXISTS axle_events (
     rate_gbp_kwh REAL NOT NULL,
     cancelled_at TEXT,
     stop_reason TEXT
+)
+"""
+_READS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS axle_event_reads (
+    id INTEGER PRIMARY KEY,
+    at TEXT NOT NULL,
+    event_id TEXT
 )
 """
 
@@ -89,18 +99,31 @@ class AxleEventStore:
     def __init__(self, db_path: str) -> None:
         self.db_path = db_path
 
-    async def _record(self, facts: tuple[_Fact, ...], recent_reads: tuple[_Read, ...]) -> None:
+    async def _record(self, facts: tuple[AxleEvent | _Stop, ...], reads: tuple[_Read, ...]) -> None:
         async with aiosqlite.connect(self.db_path) as db:
             await db.execute("BEGIN IMMEDIATE")
             await db.execute(_SCHEMA)
+            await db.execute(_READS_SCHEMA)
+            if reads:
+                await db.executemany(
+                    "INSERT INTO axle_event_reads (at, event_id) VALUES (?, ?)",
+                    [(_key(read.at), read.event_id) for read in reads],
+                )
+                await db.execute(
+                    "DELETE FROM axle_event_reads WHERE id NOT IN ("
+                    "SELECT id FROM axle_event_reads ORDER BY at DESC, id DESC LIMIT ?)",
+                    (_RECENT_READ_LIMIT,),
+                )
             for event in (fact for fact in facts if isinstance(fact, AxleEvent)):
                 event_id = _event_id((event.direction, event.start, event.end))
                 accepted, end = _key(event.accepted_at), _key(event.end)
                 # A native acceptance can arrive after the subsequent supplier read.
-                cancelled = min((
-                    stamp for read in recent_reads
-                    if read.event_id != event_id and accepted < (stamp := _key(read.at)) < end
-                ), default=None)
+                async with db.execute(
+                    "SELECT MIN(at) FROM axle_event_reads "
+                    "WHERE at > ? AND at < ? AND event_id IS NOT ?", (accepted, end, event_id),
+                ) as cursor:
+                    row = await cursor.fetchone()
+                cancelled = row[0] if row is not None else None
                 await db.execute(
                     "INSERT INTO axle_events (event_id, direction, start, end, accepted_at, "
                     "committed_kwh, rate_gbp_kwh, cancelled_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
@@ -114,13 +137,13 @@ class AxleEventStore:
                         "UPDATE axle_events SET stop_reason = ? "
                         "WHERE event_id = ? AND stop_reason IS NULL", (fact.reason, fact.event_id),
                     )
-                elif isinstance(fact, _Read):
-                    stamp = _key(fact.at)
-                    await db.execute(
-                        "UPDATE axle_events SET cancelled_at = ? WHERE cancelled_at IS NULL "
-                        "AND accepted_at < ? AND end > ? AND event_id IS NOT ?",
-                        (stamp, stamp, stamp, fact.event_id),
-                    )
+            for read in reads:
+                stamp = _key(read.at)
+                await db.execute(
+                    "UPDATE axle_events SET cancelled_at = ? WHERE cancelled_at IS NULL "
+                    "AND accepted_at < ? AND end > ? AND event_id IS NOT ?",
+                    (stamp, stamp, stamp, read.event_id),
+                )
             await db.commit()
 
     async def events(self, start: datetime, end: datetime) -> list[AxleEvent]:
@@ -190,7 +213,7 @@ class AxleEventRecorder:
 
     def __init__(self) -> None:
         self._pending: dict[tuple[str, str], _Fact] = {}
-        self._recent_reads: deque[_Read] = deque(maxlen=64)
+        self._first_tick = True
         # Acceptances already stored, so a lingering sidecar or re-offered row costs no write.
         self._stored: deque[str] = deque(maxlen=256)
 
@@ -203,6 +226,7 @@ class AxleEventRecorder:
 
     def capture_native(
         self, snapshot: SnapshotV4 | None, settings: Settings, revision: PlanRevision | None,
+        *, now: datetime,
     ) -> None:
         """Copy inert lifecycle facts before the existing notice pass can ack them."""
         if snapshot is None or snapshot.owner != "integration":
@@ -220,8 +244,14 @@ class AxleEventRecorder:
                 identity = ("export", row.event.start, row.event.end)
                 event_id = _event_id(identity)
                 if row.kind == "accepted":
+                    contemporaneous = revision
+                    if revision is not None and (
+                        max(now.astimezone(UTC), revision.issued_at.astimezone(UTC))
+                        - row.at.astimezone(UTC) > ACCEPTANCE_MAX_DELAY
+                    ):
+                        contemporaneous = None
                     self._keep("accepted", event_id, _accept(
-                        identity, row.at, settings.axle_event_rate_gbp_kwh, revision,
+                        identity, row.at, settings.axle_event_rate_gbp_kwh, contemporaneous,
                     ))
                 elif row.kind in ("aborted", "tripped", "unverified"):
                     self._keep("stop", event_id, _Stop(event_id, row.kind))
@@ -239,7 +269,6 @@ class AxleEventRecorder:
                 read = _Read(
                     revision.issued_at, _event_id(event.identity) if event is not None else None,
                 )
-                self._recent_reads.append(read)
                 self._keep("read", revision.revision_id, read)
         except Exception:
             log.warning("Axle event recording failed")
@@ -252,13 +281,16 @@ class AxleEventRecorder:
         ``integration`` is the durable retirement marker: a retired add-on never
         reads its leftover sidecar, whatever the snapshot says.
         """
+        first_tick = self._first_tick
+        self._first_tick = False
         try:
             if not integration:
-                await self._capture_legacy(settings, now, revision)
+                await self._capture_legacy(settings, now, revision, stale=first_tick)
             batch = tuple(self._pending.items())
             if batch:
                 await AxleEventStore(settings.db_path)._record(
-                    tuple(fact for _, fact in batch), tuple(self._recent_reads),
+                    tuple(fact for _, fact in batch if not isinstance(fact, _Read)),
+                    tuple(fact for _, fact in batch if isinstance(fact, _Read)),
                 )
                 for key, fact in batch:
                     if self._pending.get(key) is fact:
@@ -269,7 +301,7 @@ class AxleEventRecorder:
             log.warning("Axle event recording failed")
 
     async def _capture_legacy(
-        self, settings: Settings, now: datetime, revision: PlanRevision | None,
+        self, settings: Settings, now: datetime, revision: PlanRevision | None, *, stale: bool,
     ) -> None:
         try:
             verified = await asyncio.to_thread(_load_verified_export, settings.db_path)
@@ -282,9 +314,11 @@ class AxleEventRecorder:
             )
             if now >= identity[2]:  # A leftover sidecar after its window is not an acceptance.
                 return
+            # A sidecar already present at startup has no timestamp or prior plan evidence.
             accepted_at = max(now, revision.issued_at) if revision is not None else now
             self._keep("accepted", _event_id(identity), _accept(
-                identity, accepted_at, settings.axle_event_rate_gbp_kwh, revision,
+                identity, accepted_at, settings.axle_event_rate_gbp_kwh,
+                None if stale else revision,
             ))
         except Exception:
             log.warning("Axle event recording failed")
