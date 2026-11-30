@@ -158,7 +158,7 @@ async def test_events_decode_rows_off_the_event_loop(tmp_path, monkeypatch):
     settings = settings_for(tmp_path)
     recorder = AxleEventRecorder()
     rev = plan_revision()
-    recorder.capture_native(snapshot("accepted"), settings, rev)
+    recorder.capture_native(snapshot("accepted"), settings, rev, now=ACCEPTED)
     await recorder.record_tick(settings, START, rev, True)
 
     loop_thread = get_ident()
