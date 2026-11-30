@@ -65,7 +65,8 @@ class NativeEntity(CoordinatorEntity[SparkCoordinator]):
 
 
 class RegisterEntity(NativeEntity):
-    """Availability and decoding are local to one successful frame."""
+    """Availability and decoding are local to one successful frame, except that a
+    lifetime total is also unavailable below the last value this entity accepted."""
 
     def __init__(self, coordinator: SparkCoordinator, inverter: Inverter, point: Point) -> None:
         super().__init__(coordinator, inverter, point.key)

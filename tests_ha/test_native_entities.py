@@ -142,6 +142,8 @@ async def test_lifetime_totals_reject_zero_and_backward_frames(
         assert sensor.native_value is None
     # Zero words on the new connection are still valid for period resets.
     await poll_totals(zeros, 0, accepted=False)
+    # A rejected zero keeps the floor: a backwards reading right after it stays unavailable.
+    await poll_totals([value - 1 for value in good_values], 0, accepted=False)
     await poll_totals(good_values, 0, accepted=True)  # The next good frame can equal the floor.
     native_transport.connection_epoch += 1  # A reconnect must not erase the floor.
     await poll_totals([value - 1 for value in good_values], 0, accepted=False)
