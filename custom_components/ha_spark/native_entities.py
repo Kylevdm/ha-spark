@@ -1,7 +1,9 @@
 """Read-only inverter registers and single-native-inverter bank SoC entities.
 
-No readings are restored across reloads, and no HA state is an input. Frame
-failure affects only entities derived from that frame; disconnection masks all
+No readings are restored across reloads, and no HA state is an input. Lifetime
+totals are unavailable on non-positive readings or readings below their last
+accepted value, which each entity remembers only in memory. Frame failure
+affects only entities derived from that frame; disconnection masks all
 readings on that gateway. Unique ids contain opaque gateway keys, never names,
 hosts or serials. Identity exposes only the three allow-list words.
 """
@@ -68,6 +70,7 @@ class RegisterEntity(NativeEntity):
     def __init__(self, coordinator: SparkCoordinator, inverter: Inverter, point: Point) -> None:
         super().__init__(coordinator, inverter, point.key)
         self.point = point
+        self._last_good_total: float | None = None
         if point.name.startswith("Register "):
             self._attr_translation_key = "native_register"
             self._attr_translation_placeholders = {"address": str(point.address)}
@@ -79,8 +82,13 @@ class RegisterEntity(NativeEntity):
         reading = self.coordinator.native.reading(self.inverter, self.point.frame.key)
         if reading is None or reading.registers is None or not soc_known(self.point, reading):
             return None
-        return decode(self.point, reading.registers,
-                      self.coordinator.control.household_zone(), frame=True)
+        value = decode(self.point, reading.registers,
+                       self.coordinator.control.household_zone(), frame=True)
+        if self.point.lifetime and isinstance(value, float):
+            if value <= 0 or (self._last_good_total is not None and value < self._last_good_total):
+                return None
+            self._last_good_total = value
+        return value
 
     @property
     def available(self) -> bool:
