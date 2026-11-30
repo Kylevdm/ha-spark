@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 from ha_spark.energy.energy_ledger import LedgerSlot, RateEvidence
 from ha_spark.energy.models import ConsumptionInterval, ForecastHistoryRecord
-from ha_spark.energy.readiness_measurements import COMPONENTS, HALF_HOUR, day_bounds
+from ha_spark.energy.slot_measurements import COMPONENTS, HALF_HOUR, day_bounds
 from ha_spark.energy.tariff import HAPPY_HOUR_ALLOWANCE_KWH
 
 if TYPE_CHECKING:

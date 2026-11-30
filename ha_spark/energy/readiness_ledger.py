@@ -21,6 +21,8 @@ from ha_spark.config import Settings
 from ha_spark.devices import inverter_device
 from ha_spark.energy.forecast import forecast_model_tag, load_timezone
 from ha_spark.energy.plan_run import PlanRun
+from ha_spark.energy.slot_measurements import BOUNDARY_TOLERANCE as BOUNDARY_TOLERANCE
+from ha_spark.energy.slot_measurements import slot_start as slot_start
 from ha_spark.energy.soc_integrity import SocMeasurement
 from ha_spark.energy.sources import parse_time
 from ha_spark.energy.supply_guard import throttled_rate_w
@@ -96,15 +98,6 @@ class GuardRecord(BaseModel):
     target_w: float | None
     throttle_w: float | None
     breach: bool | None
-
-
-# How late the first tick of a slot may land and still capture that slot.
-BOUNDARY_TOLERANCE = timedelta(minutes=5)
-
-
-def slot_start(now: datetime) -> datetime:
-    """Half-hour boundary as an unambiguous UTC instant (also on DST days)."""
-    return now.replace(minute=now.minute // 30 * 30, second=0, microsecond=0).astimezone(UTC)
 
 
 class ReadinessLedger:

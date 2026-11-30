@@ -3,6 +3,7 @@
 import ast
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from importlib.util import resolve_name
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -471,16 +472,18 @@ async def test_reading_a_missing_ledger_does_not_create_it(tmp_path):
     assert not path.exists()
 
 
+_WRITE_PATH_MODULES = (
+    "ha_spark.devices", "ha_spark.authority", "ha_spark.transitions",
+    "ha_spark.mode_preconditions", "ha_spark.daemon_channel", "ha_spark.api.commands",
+    "ha_spark.api.native_apply", "ha_spark.api.contract", "ha_spark.energy.supply_guard",
+    "ha_spark.energy.soc_monitor", "ha_spark.energy.v2l", "ha_spark.energy.scheduler",
+)
+
+
 @pytest.mark.parametrize("name", ["energy_ledger", "stats", "axle_events"])
 def test_statistics_modules_have_no_write_path(name):
     path = Path(energy_ledger.__file__).with_name(f"{name}.py")
-    forbidden = (
-        "ha_spark.devices", "ha_spark.authority", "ha_spark.transitions",
-        "ha_spark.mode_preconditions", "ha_spark.daemon_channel", "ha_spark.api.commands",
-        "ha_spark.api.native_apply", "ha_spark.api.contract", "ha_spark.energy.supply_guard",
-        "ha_spark.energy.soc_monitor",
-        "ha_spark.energy.v2l", "ha_spark.energy.scheduler",
-    )
+    forbidden = _WRITE_PATH_MODULES
     if name == "stats":
         forbidden += ("ha_spark.ha",)
     for node in ast.walk(ast.parse(path.read_text())):
@@ -495,6 +498,56 @@ def test_statistics_modules_have_no_write_path(name):
         assert not any(module.split(".")[-1] == "call_service" for module in imports)
         assert not (isinstance(node, ast.Attribute) and node.attr == "call_service")
         assert not (isinstance(node, ast.Name) and node.id == "call_service")
+
+
+def _runtime_imports(node, package):
+    # Only module-level runtime imports (inside try/if too, but not TYPE_CHECKING).
+    # A function-local import such as load_settings -> settings_service runs only if
+    # called; the direct ast.walk check still inspects those imports in the guarded modules.
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return
+    if isinstance(node, ast.If) and (
+        isinstance(node.test, ast.Name) and node.test.id == "TYPE_CHECKING"
+        or isinstance(node.test, ast.Attribute) and node.test.attr == "TYPE_CHECKING"
+    ):
+        for stmt in node.orelse:
+            yield from _runtime_imports(stmt, package)
+        return
+    if isinstance(node, ast.Import):
+        yield from (alias.name for alias in node.names)
+    elif isinstance(node, ast.ImportFrom):
+        parent = resolve_name("." * node.level + (node.module or ""), package)
+        yield parent
+        yield from (f"{parent}.{alias.name}" for alias in node.names)
+    else:
+        for child in ast.iter_child_nodes(node):
+            yield from _runtime_imports(child, package)
+
+
+@pytest.mark.parametrize("name", ["energy_ledger", "stats", "axle_events"])
+def test_statistics_runtime_imports_have_no_transitive_write_path(name):
+    root = Path(energy_ledger.__file__).parents[2]
+    seen = set()
+
+    def check(module, chain):
+        if module in seen:
+            return
+        seen.add(module)
+        chain = (*chain, module)
+        # The reader can load HA clients, but must not load any control modules.
+        assert not module.startswith(_WRITE_PATH_MODULES), " -> ".join(chain)
+        path = root.joinpath(*module.split("."))
+        package_init = path / "__init__.py"
+        source = package_init if package_init.is_file() else path.with_suffix(".py")
+        if source.is_file():
+            package = module if source == package_init else module.rpartition(".")[0]
+            for imported in _runtime_imports(ast.parse(source.read_text()), package):
+                if imported.startswith("ha_spark.") or imported == "ha_spark":
+                    parts = imported.split(".")
+                    for length in range(1, len(parts) + 1):
+                        check(".".join(parts[:length]), chain)
+
+    check(f"ha_spark.energy.{name}", ())
 
 
 def test_fixed_daily_rates_reuse_the_shared_hhmm_parser():
