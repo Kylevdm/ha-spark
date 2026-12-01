@@ -8,18 +8,21 @@ from dataclasses import replace
 from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 import pytest
 import respx
 
+from ha_spark.authority import AuthorityStore
 from ha_spark.config import Settings
-from ha_spark.energy import v2l
+from ha_spark.devices.execution import ExecutionContext
+from ha_spark.energy import scheduler, v2l
 from ha_spark.energy.models import ChargePlan, FlexibilityEvent, PlannerConfig, PlannerInputs
 from ha_spark.energy.planner import compute_plan
 from ha_spark.energy.soc_integrity import SocMeasurement, SocStatus
 from ha_spark.energy.tariff import fixed_schedule
+from ha_spark.energy.topology import Topology
 from ha_spark.energy.v2l import (
     Notice,
     TopUp,
@@ -46,6 +49,9 @@ from ha_spark.energy.v2l import (
     warn_deprecated_notify_target,
 )
 from ha_spark.ha.rest import HomeAssistantRest, notify
+from tests.authority_helpers import run_daemon
+from tests.native_helpers import NOW, native_link
+from tests.test_scheduler import _patch_loop, _plan_at
 
 BASE = "http://ha.test/api"
 
@@ -497,6 +503,75 @@ async def test_run_v2l_tick_skips_on_unreadable_sensor(tmp_path: Path) -> None:
     respx.get(f"{BASE}/states/sensor.car_v2l_power").mock(return_value=httpx.Response(500))
     # must not raise
     await run_v2l_tick(s, datetime(2026, 6, 28, 19, 0, 0))
+
+
+@pytest.mark.parametrize(("native", "configured", "chargers", "expected"), [
+    pytest.param(False, "sensor.v2l_setting", ("sensor.v2l_power",), "sensor.v2l_setting",
+                 id="addon-setting"),
+    pytest.param(False, "", ("sensor.v2l_power",), None, id="addon-unconfigured"),
+    pytest.param(True, "sensor.v2l_setting", ("sensor.v2l_power",), "sensor.v2l_power",
+                 id="native-conflicting-setting"),
+    pytest.param(True, "", ("sensor.v2l_power",), "sensor.v2l_power", id="native-no-setting"),
+    pytest.param(True, "sensor.v2l_setting", None, None, id="native-no-topology"),
+    pytest.param(True, "sensor.v2l_setting", (), None, id="native-zero-chargers"),
+    pytest.param(True, "sensor.v2l_setting", (None,), None, id="native-no-power-entity"),
+    pytest.param(True, "sensor.v2l_setting", ("sensor.v2l_power", "sensor.v2l_other"), None,
+                 id="native-two-chargers"),
+])
+@respx.mock
+async def test_daemon_v2l_tick_reads_only_the_site_power_entity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native: bool, configured: str,
+    chargers: tuple[str | None, ...] | None, expected: str | None,
+) -> None:
+    settings = Settings(ha_url="http://ha.test", ha_token="test", db_path=str(tmp_path / "db"),
+                        v2l_power_entity=configured)
+    store = AuthorityStore(settings)
+    store.initialise()
+    if native:
+        assert store.handover("pending_integration") == "retired"
+
+    link = native_link(settings)
+    topology = link.topology.topology
+    assert topology is not None
+    raw = topology.model_dump()
+    if chargers is not None:
+        if len(chargers) == 2:
+            bank = {**raw["banks"][0], "served_load_share_pct": 50.0}
+            raw["banks"] = (bank, {**bank, "id": "other_bank"})
+        raw["v2l_chargers"] = [
+            {"id": f"charger_{i}", "bank_id": raw["banks"][i]["id"], "power_entity": entity}
+            for i, entity in enumerate(chargers)
+        ]
+    topology = Topology.model_validate(raw) if chargers is not None else None
+
+    def app(state: scheduler.AppState) -> object:
+        state.integration_link = replace(link, topology=replace(link.topology, topology=topology))
+        return object()
+
+    # Stay away from slot close: the energy ledger still has its own sensor setting.
+    now = NOW + timedelta(minutes=5)
+    stop = _patch_loop(monkeypatch, [now])
+    monkeypatch.setattr(scheduler, "utc_datetime", Mock(now=Mock(return_value=now)))
+    monkeypatch.setattr(scheduler, "build_app", app)
+    context = ExecutionContext()
+    monkeypatch.setattr(scheduler, "execution_context", lambda: context)
+    monkeypatch.setattr(scheduler, "run_v2l_tick", run_v2l_tick)  # undo _patch_loop's stub
+    monkeypatch.setattr(scheduler, "run_once",
+                        AsyncMock(return_value=scheduler.RunResult(_plan_at(42.0), None)))
+    for name in ("soc_monitor_tick", "sample_signals", "_planned_rate_w"):
+        monkeypatch.setattr(scheduler, name, AsyncMock(return_value=None))
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        entity = request.url.path.rsplit("/", 1)[-1]
+        return httpx.Response(200, json={"entity_id": entity, "state": "1500", "attributes": {}})
+
+    respx.route().mock(side_effect=respond)
+    with pytest.raises(stop):
+        await run_daemon(settings, poll_seconds=0)
+
+    assert [(call.request.method, call.request.url.path) for call in respx.calls] == (
+        [("GET", f"/api/states/{expected}")] if expected is not None else []
+    )
 
 
 @respx.mock

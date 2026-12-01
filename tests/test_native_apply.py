@@ -309,6 +309,7 @@ async def test_daemon_replans_stale_authority_once_on_next_tick(tmp_path, monkey
     from ha_spark.devices.execution import execution_context
     from ha_spark.energy import scheduler
     from ha_spark.energy.models import LoadForecast
+    from ha_spark.energy.topology import V2LCharger
     from tests.authority_helpers import run_daemon
     from tests.native_helpers import NOW, native_link
     from tests.test_scheduler import _patch_loop, _plan_at
@@ -326,7 +327,11 @@ async def test_daemon_replans_stale_authority_once_on_next_tick(tmp_path, monkey
 
     def app(state):
         state.commands = CommandQueue("session")
-        state.integration_link = native_link(settings)
+        link = native_link(settings)
+        topology = link.topology.topology
+        charger = V2LCharger(id="charger", bank_id="bank", power_entity="sensor.v2l_power")
+        topology = topology.model_copy(update={"v2l_chargers": (charger,)})
+        state.integration_link = replace(link, topology=replace(link.topology, topology=topology))
         captured.append(state)
         return object()
 
