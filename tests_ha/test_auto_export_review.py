@@ -138,7 +138,10 @@ async def test_trip_evidence_retires_remaining_automatic_rows(
     writer.hass.config_entries.async_update_entry(
         writer.entry, options={**writer.entry.options, "topology": topology})
     writer = await restart(writer)
-    await submit(writer, {"rating_inv1": 1000, "rating_inv2": 1000})
+    # Both ratings submission and opt-in require the background supply guard to be ready.
+    await writer.hass.async_block_till_done(wait_background_tasks=True)
+    result = await submit(writer, {"rating_inv1": 1000, "rating_inv2": 1000})
+    assert result["type"].value == "create_entry"
     await switch(writer, True)
     intents = [window_intent(), window_intent(inverter_id="inv2")]
     await writer._async_dispatch_command(apply_command(writer, intents))
