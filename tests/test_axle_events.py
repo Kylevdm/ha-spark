@@ -224,6 +224,80 @@ async def test_retired_site_and_ended_sidecar_never_record_a_legacy_acceptance(t
     assert await AxleEventStore(settings.db_path).events(START, END) == []
 
 
+async def test_retirement_after_scheduler_sample_skips_sidecar(tmp_path, monkeypatch):
+    settings = settings_for(tmp_path)
+    await ExportEventStore(settings.db_path).save(IDENTITY, END)
+    sidecar_read = False
+    load = ExportEventStore.load
+
+    async def track_read(self):
+        nonlocal sidecar_read
+        sidecar_read = True
+        return await load(self)
+
+    monkeypatch.setattr(ExportEventStore, "load", track_read)
+    recorder = AxleEventRecorder(read_retirement=lambda _: "retired")
+    await recorder.record_tick(settings, ACCEPTED, plan_revision(), False)
+
+    assert await AxleEventStore(settings.db_path).events(START, END) == []
+    assert not sidecar_read
+
+
+@pytest.mark.parametrize("retires", [False, True], ids=["still-addon-owned", "retires"])
+async def test_legacy_acceptance_depends_on_retirement_during_sidecar_read(
+    tmp_path, monkeypatch, retires,
+):
+    settings = settings_for(tmp_path)
+    await ExportEventStore(settings.db_path).save(IDENTITY, END)
+    retired = False
+    load = ExportEventStore.load
+
+    async def read_during_cutover(self):
+        nonlocal retired
+        verified = await load(self)
+        retired = retires
+        return verified
+
+    monkeypatch.setattr(ExportEventStore, "load", read_during_cutover)
+    recorder = AxleEventRecorder(read_retirement=lambda _: "retired" if retired else None)
+    await recorder.record_tick(settings, ACCEPTED, plan_revision(), False)
+
+    events = await AxleEventStore(settings.db_path).events(START, END)
+    if retires:
+        assert events == []
+    else:
+        [event] = events
+        assert (event.accepted_at, event.rate_gbp_kwh, event.committed_kwh) == (ACCEPTED, 1, None)
+
+
+@pytest.mark.parametrize("fail_after_read", [False, True], ids=["before-sidecar", "after-sidecar"])
+async def test_retirement_check_failure_skips_legacy_acceptance(
+    tmp_path, monkeypatch, caplog, fail_after_read,
+):
+    settings = settings_for(tmp_path)
+    await ExportEventStore(settings.db_path).save(IDENTITY, END)
+    sidecar_read = False
+    load = ExportEventStore.load
+
+    async def track_read(self):
+        nonlocal sidecar_read
+        sidecar_read = True
+        return await load(self)
+
+    def status(_):
+        if sidecar_read == fail_after_read:
+            raise OSError("unreadable marker")
+        return None
+
+    monkeypatch.setattr(ExportEventStore, "load", track_read)
+    recorder = AxleEventRecorder(read_retirement=status)
+    await recorder.record_tick(settings, ACCEPTED, plan_revision(), False)
+
+    assert await AxleEventStore(settings.db_path).events(START, END) == []
+    assert sidecar_read == fail_after_read
+    assert [rec.message for rec in caplog.records] == ["Axle event recording failed"]
+
+
 async def test_unusable_commitment_keeps_the_acceptance(tmp_path):
     settings = settings_for(tmp_path)
     rev = plan_revision()
