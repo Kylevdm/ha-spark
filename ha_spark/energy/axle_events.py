@@ -212,7 +212,7 @@ def _accept(
 class AxleEventRecorder:
     """Hold lifecycle facts across snapshot acks and transient SQLite failures."""
 
-    def __init__(self, *, read_retirement: Callable[[Settings], str | None] | None = None) -> None:
+    def __init__(self, *, read_retirement: Callable[[Settings], str | None]) -> None:
         self._read_retirement = read_retirement
         self._pending: dict[tuple[str, str], _Fact] = {}
         self._first_tick = True
@@ -303,7 +303,7 @@ class AxleEventRecorder:
             log.warning("Axle event recording failed")
 
     def _is_retired(self, settings: Settings) -> bool:
-        return self._read_retirement is not None and self._read_retirement(settings) is not None
+        return self._read_retirement(settings) is not None
 
     def _load_verified_export(self, settings: Settings) -> tuple[str, datetime] | None:
         # Check in the worker, not before it is scheduled: the site may have retired.

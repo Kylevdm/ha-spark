@@ -24,6 +24,10 @@ URL = f"{API}/electricity-meter-points/test-point/meters/test-meter/consumption/
 SECRET = "sk_test"
 NOW = datetime(2026, 6, 2, 9, tzinfo=UTC)
 MIDNIGHT = datetime(2026, 6, 1, 23, tzinfo=UTC)  # Household midnight in BST.
+# The request's own period bounds, so a cursor is refused only by the check under test.
+BOUNDS = httpx.QueryParams({
+    "period_from": (MIDNIGHT - timedelta(days=1)).isoformat(), "period_to": MIDNIGHT.isoformat(),
+})
 SLOT = timedelta(minutes=30)
 
 
@@ -313,7 +317,9 @@ async def test_invalid_api_interval_rejects_entire_pull(
 async def test_pagination_cannot_leave_configured_endpoint(
     settings: Settings, unsafe_url: str,
 ) -> None:
-    respx.get(URL).mock(return_value=page(reading(MIDNIGHT - SLOT), next_url=unsafe_url))
+    respx.get(URL).mock(return_value=page(
+        reading(MIDNIGHT - SLOT), next_url=f"{unsafe_url}?{BOUNDS}&page=2",
+    ))
     assert await pull_meter_history(settings, NOW) == MeterPullOutcome.OFFSITE_NEXT_URL
     assert len(respx.calls) == 1
     assert await read_consumption(settings.db_path, MIDNIGHT - timedelta(days=1), MIDNIGHT) == []
@@ -346,7 +352,8 @@ def test_meter_pull_has_no_route_to_device_writes() -> None:
 @respx.mock
 async def test_encoded_separator_in_next_path_is_refused(settings: Settings) -> None:
     respx.get(URL).mock(return_value=page(
-        reading(MIDNIGHT - SLOT), next_url=f"{API}/electricity-meter-points%2Fother/?page=2",
+        reading(MIDNIGHT - SLOT),
+        next_url=f"{API}/electricity-meter-points%2Fother/?{BOUNDS}&page=2",
     ))
     assert await pull_meter_history(settings, NOW) == MeterPullOutcome.OFFSITE_NEXT_URL
     assert len(respx.calls) == 1

@@ -393,7 +393,7 @@ async def test_run_v2l_tick_integrates_without_state_push_and_notifies(tmp_path:
     )
     save_session(s, prior)
 
-    await run_v2l_tick(s, datetime(2026, 6, 28, 1, 5, 0))
+    await run_v2l_tick(s, datetime(2026, 6, 28, 1, 5, 0), power_entity=s.v2l_power_entity)
 
     back = load_session(s)
     assert back.kwh_delivered > 0.0  # integrated the interval
@@ -429,7 +429,7 @@ async def test_run_v2l_tick_uses_shared_notify_service(tmp_path: Path) -> None:
         ),
     )
 
-    await run_v2l_tick(s, datetime(2026, 6, 28, 1, 5, 0))
+    await run_v2l_tick(s, datetime(2026, 6, 28, 1, 5, 0), power_entity=s.v2l_power_entity)
 
     assert notify_route.called
 
@@ -458,7 +458,7 @@ async def test_run_v2l_tick_shared_service_wins_over_deprecated(
         V2LSession(day="2026-06-28", active=True, last_sample_ts="2026-06-28T01:01:00"),
     )
 
-    await run_v2l_tick(s, datetime(2026, 6, 28, 1, 5, 0))
+    await run_v2l_tick(s, datetime(2026, 6, 28, 1, 5, 0), power_entity=s.v2l_power_entity)
 
     paths = [call.request.url.path for call in posts.calls]
     assert any(path.endswith("/services/notify/mobile_app_phone") for path in paths)
@@ -487,7 +487,7 @@ async def test_run_v2l_tick_makes_no_notify_call_when_both_targets_are_blank(
         V2LSession(day="2026-06-28", active=True, last_sample_ts="2026-06-28T01:01:00"),
     )
 
-    await run_v2l_tick(s, datetime(2026, 6, 28, 1, 5, 0))
+    await run_v2l_tick(s, datetime(2026, 6, 28, 1, 5, 0), power_entity=s.v2l_power_entity)
 
     assert not any("/services/notify/" in call.request.url.path for call in posts.calls)
 
@@ -502,7 +502,7 @@ async def test_run_v2l_tick_skips_on_unreadable_sensor(tmp_path: Path) -> None:
     )
     respx.get(f"{BASE}/states/sensor.car_v2l_power").mock(return_value=httpx.Response(500))
     # must not raise
-    await run_v2l_tick(s, datetime(2026, 6, 28, 19, 0, 0))
+    await run_v2l_tick(s, datetime(2026, 6, 28, 19, 0, 0), power_entity=s.v2l_power_entity)
 
 
 @pytest.mark.parametrize(("native", "configured", "chargers", "expected"), [

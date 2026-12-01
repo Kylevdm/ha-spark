@@ -576,10 +576,9 @@ async def run_v2l_topup(
 
 
 async def run_v2l_tick(
-    settings: Settings, now: datetime, *, power_entity: str | None = None,
+    settings: Settings, now: datetime, *, power_entity: str,
 ) -> None:
-    """One V2L pass: read the selected entity (the add-on setting by default),
-    integrate, notify and persist.
+    """One V2L pass: read the power entity the caller selected, integrate, notify, persist.
 
     Best-effort and self-contained (opens its own REST client), mirroring
     ``scheduler.sample_signals``. An unreadable sensor logs and returns; it
@@ -590,9 +589,7 @@ async def run_v2l_tick(
         settings.ha_rest_url, settings.auth_token, timeout=settings.ha_timeout
     ) as rest:
         try:
-            state = await rest.get_state(
-                power_entity if power_entity is not None else settings.v2l_power_entity
-            )
+            state = await rest.get_state(power_entity)
         except Exception:  # noqa: BLE001 - never break the loop on bad data
             log.warning("V2L: power sensor unreadable; skipping")
             return
