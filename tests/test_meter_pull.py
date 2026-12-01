@@ -292,8 +292,12 @@ async def test_invalid_api_page_is_a_fixed_payload_failure(settings: Settings, b
 async def test_invalid_api_interval_rejects_entire_pull(
     settings: Settings, invalid: dict[str, object],
 ) -> None:
+    next_url = httpx.URL(URL, params={
+        "period_from": (MIDNIGHT - timedelta(days=1)).isoformat(),
+        "period_to": MIDNIGHT.isoformat(), "page": "2",
+    })
     respx.get(URL).mock(side_effect=[
-        page(reading(MIDNIGHT - SLOT), next_url=f"{URL}?page=2"),
+        page(reading(MIDNIGHT - SLOT), next_url=str(next_url)),
         page(reading(datetime(2026, 6, 1, tzinfo=UTC)) | invalid),
     ])
     assert await pull_meter_history(settings, NOW) == MeterPullOutcome.INVALID_PAYLOAD
@@ -355,8 +359,13 @@ async def test_endless_distinct_cursors_stop_at_the_page_cap(
     from ha_spark.energy import octopus
 
     monkeypatch.setattr(octopus, "_MAX_CONSUMPTION_PAGES", 3)
+    bounds = {
+        "period_from": (MIDNIGHT - timedelta(days=1)).isoformat(),
+        "period_to": MIDNIGHT.isoformat(),
+    }
     respx.get(URL).mock(side_effect=[
-        page(reading(MIDNIGHT - SLOT), next_url=f"{URL}?page={n}") for n in range(2, 6)
+        page(reading(MIDNIGHT - SLOT), next_url=str(httpx.URL(URL, params={**bounds, "page": n})))
+        for n in range(2, 6)
     ])
     assert await pull_meter_history(settings, NOW) == MeterPullOutcome.INVALID_PAYLOAD
     assert len(respx.calls) == 3

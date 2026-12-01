@@ -396,13 +396,15 @@ async def fetch_consumption(
         )
     except (httpx.InvalidURL, ValueError):
         raise ConsumptionReadError("request_failed") from None
+    period_from = period_from.astimezone(UTC)
     params: dict[str, str] = {
-        "period_from": period_from.astimezone(UTC).isoformat(),
+        "period_from": period_from.isoformat(),
         "page_size": "1500",
         "order_by": "period",
     }
     if period_to is not None:
-        params["period_to"] = period_to.astimezone(UTC).isoformat()
+        period_to = period_to.astimezone(UTC)
+        params["period_to"] = period_to.isoformat()
 
     intervals: list[ConsumptionInterval] = []
     auth = httpx.BasicAuth(settings.octopus_api_key, "")
@@ -410,6 +412,7 @@ async def fetch_consumption(
         auth=auth, timeout=settings.ha_timeout, trust_env=False,
     ) as client:
         url = url.copy_merge_params(params)
+        request_params = url.params
         visited: set[httpx.URL] = set()
         while url not in visited and len(visited) < _MAX_CONSUMPTION_PAGES:
             visited.add(url)
@@ -422,7 +425,11 @@ async def fetch_consumption(
                 rows, next_url = _consumption_page(response.json(), strict=strict)
             except (ValueError, OverflowError, RecursionError):
                 raise ConsumptionReadError("invalid_payload") from None
-            intervals.extend(rows)
+            # Filter by start only: keep a row that starts in range even if it ends later.
+            intervals.extend(
+                row for row in rows
+                if period_from <= row.start and (period_to is None or row.start < period_to)
+            )
             if next_url is None:
                 return intervals
             # Never send Basic Auth to an origin or path chosen by the response.
@@ -436,6 +443,12 @@ async def fetch_consumption(
                 or {".", ".."}.intersection(url.path.split("/"))
                 or "\\" in url.path or "%" in url.path
                 or b"%" in url.raw_path.partition(b"?")[0]
+            ):
+                raise ConsumptionReadError("offsite_next_url")
+            next_params = url.params
+            if any(
+                next_params.get_list(key) != request_params.get_list(key)
+                for key in ("period_from", "period_to")
             ):
                 raise ConsumptionReadError("offsite_next_url")
     raise ConsumptionReadError("invalid_payload")  # Repeated cursor or too many pages.
@@ -473,9 +486,11 @@ async def fetch_standard_unit_rates(
         f"{settings.octopus_api_url.rstrip('/')}/products/{product_code}"
         f"/electricity-tariffs/{tariff_code}/standard-unit-rates/"
     )
-    params: dict[str, str] = {"period_from": period_from.astimezone(UTC).isoformat()}
+    period_from = period_from.astimezone(UTC)
+    params: dict[str, str] = {"period_from": period_from.isoformat()}
     if period_to is not None:
-        params["period_to"] = period_to.astimezone(UTC).isoformat()
+        period_to = period_to.astimezone(UTC)
+        params["period_to"] = period_to.isoformat()
 
     points: list[PricePoint] = []
     auth = httpx.BasicAuth(settings.octopus_api_key, "")
@@ -493,7 +508,10 @@ async def fetch_standard_unit_rates(
                 ) from None
             if not isinstance(payload, dict) or not isinstance(payload.get("results"), list):
                 raise OctopusApiError("Octopus rates returned an invalid payload")
-            points.extend(_parse_rate_results(payload.get("results")))
+            points.extend(
+                point for point in _parse_rate_results(payload.get("results"))
+                if point.end > period_from and (period_to is None or point.start < period_to)
+            )
             next_url = payload.get("next")
             if next_url is not None and (
                 not isinstance(next_url, str)
