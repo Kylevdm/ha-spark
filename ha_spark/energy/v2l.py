@@ -575,8 +575,11 @@ async def run_v2l_topup(
     save_topup(settings, record)
 
 
-async def run_v2l_tick(settings: Settings, now: datetime) -> None:
-    """One V2L pass: read, integrate, notify, persist.
+async def run_v2l_tick(
+    settings: Settings, now: datetime, *, power_entity: str | None = None,
+) -> None:
+    """One V2L pass: read the selected entity (the add-on setting by default),
+    integrate, notify and persist.
 
     Best-effort and self-contained (opens its own REST client), mirroring
     ``scheduler.sample_signals``. An unreadable sensor logs and returns; it
@@ -587,9 +590,11 @@ async def run_v2l_tick(settings: Settings, now: datetime) -> None:
         settings.ha_rest_url, settings.auth_token, timeout=settings.ha_timeout
     ) as rest:
         try:
-            state = await rest.get_state(settings.v2l_power_entity)
-        except Exception as exc:  # noqa: BLE001 - never break the loop on bad data
-            log.warning("V2L: %s unreadable (%s); skipping", settings.v2l_power_entity, exc)
+            state = await rest.get_state(
+                power_entity if power_entity is not None else settings.v2l_power_entity
+            )
+        except Exception:  # noqa: BLE001 - never break the loop on bad data
+            log.warning("V2L: power sensor unreadable; skipping")
             return
         power_w = _to_float(state.state, 0.0)
         session = apply_sample(session, power_w, now)
