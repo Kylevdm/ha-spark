@@ -23,6 +23,7 @@ from types import TracebackType
 
 import aiosqlite
 
+from ha_spark.energy.db_path import db_exists
 from ha_spark.energy.models import ForecastHistoryRecord, ForecastRecord
 
 _SCHEMA = """
@@ -92,7 +93,7 @@ async def read_forecast_history(
     db_path: str, since: date, until: date,
 ) -> list[ForecastHistoryRecord]:
     """Read forecast revisions without creating the database or its schema."""
-    if not await asyncio.to_thread(Path(db_path).exists):
+    if not await asyncio.to_thread(db_exists, db_path):
         return []
     path = await asyncio.to_thread(Path(db_path).resolve)
     async with aiosqlite.connect(path.as_uri() + "?mode=ro", uri=True) as db:

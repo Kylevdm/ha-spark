@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING
 import aiosqlite
 from pydantic import AwareDatetime, BaseModel, ConfigDict, TypeAdapter, field_validator
 
+from ha_spark.energy.db_path import db_exists
+
 if TYPE_CHECKING:
     from ha_spark.energy.models import PlannerConfig, PlannerInputs
 
@@ -123,7 +125,7 @@ class EveningForecastStore:
 
     async def slots(self, start: date, end: date) -> list[SolarForecastSlot]:
         """Read forecast slots by household date in [start, end), without creating a DB."""
-        if not await asyncio.to_thread(Path(self.db_path).exists):
+        if not await asyncio.to_thread(db_exists, self.db_path):
             return []
         path = await asyncio.to_thread(Path(self.db_path).resolve)
         async with aiosqlite.connect(path.as_uri() + "?mode=ro", uri=True) as db:

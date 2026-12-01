@@ -18,6 +18,7 @@ import aiosqlite
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from ha_spark.config import FixedTariffConfig, Settings
+from ha_spark.energy.db_path import db_exists
 from ha_spark.energy.derived_base_load import (
     ComponentSpec,
     base_load_balance,
@@ -524,7 +525,7 @@ class EnergyLedger:
 
     async def slots(self, start: datetime, end: datetime) -> list[LedgerSlot]:
         """Read slots in [start, end) without creating the database or its tables."""
-        if not await asyncio.to_thread(Path(self.db_path).exists):
+        if not await asyncio.to_thread(db_exists, self.db_path):
             return []
         path = await asyncio.to_thread(Path(self.db_path).resolve)
         async with aiosqlite.connect(path.as_uri() + "?mode=ro", uri=True) as db:
@@ -544,7 +545,7 @@ class EnergyLedger:
 
     async def first_slot(self) -> datetime | None:
         """Find the earliest row, including hourly backfill, without creating the store."""
-        if not await asyncio.to_thread(Path(self.db_path).exists):
+        if not await asyncio.to_thread(db_exists, self.db_path):
             return None
         path = await asyncio.to_thread(Path(self.db_path).resolve)
         async with aiosqlite.connect(path.as_uri() + "?mode=ro", uri=True) as db:
@@ -559,7 +560,7 @@ class EnergyLedger:
 
     async def first_recorder_slot(self) -> datetime | None:
         """Find the first live or day-close row without creating the store."""
-        if not await asyncio.to_thread(Path(self.db_path).exists):
+        if not await asyncio.to_thread(db_exists, self.db_path):
             return None
         path = await asyncio.to_thread(Path(self.db_path).resolve)
         async with aiosqlite.connect(path.as_uri() + "?mode=ro", uri=True) as db:
@@ -621,7 +622,7 @@ class EnergyLedger:
         captured rates and session evidence are never touched. A bad payload
         degrades to an untouched row, never an aborted sweep.
         """
-        if not await asyncio.to_thread(Path(self.db_path).exists):
+        if not await asyncio.to_thread(db_exists, self.db_path):
             return set()
         path = await asyncio.to_thread(Path(self.db_path).resolve)
         async with aiosqlite.connect(path.as_uri() + "?mode=rw", uri=True) as db:
