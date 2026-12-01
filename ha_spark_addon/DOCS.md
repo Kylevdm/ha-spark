@@ -85,7 +85,9 @@ On an integration-owned site the integration's authority store is the write
 gate. The add-on sends typed device intents with the authority epoch; it never
 writes hardware directly. Its own supply guard, hold reconcile, SoC monitor,
 and clock sync do not run for that site. The V2L tally and notifications still
-run; they write no hardware. Native charge writes,
+run; they write no hardware. They read the power sensor of the topology's V2L
+charger, not `v2l_power_entity`, and run only when exactly one V2L charger has
+a power sensor. Native charge writes,
 including fallback and guard changes, share the same limit checks and exact
 read-back. A read-only device prevents entry to Protect or Optimise. Optimise
 also needs a live add-on session, trusted and recovered SoC, and valid fallback.
