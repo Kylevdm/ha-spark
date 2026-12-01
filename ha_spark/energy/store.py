@@ -16,6 +16,7 @@ from types import TracebackType
 
 import aiosqlite
 
+from ha_spark.energy.db_path import db_exists
 from ha_spark.energy.models import ConsumptionInterval
 
 _SCHEMA = """
@@ -54,7 +55,7 @@ def _parse(raw: str) -> datetime:
 async def open_meter_db(db_path: str) -> AsyncIterator[aiosqlite.Connection | None]:
     """Open the household DB without creating or modifying it."""
     path = Path(db_path)
-    if not await asyncio.to_thread(path.exists):
+    if not await asyncio.to_thread(db_exists, path):
         yield None
         return
     resolved = await asyncio.to_thread(path.resolve)

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -11,6 +13,17 @@ from ha_spark.config import Settings
 from ha_spark.energy import forecast
 from ha_spark.energy.forecast import _daily_totals, predict_home_load, predict_home_load_kwh
 from ha_spark.energy.models import SLOTS_PER_DAY
+
+
+def test_load_timezone_warns_once_without_logging_the_name(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(forecast, "_timezone_warning_emitted", False)
+    for name in ("../invalid-timezone", "../invalid-timezone", "../another-invalid-timezone"):
+        assert forecast.load_timezone(name) == ZoneInfo("UTC")
+    assert [(record.levelno, record.getMessage()) for record in caplog.records] == [
+        (logging.WARNING, "Configured timezone unavailable; falling back to UTC")
+    ]
 
 
 def test_daily_totals_prefers_change() -> None:

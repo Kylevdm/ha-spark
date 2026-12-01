@@ -24,6 +24,7 @@ from types import TracebackType
 
 import aiosqlite
 
+from ha_spark.energy.db_path import db_exists
 from ha_spark.energy.models import utc_iso
 
 # A slot older than this at write time is pruned.
@@ -105,7 +106,7 @@ async def recorded_solar(db_path: str, starts: Sequence[datetime]) -> dict[datet
     A slot with no row issued before it began is absent from the result, so
     the caller reads it as null, never as zero.
     """
-    if not await asyncio.to_thread(Path(db_path).exists):
+    if not await asyncio.to_thread(db_exists, db_path):
         return {}
     values: dict[datetime, float] = {}
     resolved = await asyncio.to_thread(Path(db_path).resolve)

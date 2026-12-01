@@ -303,6 +303,7 @@ def _octopus_settings() -> Settings:
 
 @respx.mock
 async def test_check_tariff_provider_octopus_intelligent_ok() -> None:
+    now = datetime.now(UTC)  # Rates must overlap the request window.
     respx.post("http://octo.test/v1/graphql/").mock(
         side_effect=[
             httpx.Response(200, json={"data": {"obtainKrakenToken": {"token": "jwt-abc"}}}),
@@ -311,7 +312,8 @@ async def test_check_tariff_provider_octopus_intelligent_ok() -> None:
     )
     respx.get(url__startswith="http://octo.test/v1/products/").mock(
         return_value=httpx.Response(200, json={"next": None, "results": [{
-            "valid_from": "2026-06-01T00:00:00Z", "valid_to": "2026-06-01T00:30:00Z",
+            "valid_from": (now - timedelta(hours=1)).isoformat(),
+            "valid_to": (now + timedelta(hours=1)).isoformat(),
             "value_inc_vat": 12.0,
         }]})
     )
@@ -344,7 +346,8 @@ async def test_check_tariff_provider_discovers_codes_with_account_credentials() 
     ))
     rates = respx.get(url__startswith="http://octo.test/v1/products/INTELLI-VAR-24-10-29/").mock(
         return_value=httpx.Response(200, json={"next": None, "results": [{
-            "valid_from": "2026-06-01T00:00:00Z", "valid_to": "2026-06-01T00:30:00Z",
+            "valid_from": (now - timedelta(hours=1)).isoformat(),
+            "valid_to": (now + timedelta(hours=1)).isoformat(),
             "value_inc_vat": 12.0,
         }]})
     )

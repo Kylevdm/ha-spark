@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.46.1
+
+- **The V2L tick uses the integration’s power sensor on integration-owned sites (#764).** It reads the sensor from the topology when exactly one V2L charger is present and has a power sensor. Otherwise it skips the tick without falling back to the add-on setting. Add-on-owned sites still use the add-on setting. If you set the V2L power sensor only in the add-on's settings, set it on the V2L charger in the integration's topology too.
+- **Unreadable data stores report a store failure (#817).** A data store the add-on cannot read no longer looks like empty history.
+- **Octopus reads respect the requested period (#818).** Consumption pagination rejects changed period bounds, and consumption and rate reads drop out-of-window data.
+- **Time zone fallback no longer repeats the configured value in logs (#819).** If the configured time zone is unavailable, ha-spark still falls back to UTC and warns only once per process without logging the configured value.
+- **Axle history ignores leftover legacy export records after cutover (#820).** The recorder rechecks the add-on’s retirement marker before reading or recording a legacy acceptance.
+
 ## 0.46.0
 
 - **Late Axle acceptances no longer borrow a newer plan’s commitment (#745).** Event history shows committed energy as unknown when acceptance evidence arrives late, while still capturing the configured rate. Recent trusted supplier reads, once stored, survive add-on restarts, so they can still show that a late-reported event was cancelled.

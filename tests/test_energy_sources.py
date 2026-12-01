@@ -1201,6 +1201,8 @@ def _octopus_settings(**kw: Any) -> Settings:
 async def test_gather_inputs_octopus_intelligent_fetches_dispatches_and_prices(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    now = datetime.now(UTC)  # Rates must overlap the request window.
+
     async def fake_load(_s: Settings, **_kw: object) -> LoadForecast:
         return LoadForecast(total_kwh=24.0, slots=None, source="test")
 
@@ -1230,7 +1232,8 @@ async def test_gather_inputs_octopus_intelligent_fetches_dispatches_and_prices(
             json={
                 "next": None,
                 "results": [
-                    {"valid_from": "2026-06-01T00:00:00Z", "valid_to": "2026-06-01T00:30:00Z",
+                    {"valid_from": (now - timedelta(hours=1)).isoformat(),
+                     "valid_to": (now + timedelta(hours=1)).isoformat(),
                      "value_inc_vat": 0.12}
                 ],
             },

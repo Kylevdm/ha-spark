@@ -36,6 +36,7 @@ from types import TracebackType
 import aiosqlite
 
 from ha_spark.config import Settings
+from ha_spark.energy.db_path import db_exists
 from ha_spark.energy.models import FreeSession
 from ha_spark.energy.tariff import HAPPY_HOUR_ALLOWANCE_KWH
 from ha_spark.ha.models import EntityState
@@ -445,7 +446,7 @@ class SessionAllowanceCounter:
             return AllowanceOutcome()
         if reading is None:
             return AllowanceOutcome(reason=reason or "grid import reading is unavailable")
-        if not await asyncio.to_thread(Path(self._db_path).exists):
+        if not await asyncio.to_thread(db_exists, self._db_path):
             return await self._evaluate_all(
                 None, happy, reading, now.astimezone(UTC), persist=False,
             )

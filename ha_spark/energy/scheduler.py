@@ -2219,7 +2219,7 @@ async def _run_paired(
     ledger_fill_task: asyncio.Task[None] | None = None
     meter_task: asyncio.Task[MeterPullOutcome] | None = None
     axle_task: asyncio.Task[None] | None = None
-    axle_recorder = AxleEventRecorder()
+    axle_recorder = AxleEventRecorder(read_retirement=retirement_status)
     carbon = CarbonRefresher(settings.db_path, lambda: state.settings.carbon_region)
 
     async def record_readiness(tick_settings: Settings, tick_now: datetime) -> None:
@@ -2729,10 +2729,18 @@ async def _run_paired(
                         await clock_sync.run(settings, rest, now)
                 except Exception:
                     log.exception("Clock-change sync failed; will retry next tick")
-            # Read, tally and notify only (no hardware), so it runs on native sites too.
-            if settings.v2l_power_entity:
+            # Read, tally and notify only. Native sites never use the add-on setting.
+            if native:
+                topology = state.integration_link.topology.topology
+                v2l_power_entity = (
+                    topology.v2l_chargers[0].power_entity
+                    if topology is not None and len(topology.v2l_chargers) == 1 else None
+                )
+            else:
+                v2l_power_entity = settings.v2l_power_entity
+            if v2l_power_entity:
                 try:
-                    await run_v2l_tick(settings, now)
+                    await run_v2l_tick(settings, now, power_entity=v2l_power_entity)
                 except Exception:
                     log.exception("V2L tick failed; will retry next tick")
             if ledger_rates is not None:

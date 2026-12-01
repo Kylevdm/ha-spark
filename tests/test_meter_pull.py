@@ -24,6 +24,10 @@ URL = f"{API}/electricity-meter-points/test-point/meters/test-meter/consumption/
 SECRET = "sk_test"
 NOW = datetime(2026, 6, 2, 9, tzinfo=UTC)
 MIDNIGHT = datetime(2026, 6, 1, 23, tzinfo=UTC)  # Household midnight in BST.
+# The request's own period bounds, so a cursor is refused only by the check under test.
+BOUNDS = httpx.QueryParams({
+    "period_from": (MIDNIGHT - timedelta(days=1)).isoformat(), "period_to": MIDNIGHT.isoformat(),
+})
 SLOT = timedelta(minutes=30)
 
 
@@ -292,8 +296,12 @@ async def test_invalid_api_page_is_a_fixed_payload_failure(settings: Settings, b
 async def test_invalid_api_interval_rejects_entire_pull(
     settings: Settings, invalid: dict[str, object],
 ) -> None:
+    next_url = httpx.URL(URL, params={
+        "period_from": (MIDNIGHT - timedelta(days=1)).isoformat(),
+        "period_to": MIDNIGHT.isoformat(), "page": "2",
+    })
     respx.get(URL).mock(side_effect=[
-        page(reading(MIDNIGHT - SLOT), next_url=f"{URL}?page=2"),
+        page(reading(MIDNIGHT - SLOT), next_url=str(next_url)),
         page(reading(datetime(2026, 6, 1, tzinfo=UTC)) | invalid),
     ])
     assert await pull_meter_history(settings, NOW) == MeterPullOutcome.INVALID_PAYLOAD
@@ -309,7 +317,9 @@ async def test_invalid_api_interval_rejects_entire_pull(
 async def test_pagination_cannot_leave_configured_endpoint(
     settings: Settings, unsafe_url: str,
 ) -> None:
-    respx.get(URL).mock(return_value=page(reading(MIDNIGHT - SLOT), next_url=unsafe_url))
+    respx.get(URL).mock(return_value=page(
+        reading(MIDNIGHT - SLOT), next_url=f"{unsafe_url}?{BOUNDS}&page=2",
+    ))
     assert await pull_meter_history(settings, NOW) == MeterPullOutcome.OFFSITE_NEXT_URL
     assert len(respx.calls) == 1
     assert await read_consumption(settings.db_path, MIDNIGHT - timedelta(days=1), MIDNIGHT) == []
@@ -342,7 +352,8 @@ def test_meter_pull_has_no_route_to_device_writes() -> None:
 @respx.mock
 async def test_encoded_separator_in_next_path_is_refused(settings: Settings) -> None:
     respx.get(URL).mock(return_value=page(
-        reading(MIDNIGHT - SLOT), next_url=f"{API}/electricity-meter-points%2Fother/?page=2",
+        reading(MIDNIGHT - SLOT),
+        next_url=f"{API}/electricity-meter-points%2Fother/?{BOUNDS}&page=2",
     ))
     assert await pull_meter_history(settings, NOW) == MeterPullOutcome.OFFSITE_NEXT_URL
     assert len(respx.calls) == 1
@@ -355,8 +366,13 @@ async def test_endless_distinct_cursors_stop_at_the_page_cap(
     from ha_spark.energy import octopus
 
     monkeypatch.setattr(octopus, "_MAX_CONSUMPTION_PAGES", 3)
+    bounds = {
+        "period_from": (MIDNIGHT - timedelta(days=1)).isoformat(),
+        "period_to": MIDNIGHT.isoformat(),
+    }
     respx.get(URL).mock(side_effect=[
-        page(reading(MIDNIGHT - SLOT), next_url=f"{URL}?page={n}") for n in range(2, 6)
+        page(reading(MIDNIGHT - SLOT), next_url=str(httpx.URL(URL, params={**bounds, "page": n})))
+        for n in range(2, 6)
     ])
     assert await pull_meter_history(settings, NOW) == MeterPullOutcome.INVALID_PAYLOAD
     assert len(respx.calls) == 3

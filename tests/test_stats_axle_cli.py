@@ -13,7 +13,7 @@ from tests.test_stats_cost import START, row
 
 async def test_stats_shows_daily_axle_earnings_and_delivery_rate(tmp_path, monkeypatch, capsys):
     settings = settings_for(tmp_path).model_copy(update={"timezone": "UTC"})
-    recorder = AxleEventRecorder()
+    recorder = AxleEventRecorder(read_retirement=lambda _: None)
     revision = plan_revision()
     recorder.capture_native(snapshot("accepted"), settings, revision, now=ACCEPTED)
     await recorder.record_tick(settings, ACCEPTED, revision, True)
@@ -29,7 +29,7 @@ async def test_stats_shows_daily_axle_earnings_and_delivery_rate(tmp_path, monke
 async def _stats_text(tmp_path, monkeypatch, capsys, rows, *, event=True):
     settings = settings_for(tmp_path).model_copy(update={"timezone": "UTC"})
     if event:
-        recorder = AxleEventRecorder()
+        recorder = AxleEventRecorder(read_retirement=lambda _: None)
         revision = plan_revision()
         recorder.capture_native(snapshot("accepted"), settings, revision, now=ACCEPTED)
         await recorder.record_tick(settings, ACCEPTED, revision, True)

@@ -41,6 +41,7 @@ from ha_spark.ha.statistics import statistics_during_period
 from ha_spark.logging import get_logger
 
 log = get_logger(__name__)
+_timezone_warning_emitted = False
 
 # `auto` needs at least this many scored ML days before trusting the model.
 _AUTO_MIN_DAYS = 7
@@ -59,11 +60,14 @@ def forecast_model_tag(source: str) -> str:
 
 
 def load_timezone(name: str) -> ZoneInfo:
-    """The configured local tz; UTC if tzdata is missing (degraded but functional)."""
+    """Load the configured time zone, falling back to UTC with a once-per-process warning."""
+    global _timezone_warning_emitted
     try:
         return ZoneInfo(name)
     except Exception:  # noqa: BLE001 - e.g. no tzdata in a minimal container
-        log.warning("Timezone %r unavailable; falling back to UTC", name)
+        if not _timezone_warning_emitted:
+            _timezone_warning_emitted = True
+            log.warning("Configured timezone unavailable; falling back to UTC")
         return ZoneInfo("UTC")
 
 
