@@ -6,7 +6,7 @@ import base64
 import json
 import logging
 import traceback
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Any
 
 import httpx
@@ -16,6 +16,7 @@ import respx
 from ha_spark.config import Settings
 from ha_spark.energy import octopus
 from ha_spark.energy.octopus import (
+    ConsumptionReadError,
     OctopusApiError,
     discover_import_tariff,
     fetch_agreement_rates,
@@ -374,12 +375,14 @@ def test_csv_rejects_unrecognized_header() -> None:
 @respx.mock
 async def test_api_follows_pagination_and_authenticates() -> None:
     url = f"{API}/electricity-meter-points/1000000000001/meters/00A0000000/consumption/"
+    start = datetime(2026, 6, 1, tzinfo=UTC)
+    next_url = httpx.URL(url, params={"period_from": start.isoformat(), "page": "2"})
     route = respx.get(url__startswith=url).mock(
         side_effect=[
             httpx.Response(
                 200,
                 json={
-                    "next": f"{url}?page=2",
+                    "next": str(next_url),
                     "results": [
                         {
                             "consumption": 0.25,
@@ -405,14 +408,95 @@ async def test_api_follows_pagination_and_authenticates() -> None:
         ]
     )
 
-    intervals = await fetch_consumption(
-        _settings(), period_from=datetime(2026, 6, 1, tzinfo=UTC)
-    )
+    intervals = await fetch_consumption(_settings(), period_from=start)
     assert [i.kwh for i in intervals] == [0.25, 0.5]
     assert route.call_count == 2
     assert "page=2" in str(route.calls[1].request.url)
     auth_header = route.calls[0].request.headers["authorization"]
     assert auth_header.startswith("Basic ")
+
+
+@pytest.mark.parametrize("bound", ["period_from", "period_to"])
+@pytest.mark.parametrize("change", ["widened", "narrowed", "missing", "repeated"])
+@respx.mock(assert_all_called=False)
+async def test_api_rejects_changed_pagination_bounds(
+    respx_mock: respx.MockRouter, bound: str, change: str,
+) -> None:
+    start = datetime(2026, 6, 1, tzinfo=UTC)
+    end = start + timedelta(days=1)
+    bounds = {"period_from": start, "period_to": end}
+    outward = timedelta(days=-1 if bound == "period_from" else 1)
+    query = {key: [value.isoformat()] for key, value in bounds.items()}
+    if change == "widened":
+        query[bound] = [(bounds[bound] + outward).isoformat()]
+    elif change == "narrowed":
+        query[bound] = [(bounds[bound] - outward / 2).isoformat()]
+    elif change == "missing":
+        del query[bound]
+    else:
+        query[bound] *= 2  # Even identical repeated values must be refused.
+
+    url = f"{API}/electricity-meter-points/1000000000001/meters/00A0000000/consumption/"
+    next_url = httpx.URL(url, params={"page": ["2"], **query})
+    refused = respx_mock.get(url, params__contains={"page": "2"}).respond(
+        200, json={"next": None, "results": []},
+    )
+    respx_mock.get(url).respond(200, json={"next": str(next_url), "results": []})
+
+    with pytest.raises(ConsumptionReadError) as error:
+        await fetch_consumption(_settings(), period_from=start, period_to=end)
+    assert error.value.reason == "offsite_next_url"
+    assert not refused.called  # No request carrying Basic Auth went to the rejected URL.
+
+
+@respx.mock(assert_all_called=False)
+async def test_api_rejects_a_pagination_end_added_to_an_open_window(
+    respx_mock: respx.MockRouter,
+) -> None:
+    start = datetime(2026, 6, 1, tzinfo=UTC)
+    url = f"{API}/electricity-meter-points/1000000000001/meters/00A0000000/consumption/"
+    next_url = httpx.URL(url, params={
+        "page": "2", "period_from": start.isoformat(),
+        "period_to": (start + timedelta(days=1)).isoformat(),
+    })
+    refused = respx_mock.get(url, params__contains={"page": "2"}).respond(
+        200, json={"next": None, "results": []},
+    )
+    respx_mock.get(url).respond(200, json={"next": str(next_url), "results": []})
+
+    with pytest.raises(ConsumptionReadError) as error:
+        await fetch_consumption(_settings(), period_from=start)
+    assert error.value.reason == "offsite_next_url"
+    assert not refused.called
+
+
+@pytest.mark.parametrize("bounded", [True, False])
+@respx.mock
+async def test_api_keeps_only_consumption_starting_in_requested_window(bounded: bool) -> None:
+    start = datetime(2026, 6, 1, tzinfo=UTC)
+    end = start + timedelta(minutes=45) if bounded else None
+    url = f"{API}/electricity-meter-points/1000000000001/meters/00A0000000/consumption/"
+    params = {"page": "2", "order_by": "-period", "period_from": start.isoformat()}
+    if end is not None:
+        params["period_to"] = end.isoformat()
+    # The cursor may encode the same query values differently.
+    next_url = str(httpx.URL(url, params=params)).replace("%3A", ":")
+    rows = [
+        {"interval_start": (start + timedelta(minutes=offset)).isoformat(),
+         "interval_end": (start + timedelta(minutes=offset + 30)).isoformat(),
+         "consumption": 1.0}
+        for offset in (-15, 0, 30, 45, 60)
+    ]
+    respx.get(url).mock(side_effect=[
+        httpx.Response(200, json={"next": next_url, "results": rows[:2]}),
+        httpx.Response(200, json={"next": None, "results": rows[2:]}),
+    ])
+
+    intervals = await fetch_consumption(_settings(), period_from=start, period_to=end)
+
+    # The row crossing the lower bound is dropped; the one crossing the upper bound stays.
+    offsets = [0, 30] if bounded else [0, 30, 45, 60]
+    assert [row.start for row in intervals] == [start + timedelta(minutes=m) for m in offsets]
 
 
 @respx.mock
@@ -481,6 +565,37 @@ async def test_rates_follows_pagination_and_authenticates() -> None:
     assert auth_header.startswith("Basic ")
 
 
+@pytest.mark.parametrize("bounded", [True, False])
+@respx.mock
+async def test_rates_keep_only_points_overlapping_requested_window(bounded: bool) -> None:
+    start = datetime(2026, 6, 1, tzinfo=UTC)
+    end = start + timedelta(minutes=45) if bounded else None
+    url = (
+        f"{API}/products/INTELLI-VAR-22-10-14/electricity-tariffs/"
+        "E-1R-INTELLI-VAR-22-10-14-A/standard-unit-rates/"
+    )
+    spans = [(45, 75), (30, 60), (60, 90), (-60, -30), (-30, 0), (-15, 15)]
+    rows = [
+        {"valid_from": (start + timedelta(minutes=lower)).isoformat(),
+         "valid_to": (start + timedelta(minutes=upper)).isoformat(),
+         "value_inc_vat": 0.12}
+        for lower, upper in spans
+    ]
+    respx.get(url).mock(side_effect=[
+        httpx.Response(200, json={"next": f"{url}?page=2", "results": rows[:3]}),
+        httpx.Response(200, json={"next": None, "results": rows[3:]}),
+    ])
+
+    points = await fetch_standard_unit_rates(_rates_settings(), period_from=start, period_to=end)
+
+    # Rates that straddle a bound are kept whole and sorted by start.
+    expected = [(-15, 15), (30, 60)] if bounded else [(-15, 15), (30, 60), (45, 75), (60, 90)]
+    assert [(point.start, point.end) for point in points] == [
+        (start + timedelta(minutes=lower), start + timedelta(minutes=upper))
+        for lower, upper in expected
+    ]
+
+
 @respx.mock
 async def test_rates_tolerates_malformed_results() -> None:
     url = (
@@ -537,8 +652,15 @@ async def test_discovery_uses_current_import_agreement() -> None:
 
 
 @respx.mock
-async def test_rates_discover_codes_on_each_fetch() -> None:
-    now = datetime.now(UTC)
+async def test_rates_discover_codes_on_each_fetch(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = datetime(2026, 6, 1, 0, 15, tzinfo=UTC)
+
+    class FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> datetime:
+            return now.astimezone(tz) if tz is not None else now.replace(tzinfo=None)
+
+    monkeypatch.setattr(octopus, "datetime", FixedDatetime)
     account = respx.get(f"{API}/accounts/A-1234ABCD/").mock(return_value=httpx.Response(200, json={
         "properties": [{"electricity_meter_points": [{
             "mpan": "import-id", "is_export": False, "agreements": [{
