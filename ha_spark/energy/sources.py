@@ -12,7 +12,6 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from math import isfinite
-from pathlib import Path
 from typing import Any, Literal, NamedTuple
 from zoneinfo import ZoneInfo
 
@@ -20,6 +19,7 @@ from ha_spark.api.snapshot_v4 import Evidence
 from ha_spark.authority import retirement_status
 from ha_spark.config import Settings
 from ha_spark.energy.axle import AxleApiError, read_axle_event
+from ha_spark.energy.db_path import db_exists
 from ha_spark.energy.dispatch_evidence import (
     DispatchEvidence,
     draw_confirmed_dispatches,
@@ -1067,7 +1067,7 @@ async def gather_inputs(
         session.kind == "happy_hour" for session in session_readings.sessions
     )
     try:
-        if happy_booked or await asyncio.to_thread(Path(settings.db_path).exists):
+        if happy_booked or await asyncio.to_thread(db_exists, settings.db_path):
             counter = SessionAllowanceCounter.from_settings(settings)
             if happy_booked:
                 grid_import = await read_grid_import(settings, rest, now)

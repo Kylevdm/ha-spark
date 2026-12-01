@@ -18,6 +18,7 @@ import aiosqlite
 from pydantic import BaseModel, ConfigDict
 
 from ha_spark.config import Settings
+from ha_spark.energy.db_path import db_exists
 from ha_spark.energy.derived_base_load import ComponentSeries, derive_base_load
 from ha_spark.energy.forecast import load_timezone
 from ha_spark.energy.onboarding import statistic_unit
@@ -79,7 +80,7 @@ class ReadinessDays:
         self.db_path = db_path
 
     async def days(self) -> list[DayRecord]:
-        if not await asyncio.to_thread(Path(self.db_path).exists):
+        if not await asyncio.to_thread(db_exists, self.db_path):
             return []
         path = await asyncio.to_thread(Path(self.db_path).resolve)
         async with aiosqlite.connect(path.as_uri() + "?mode=ro", uri=True) as db:
@@ -93,7 +94,7 @@ class ReadinessDays:
 
     async def dates(self) -> set[date]:
         """Saved local dates only; the cheap per-tick check, without payloads."""
-        if not await asyncio.to_thread(Path(self.db_path).exists):
+        if not await asyncio.to_thread(db_exists, self.db_path):
             return set()
         path = await asyncio.to_thread(Path(self.db_path).resolve)
         async with aiosqlite.connect(path.as_uri() + "?mode=ro", uri=True) as db:

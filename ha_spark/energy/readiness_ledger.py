@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ha_spark.config import Settings
 from ha_spark.devices import inverter_device
+from ha_spark.energy.db_path import db_exists
 from ha_spark.energy.forecast import forecast_model_tag, load_timezone
 from ha_spark.energy.plan_run import PlanRun
 from ha_spark.energy.slot_measurements import BOUNDARY_TOLERANCE as BOUNDARY_TOLERANCE
@@ -124,7 +125,7 @@ class ReadinessLedger:
 
     async def slots(self, start: datetime, end: datetime) -> list[SlotRecord]:
         """Read captured slots in [start, end), without creating or migrating a DB."""
-        if not await asyncio.to_thread(Path(self.db_path).exists):
+        if not await asyncio.to_thread(db_exists, self.db_path):
             return []
         path = await asyncio.to_thread(Path(self.db_path).resolve)
         async with aiosqlite.connect(path.as_uri() + "?mode=ro", uri=True) as db:
@@ -142,7 +143,7 @@ class ReadinessLedger:
 
     async def first_slot_start(self) -> datetime | None:
         """Earliest captured slot, one row, without creating or migrating a DB."""
-        if not await asyncio.to_thread(Path(self.db_path).exists):
+        if not await asyncio.to_thread(db_exists, self.db_path):
             return None
         path = await asyncio.to_thread(Path(self.db_path).resolve)
         async with aiosqlite.connect(path.as_uri() + "?mode=ro", uri=True) as db:
@@ -159,7 +160,7 @@ class ReadinessLedger:
 
     async def guards(self) -> list[GuardRecord]:
         """Read guard samples in chronological order."""
-        if not await asyncio.to_thread(Path(self.db_path).exists):
+        if not await asyncio.to_thread(db_exists, self.db_path):
             return []
         path = await asyncio.to_thread(Path(self.db_path).resolve)
         async with aiosqlite.connect(path.as_uri() + "?mode=ro", uri=True) as db:

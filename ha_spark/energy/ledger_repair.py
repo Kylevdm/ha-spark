@@ -21,6 +21,7 @@ import aiosqlite
 from pydantic import BaseModel, ConfigDict
 
 from ha_spark.config import Settings
+from ha_spark.energy.db_path import db_exists
 from ha_spark.energy.derived_base_load import ComponentSpec
 from ha_spark.energy.energy_ledger import (
     ComponentFlow,
@@ -109,7 +110,7 @@ async def last_repair(db_path: str, *, now: datetime | None = None) -> RepairRun
     failed: its process died mid-run, and the owner may retry immediately.
     The row itself is left untouched for the next claim to reclaim.
     """
-    if not await asyncio.to_thread(Path(db_path).exists):
+    if not await asyncio.to_thread(db_exists, db_path):
         return None
     path = await asyncio.to_thread(Path(db_path).resolve)
     async with aiosqlite.connect(path.as_uri() + "?mode=ro", uri=True) as db:

@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Literal, NamedTuple, Self
 import aiosqlite
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
+from ha_spark.energy.db_path import db_exists
 from ha_spark.energy.energy_ledger import EnergyLedger, LedgerSlot
 from ha_spark.energy.export_store import ExportEventStore
 from ha_spark.logging import get_logger
@@ -148,9 +149,9 @@ class AxleEventStore:
 
     async def events(self, start: datetime, end: datetime) -> list[AxleEvent]:
         """Read windows overlapping [start, end), without creating a store."""
-        path = await asyncio.to_thread(Path(self.db_path).resolve)
-        if _key(end) <= _key(start) or not await asyncio.to_thread(path.exists):
+        if _key(end) <= _key(start) or not await asyncio.to_thread(db_exists, self.db_path):
             return []
+        path = await asyncio.to_thread(Path(self.db_path).resolve)
         async with aiosqlite.connect(path.as_uri() + "?mode=ro", uri=True) as db:
             db.row_factory = sqlite3.Row
             async with db.execute(
