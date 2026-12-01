@@ -2219,7 +2219,7 @@ async def _run_paired(
     ledger_fill_task: asyncio.Task[None] | None = None
     meter_task: asyncio.Task[MeterPullOutcome] | None = None
     axle_task: asyncio.Task[None] | None = None
-    axle_recorder = AxleEventRecorder()
+    axle_recorder = AxleEventRecorder(read_retirement=retirement_status)
     carbon = CarbonRefresher(settings.db_path, lambda: state.settings.carbon_region)
 
     async def record_readiness(tick_settings: Settings, tick_now: datetime) -> None:
