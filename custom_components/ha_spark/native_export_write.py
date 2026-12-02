@@ -62,15 +62,10 @@ class NativeExportWrites:
         verified_fallback: dict[str, tuple[int, tuple[int, ...]]]
         reverified: set[str]
         armed_this_session: set[str]
-        # Inverters whose apply in progress carries a dated charge intent.
-        slot2_dated: frozenset[str]
 
-        def _refusal(self, inverter: Inverter, epoch: int, *,
-                     guard_write: bool = False,
-                     entity_control: str | None = None,
-                     fallback: bool = False,
-                     transition: bool = False,
-                     cleanup: bool = False) -> WriteReason | None:
+        def _refusal(self, inverter: Inverter, epoch: int,
+                     policy: native_write.Policy = native_write.WritePolicy.PLAN
+                     ) -> WriteReason | None:
             ...
 
         async def _async_held(self, guard: "SupplyGuardLoop",
@@ -98,10 +93,9 @@ class NativeExportWrites:
 
         async def _async_commit(self, inverter: Inverter, current: float, epoch: int,
                                 mismatches: set[str], *, soc_required: bool = False,
-                                soc_exempt: bool = False,
-                                guard_write: bool = False, lower_only: bool = False,
-                                fallback: bool = False, transition: bool = False,
-                                entity_control: str | None = None) -> IntentResult:
+                                soc_exempt: bool = False, lower_only: bool = False,
+                                policy: native_write.Policy = native_write.WritePolicy.PLAN
+                                ) -> IntentResult:
             ...
 
     async def async_reconcile_export(self, now: datetime) -> bool:
@@ -886,9 +880,10 @@ class NativeExportWrites:
         inverter = next((i for i in guard.topology.inverters if i.id == inverter_id), None)
         if inverter is None:
             return IntentResult(outcome="refused", reason="limits")
-        reason = self._refusal(inverter, epoch, transition=transition, cleanup=cleanup)
+        reason = self._refusal(inverter, epoch, native_write.slot_policy(
+            fallback=False, transition=transition, cleanup=cleanup))
         if reason is not None:
-            if removal and (not self.coordinator._running or self.coordinator.native.closed):
+            if removal and (not self.coordinator.running or self.coordinator.native.closed):
                 # A removal after unload cannot write: the obligation stays and
                 # its abort is visible once the store has loaded again.
                 await self._save_abort(inverter_id, self._latest_event(inverter_id), now,

@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant, State, callback
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_call_later
@@ -49,6 +49,18 @@ if TYPE_CHECKING:
     from .solcast_coordinator import SolcastCoordinator
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def power_w(state: State) -> float | None:
+    """A W or kW power state as signed watts; None unless a finite W/kW number."""
+    try:
+        value = float(state.state)
+        unit = state.attributes.get("unit_of_measurement")
+        if isfinite(value) and unit in ("W", "kW"):
+            return value * 1000 if unit == "kW" else value
+    except (ValueError, TypeError, OverflowError):
+        pass
+    return None
 
 
 class SparkCoordinator(CommandDispatch, ExportSupervisor, DataUpdateCoordinator[bool]):
@@ -125,6 +137,11 @@ class SparkCoordinator(CommandDispatch, ExportSupervisor, DataUpdateCoordinator[
         self.command_consumer: CommandConsumer | None = None
         self._command_fetching = False
         self._command_queued = False
+
+    @property
+    def running(self) -> bool:
+        """False from the moment unload or shutdown begins; write paths fence on it."""
+        return self._running
 
     def _devices_validated(self) -> bool:
         """Every inverter of the current topology, matched against current probe evidence."""
@@ -254,13 +271,10 @@ class SparkCoordinator(CommandDispatch, ExportSupervisor, DataUpdateCoordinator[
                 reported = None
                 if state is not None:
                     reported = state.last_reported.astimezone(UTC).isoformat()
-                    try:
-                        value = float(state.state)
-                        unit = state.attributes.get("unit_of_measurement")
-                        if isfinite(value) and value >= 0 and unit in ("W", "kW"):
-                            draw = value / 1000 if unit == "W" else value
-                    except (ValueError, TypeError, OverflowError):
-                        pass
+                    watts = power_w(state)
+                    # A major load's draw is never negative.
+                    if watts is not None and watts >= 0:
+                        draw = watts / 1000
                 readings.append({"id": load.id, "draw_kw": draw, "reported_at": reported})
         return block, readings
 

@@ -71,7 +71,7 @@ class NativeHolds:
             return "not_owner"
         if self.remapped():
             return "held_identity_remapped"
-        if not c._running or not c.native.polling or c.native.closed:
+        if not c.running or not c.native.polling or c.native.closed:
             return "not_available"
         reason = c.native.write_reason(inverter)
         if reason is not None:

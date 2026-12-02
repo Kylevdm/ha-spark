@@ -150,6 +150,26 @@ async def test_corrupt_store_dormant_until_good_reading(hass: HomeAssistant) -> 
     await loop.async_stop()
 
 
+@pytest.mark.parametrize("saved", ["none", "invalid_record", "not_a_dict"])
+async def test_unreadable_store_is_a_fixed_diagnostics_marker(
+    hass: HomeAssistant, saved: str,
+) -> None:
+    """#557 T6: corruption still fails safe, and diagnostics say so without detail."""
+    site = topology()
+    entry = MockConfigEntry(domain="ha_spark", data={})
+    entry.add_to_hass(hass)
+    coordinator = SparkCoordinator(hass, entry, "0.0.0")
+    loop = SupplyGuardLoop(hass, entry, coordinator, site)
+    if saved == "invalid_record":
+        await loop.store.async_save({site.connections[0].id: {"cut_kw": "invalid"}})
+    elif saved == "not_a_dict":
+        await loop.store.async_save(["not", "a", "dict"])  # type: ignore[arg-type]
+    await loop.async_start()
+    assert loop.diagnostics()["store_unreadable"] is (saved != "none")
+    assert not loop.states[site.connections[0].id].limiting
+    await loop.async_stop()
+
+
 async def test_loop_uses_summary_zone_else_ha_zone(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory,
 ) -> None:
