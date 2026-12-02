@@ -5,6 +5,7 @@ its local authority and reports verification; a timeout never resubmits work.
 """
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 from typing import Annotated, Literal, TypedDict
 
@@ -19,6 +20,8 @@ from ha_spark.devices.outcomes import ActionLine, ActionOutcome
 from ha_spark.energy.models import FULL_SPEED_HOURS, ChargeIntent
 from ha_spark.energy.soc_integrity import SocMeasurement, SocStatus
 from ha_spark.energy.topology import Topology, effective_limits, split_bank_allocation
+
+log = logging.getLogger(__name__)
 
 
 def _instant(value: object) -> object:
@@ -258,28 +261,32 @@ def build_intents(intent: ChargeIntent, settings: Settings, execution: Execution
     return intents
 
 
-def result_lines(result: CommandResult | None, count: int) -> list[ActionLine]:
+def result_lines(
+    result: CommandResult | None, count: int, *, late: bool = False,
+) -> list[ActionLine]:
     """Map positional intent results, retaining the legacy sequence-only fallback."""
-    if result is not None and result.intents:
+    action = "native action result (late)" if late else "native action"
+    if result is None or result.outcome == "pending":
+        return [ActionLine(f"[PENDING] {action}: result pending", ActionOutcome.BLOCKED)
+                for _ in range(max(1, count))]
+    if result.intents:
         if len(result.intents) != count:
-            return result_lines(None, count)
+            return [ActionLine(f"[FAILED] {action}: no result", ActionOutcome.FAILED)
+                    for _ in range(max(1, count))]
         return [line for intent in result.intents for line in result_lines(
             CommandResult(session_id=result.session_id, sequence=result.sequence,
-                          outcome=intent.outcome, reason=intent.reason), 1)]
-    outcome = ActionOutcome.FAILED if result is None else {
+                          outcome=intent.outcome, reason=intent.reason), 1, late=late)]
+    outcome = {
         "applied": ActionOutcome.VERIFIED,
         "unchanged": ActionOutcome.UNCHANGED_VERIFIED,
         "deferred": ActionOutcome.BLOCKED,
         "refused": ActionOutcome.REFUSED,
         "unverified": ActionOutcome.UNVERIFIED,
         "failed": ActionOutcome.FAILED,
-        "pending": ActionOutcome.FAILED,
     }[result.outcome]
-    detail = "no result" if result is None or result.outcome == "pending" else (
-        result.reason or result.outcome
-    )
-    prefix = "SKIP" if result is not None and result.outcome == "deferred" else outcome.name
-    return [ActionLine(f"[{prefix}] native action: {detail}", outcome)
+    detail = result.reason or result.outcome
+    prefix = "SKIP" if result.outcome == "deferred" else outcome.name
+    return [ActionLine(f"[{prefix}] {action}: {detail}", outcome)
             for _ in range(max(1, count))]
 
 
@@ -298,6 +305,7 @@ class NativeApply:
         self.epoch: int | None = None
         self.stale_authority = False
         self._replanned_sequence: int | None = None
+        self._late_apply: tuple[int, int] | None = None  # sequence and intent count
 
     @property
     def pending(self) -> bool:
@@ -316,7 +324,23 @@ class NativeApply:
         self._replanned_sequence = self.sequence
         return True
 
+    def _log_late_result(self) -> None:
+        if self._late_apply is None:
+            return
+        sequence, count = self._late_apply
+        result = self.queue.results.get(sequence)
+        if result is None and sequence in self.queue.pending:
+            return
+        self._late_apply = None
+        # Historical verdicts are log-only: they cannot verify or block a new plan.
+        if result is None:
+            log.info("native action result lost")
+        else:
+            for line in result_lines(result, count, late=True):
+                log.info("%s", line)
+
     async def send(self, intents: list[dict[str, JsonValue]], *, epoch: int) -> list[ActionLine]:
+        self._log_late_result()
         self.stale_authority = False
         if self.pending:
             return [ActionLine("[SKIP] apply pending", ActionOutcome.BLOCKED)
@@ -331,6 +355,8 @@ class NativeApply:
             return [ActionLine("[FAILED] native apply unavailable", ActionOutcome.FAILED)]
         self.sequence, self.epoch = command.sequence, epoch
         result = await self.queue.wait(command.sequence)
+        if result is None or result.outcome == "pending":
+            self._late_apply = (command.sequence, len(intents))
         self.stale_authority = result is not None and (
             result.reason in ("stale_authority", "stale_epoch")
             or any(intent.reason == "stale_epoch" for intent in result.intents)
