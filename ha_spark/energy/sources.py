@@ -9,11 +9,14 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from math import isfinite
 from typing import Any, Literal, NamedTuple
 from zoneinfo import ZoneInfo
+
+import httpx
 
 from ha_spark.api.snapshot_v4 import Evidence
 from ha_spark.authority import retirement_status
@@ -168,67 +171,75 @@ class SessionCache:
         """Poll both sources concurrently as their interval allows."""
         async with self._lock:
             now = self._clock()
-            (free, free_state), (happy, happy_state) = await asyncio.gather(
-                self._poll(
-                    self._free, settings, now,
-                    source="free_electricity", status=free_electricity_source(settings),
-                ),
-                self._poll(
-                    self._happy, settings, now,
-                    source="happy_hour", status=happy_hour_source(settings),
-                ),
+            sources: tuple[SessionSource, ...] = ("free_electricity", "happy_hour")
+            active = (
+                free_electricity_source(settings) == "active",
+                happy_hour_source(settings) == "active",
             )
-            self._free, self._happy = free_state, happy_state
+            states: list[_SessionSourceState] = []
+            due: list[tuple[SessionSource, _SessionSourceState]] = []
+            cached = (self._free, self._happy)
+            for source, state, enabled in zip(sources, cached, active, strict=True):
+                identity = self._identity(settings, source)
+                # Inactive sources start afresh if re-enabled.
+                if state.identity != identity or not enabled:
+                    state = _SessionSourceState(identity=identity)
+                states.append(state)
+                if enabled and (
+                    state.polled_at is None or now - state.polled_at >= SESSION_POLL_INTERVAL
+                ):
+                    state.polled_at = now
+                    due.append((source, state))
+            if due:
+                await self._refresh(settings, now, due)
+            self._free, self._happy = states
+            free, happy = (
+                self._effective(state, now) if enabled else SessionSourceReading((), True)
+                for state, enabled in zip(states, active, strict=True)
+            )
             return SessionReadings(free_electricity=free, happy_hour=happy)
 
-    async def _poll(
-        self,
-        state: _SessionSourceState,
-        settings: Settings,
-        now: datetime,
-        *,
-        source: SessionSource,
-        status: Literal["disabled", "not_configured", "active"],
-    ) -> tuple[SessionSourceReading, _SessionSourceState]:
-        identity = self._identity(settings, source)
-        if state.identity != identity:
-            state = _SessionSourceState(identity=identity)
-        if status != "active":
-            # Disabled or unconfigured: never call Octopus. The owner's answer
-            # is "no session", not an unreadable failure; dropping the state
-            # means re-enabling starts from a fresh poll.
-            return SessionSourceReading((), True), _SessionSourceState(identity=identity)
-        if state.polled_at is not None and now - state.polled_at < SESSION_POLL_INTERVAL:
-            return self._effective(state, now), state
-        state.polled_at = now
+    async def _refresh(
+        self, settings: Settings, now: datetime,
+        due: list[tuple[SessionSource, _SessionSourceState]],
+    ) -> None:
+        async def read(
+            client: httpx.AsyncClient, source: SessionSource,
+        ) -> tuple[FreeSession, ...] | None:
+            try:
+                return await self._read(settings, client, source, now)
+            except Exception:  # noqa: BLE001 - a source failure only means no update
+                return None
+
         try:
-            sessions = await self._read(settings, source, now)
-        except Exception:  # noqa: BLE001 - a source failure only means no update
-            sessions = None
-        if sessions is not None:
-            state.sessions = sessions
-            state.read_at = now
-        return self._effective(state, now), state
+            async with httpx.AsyncClient(timeout=settings.ha_timeout) as client:
+                readings = await asyncio.gather(*(read(client, source) for source, _ in due))
+        except Exception:  # noqa: BLE001 - client failure is a failed poll, not a failed tick
+            return
+        for (_, state), sessions in zip(due, readings, strict=True):
+            if sessions is not None:
+                state.sessions = sessions
+                state.read_at = now
 
     @staticmethod
     async def _read(
-        settings: Settings, source: SessionSource, now: datetime
+        settings: Settings, client: httpx.AsyncClient, source: SessionSource, now: datetime
     ) -> tuple[FreeSession, ...] | None:
         """One reader call; ``None`` means the read failed and proves nothing."""
         if source == "free_electricity":
-            result = await fetch_free_electricity_sessions(settings, now=now)
-            if result.state == "failed":
+            result = await fetch_free_electricity_sessions(settings, client, now=now)
+            if result.failed:
                 return None
             return tuple(
                 FreeSession("free_electricity", session.id, session.start, session.end)
                 for session in result.sessions
             )
-        reading = await fetch_happy_hours(settings, now=now)
-        if reading.bookings is None:
+        reading = await fetch_happy_hours(settings, client, now=now)
+        if reading.failed:
             return None
         return tuple(
             FreeSession("happy_hour", booking.event_id, booking.start, booking.end)
-            for booking in reading.bookings
+            for booking in (reading.bookings or ())
         )
 
     @staticmethod
@@ -954,97 +965,102 @@ async def gather_inputs(
     live_dispatch: bool | None = None
     # Whether an empty `dispatches` means "none" or "unreadable" (#143 §3).
     dispatches_trusted = True
-    if settings.tariff_provider == "octopus_intelligent":
-        # Planned dispatches come from Kraken. A configured HA dispatch entity
-        # still contributes live-state evidence, but never replaces Kraken's
-        # planned windows or changes Kraken read trust.
-        try:
-            dispatches = await fetch_planned_dispatches(settings)
-            report_times["octopus_dispatch"] = datetime.now(UTC)
-        except OctopusApiError as exc:
-            log.warning("Could not read Octopus planned dispatches (%s)", exc)
-            dispatches = ()
-            dispatches_trusted = False
-        if dispatch_settings.dispatch_entity:
-            _ha_dispatches, _ha_trusted, live_dispatch = await read_dispatches_and_live(
+    async with (
+        httpx.AsyncClient(timeout=settings.ha_timeout)
+        if settings.tariff_provider == "octopus_intelligent" else nullcontext()
+    ) as client:
+        if client is not None:
+            # Planned dispatches come from Kraken. A configured HA dispatch entity
+            # still contributes live-state evidence, but never replaces Kraken's
+            # planned windows or changes Kraken read trust.
+            try:
+                dispatches = await fetch_planned_dispatches(settings, client)
+                report_times["octopus_dispatch"] = datetime.now(UTC)
+            except OctopusApiError as exc:
+                log.warning("Could not read Octopus planned dispatches (%s)", exc)
+                dispatches = ()
+                dispatches_trusted = False
+            if dispatch_settings.dispatch_entity:
+                _ha_dispatches, _ha_trusted, live_dispatch = await read_dispatches_and_live(
+                    dispatch_settings, rest, report_times=report_times
+                )
+        elif retired and not dispatch_settings.dispatch_entity:
+            # No integration dispatch source is unknown, never a trusted clearance.
+            dispatches, dispatches_trusted = (), False
+            log.warning("Dispatch entity unavailable; holds untrusted")
+        else:
+            dispatches, dispatches_trusted, live_dispatch = await read_dispatches_and_live(
                 dispatch_settings, rest, report_times=report_times
             )
-    elif retired and not dispatch_settings.dispatch_entity:
-        # No integration dispatch source is unknown, never a trusted clearance.
-        dispatches, dispatches_trusted = (), False
-        log.warning("Dispatch entity unavailable; holds untrusted")
-    else:
-        dispatches, dispatches_trusted, live_dispatch = await read_dispatches_and_live(
-            dispatch_settings, rest, report_times=report_times
+            if not dispatches_trusted:
+                log.warning("Dispatch entity unreadable; holds untrusted")
+        evidence_read = await read_dispatch_evidence(
+            dispatch_settings, rest, dispatches,
+            live_dispatch=live_dispatch, report_times=report_times,
         )
-        if not dispatches_trusted:
-            log.warning("Dispatch entity unreadable; holds untrusted")
-    evidence_read = await read_dispatch_evidence(
-        dispatch_settings, rest, dispatches, live_dispatch=live_dispatch, report_times=report_times
-    )
-    # #420: a dispatch picture whose source has not reported within its
-    # validated age is untrusted hold evidence — a cached HA state is not a
-    # live picture, so its windows never start or extend a hold. The plan
-    # keeps the dispatches as reported data but marks them untrusted, so the
-    # reconcile falls back to the last trusted hold set.
-    dispatch_freshness = (
-        evidence_read.freshness.get("live_dispatch")
-        if settings.tariff_provider != "octopus_intelligent"
-        else evidence_read.freshness.get("octopus_dispatch")
-    )
-    if (
-        dispatches_trusted
-        and dispatch_freshness is not None
-        and dispatch_freshness.validity != "fresh"
-    ):
-        dispatches_trusted = False
-        log.warning(
-            "Dispatch evidence not fresh (%s); holds untrusted",
-            dispatch_freshness.validity,
+        # #420: a dispatch picture whose source has not reported within its
+        # validated age is untrusted hold evidence — a cached HA state is not a
+        # live picture, so its windows never start or extend a hold. The plan
+        # keeps the dispatches as reported data but marks them untrusted, so the
+        # reconcile falls back to the last trusted hold set.
+        dispatch_freshness = (
+            evidence_read.freshness.get("live_dispatch")
+            if settings.tariff_provider != "octopus_intelligent"
+            else evidence_read.freshness.get("octopus_dispatch")
         )
-    if dispatch_settings.ev_status_entity and not evidence_read.ev_status_trusted:
-        log.warning("EV status entity unreadable")
-    ev_status = evidence_read.ev_status
-    ev_status_value = (
-        str(ev_status.state).strip().lower()
-        if ev_status is not None and evidence_read.ev_status_trusted
-        else None
-    )
-    ev_charging = ev_status_value in _EV_ACTIVE
-    ev_hold_charging = (
-        ev_status_value in _EV_HOLD_ACTIVE if ev_status_value is not None else None
-    )
+        if (
+            dispatches_trusted
+            and dispatch_freshness is not None
+            and dispatch_freshness.validity != "fresh"
+        ):
+            dispatches_trusted = False
+            log.warning(
+                "Dispatch evidence not fresh (%s); holds untrusted",
+                dispatch_freshness.validity,
+            )
+        if dispatch_settings.ev_status_entity and not evidence_read.ev_status_trusted:
+            log.warning("EV status entity unreadable")
+        ev_status = evidence_read.ev_status
+        ev_status_value = (
+            str(ev_status.state).strip().lower()
+            if ev_status is not None and evidence_read.ev_status_trusted
+            else None
+        )
+        ev_charging = ev_status_value in _EV_ACTIVE
+        ev_hold_charging = (
+            ev_status_value in _EV_HOLD_ACTIVE if ev_status_value is not None else None
+        )
 
-    dynamic_prices: tuple[PricePoint, ...] = ()
-    live_rates: LiveRates | None = None
-    if settings.tariff_provider == "dynamic" and settings.dynamic_rates_entity:
-        today = await state(settings.dynamic_rates_entity)
-        points = list(_parse_price_points(today.attributes.get("rates") if today else None))
-        if settings.dynamic_rates_entity_tomorrow:
-            rates_tomorrow = await state(settings.dynamic_rates_entity_tomorrow)
-            points.extend(
-                _parse_price_points(
-                    rates_tomorrow.attributes.get("rates") if rates_tomorrow else None
+        dynamic_prices: tuple[PricePoint, ...] = ()
+        live_rates: LiveRates | None = None
+        if settings.tariff_provider == "dynamic" and settings.dynamic_rates_entity:
+            today = await state(settings.dynamic_rates_entity)
+            points = list(_parse_price_points(today.attributes.get("rates") if today else None))
+            if settings.dynamic_rates_entity_tomorrow:
+                rates_tomorrow = await state(settings.dynamic_rates_entity_tomorrow)
+                points.extend(
+                    _parse_price_points(
+                        rates_tomorrow.attributes.get("rates") if rates_tomorrow else None
+                    )
                 )
-            )
-        dynamic_prices = tuple(sorted(points, key=lambda p: p.start))
-    elif settings.tariff_provider == "octopus_intelligent":
-        try:
-            dynamic_prices = await fetch_standard_unit_rates(
-                settings,
-                period_from=datetime.now(UTC),
-                period_to=datetime.now(UTC) + timedelta(hours=48),
-            )
-        except OctopusApiError:
-            log.warning("Could not read Octopus standard unit rates")
-        if not dynamic_prices:
+            dynamic_prices = tuple(sorted(points, key=lambda p: p.start))
+        elif client is not None:
             try:
-                live_rates = await fetch_agreement_rates(settings)
-            except OctopusApiError:
-                log.warning(
-                    "Could not read Octopus agreement rates — "
-                    "plans fall back to the fixed rate/window"
+                dynamic_prices = await fetch_standard_unit_rates(
+                    settings, client,
+                    period_from=datetime.now(UTC),
+                    period_to=datetime.now(UTC) + timedelta(hours=48),
                 )
+            except OctopusApiError:
+                log.warning("Could not read Octopus standard unit rates")
+            if not dynamic_prices:
+                try:
+                    live_rates = await fetch_agreement_rates(settings, client)
+                except OctopusApiError:
+                    log.warning(
+                        "Could not read Octopus agreement rates — "
+                        "plans fall back to the fixed rate/window"
+                    )
 
     lat, lon = settings.latitude, settings.longitude
     if lat is None or lon is None:

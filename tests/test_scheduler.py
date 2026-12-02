@@ -1135,12 +1135,16 @@ async def test_run_forever_polls_session_sources_every_half_hour(
     free_calls: list[datetime] = []
     happy_calls: list[datetime] = []
 
-    async def fake_free(_s: Settings, *, now: datetime | None = None) -> FreeElectricityRead:
+    async def fake_free(
+        _s: Settings, _client: httpx.AsyncClient, *, now: datetime | None = None,
+    ) -> FreeElectricityRead:
         at = now or datetime.now(UTC)
         free_calls.append(at)
         return FreeElectricityRead("no_session", at)
 
-    async def fake_happy(_s: Settings, *, now: datetime | None = None) -> HappyHourReading:
+    async def fake_happy(
+        _s: Settings, _client: httpx.AsyncClient, *, now: datetime | None = None,
+    ) -> HappyHourReading:
         at = now or datetime.now(UTC)
         happy_calls.append(at)
         return HappyHourReading(at, ())
@@ -1225,7 +1229,9 @@ async def test_minute_ticks_arm_on_the_hour_happy_hour_before_first_plan(
         def now(cls, tz: tzinfo | None = None) -> datetime:
             return now.astimezone(tz)
 
-    async def happy(_s: ConfigSettings, *, now: datetime) -> HappyHourReading:
+    async def happy(
+        _s: ConfigSettings, _client: httpx.AsyncClient, *, now: datetime,
+    ) -> HappyHourReading:
         supplier_polls.append(now)
         return HappyHourReading(now, (HappyHourBooking("booked", start, end),))
 

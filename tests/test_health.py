@@ -302,6 +302,48 @@ def _octopus_settings() -> Settings:
 
 
 @respx.mock
+async def test_tariff_health_keeps_basic_auth_off_graphql(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ha_spark.energy import octopus
+    from tests import octopus_helpers
+
+    class FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> datetime:
+            return datetime(2026, 11, 12, tzinfo=UTC).astimezone(tz or UTC)
+
+    monkeypatch.setattr(health, "datetime", FrozenDatetime)
+    monkeypatch.setattr(octopus, "datetime", FrozenDatetime)
+    monkeypatch.setattr(octopus_helpers, "datetime", FrozenDatetime)
+    graphql = respx.post("http://octo.test/v1/graphql/").mock(side_effect=[
+        octopus_helpers.token_response(),
+        httpx.Response(200, json={"data": {"plannedDispatches": []}}),
+        httpx.Response(200, json=octopus_helpers.agreement_payload()),
+    ])
+    account = respx.get("http://octo.test/v1/accounts/A-1234ABCD/").respond(200, json={
+        "properties": [{"electricity_meter_points": [{
+            "mpan": "fixture-import", "is_export": False, "agreements": [{
+                "tariff_code": "E-1R-FIXTURE-A", "valid_from": "2026-01-01T00:00:00Z",
+                "valid_to": None,
+            }],
+        }]}],
+    })
+    rates = respx.get(url__startswith="http://octo.test/v1/products/FIXTURE/").respond(
+        200, json={"next": None, "results": []},
+    )
+    result = await check_tariff_provider(_octopus_settings().model_copy(update={
+        "octopus_product_code": "", "octopus_tariff_code": "",
+    }))
+
+    assert result.status is Status.OK
+    assert "account agreement" in result.detail
+    assert graphql.call_count == 3
+    for call in graphql.calls:
+        assert not call.request.headers.get("Authorization", "").lower().startswith("basic ")
+    for route in (account, rates):
+        assert route.calls.last.request.headers.get("Authorization", "").startswith("Basic ")
+
+
+@respx.mock
 async def test_check_tariff_provider_octopus_intelligent_ok() -> None:
     now = datetime.now(UTC)  # Rates must overlap the request window.
     respx.post("http://octo.test/v1/graphql/").mock(
