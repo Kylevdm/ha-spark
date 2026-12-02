@@ -2,6 +2,7 @@
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
+import httpx
 import pytest
 import respx
 from pydantic import ValidationError
@@ -239,7 +240,7 @@ async def test_health_lists_each_configured_source_with_zero_writes(
 async def test_supplier_fetch_time_carried_through_gather(
     monkeypatch: pytest.MonkeyPatch, failed: bool,
 ) -> None:
-    async def fetch(_settings: Settings) -> tuple[DispatchSlot, ...]:
+    async def fetch(_settings: Settings, _client: httpx.AsyncClient) -> tuple[DispatchSlot, ...]:
         if failed:
             raise OctopusApiError("fixture failure")
         return ()

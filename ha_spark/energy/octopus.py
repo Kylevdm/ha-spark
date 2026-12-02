@@ -13,6 +13,9 @@ Every GraphQL read goes through ``kraken_graphql``, which shares one in-memory
 token per minting endpoint (#688): minted on first use, replaced shortly before its
 expiry, and replaced once more (with one retry of the call) when Kraken rejects
 it. The token is never persisted.
+
+Planning and doctor callers supply the client for their run. Basic Auth is
+attached only to the REST requests that need it, never to that shared client.
 """
 
 from __future__ import annotations
@@ -71,18 +74,19 @@ class _Account(BaseModel):
     properties: list[_Property]
 
 
-async def _discover_import_meter_point(settings: Settings) -> _MeterPoint:
+async def _discover_import_meter_point(
+    settings: Settings, client: httpx.AsyncClient,
+) -> _MeterPoint:
     """Select the account's single eligible import supply point."""
     if not (settings.octopus_api_key and settings.octopus_account_number):
         raise OctopusApiError("Octopus Intelligent not configured: set API key and account number")
     url = f"{settings.octopus_api_url.rstrip('/')}/accounts/{settings.octopus_account_number}/"
     try:
-        async with httpx.AsyncClient(
-            auth=httpx.BasicAuth(settings.octopus_api_key, ""), timeout=settings.ha_timeout
-        ) as client:
-            response = await client.get(url)
-            response.raise_for_status()
-            account = _Account.model_validate(response.json())
+        response = await client.get(
+            url, auth=httpx.BasicAuth(settings.octopus_api_key, ""), follow_redirects=False,
+        )
+        response.raise_for_status()
+        account = _Account.model_validate(response.json())
     except (httpx.HTTPError, ValueError, ValidationError):
         raise OctopusApiError(
             "Octopus account discovery failed: HTTP or payload validation error"
@@ -103,9 +107,11 @@ async def _discover_import_meter_point(settings: Settings) -> _MeterPoint:
     return imports[0]
 
 
-async def discover_import_tariff(settings: Settings) -> tuple[str, str]:
+async def discover_import_tariff(
+    settings: Settings, client: httpx.AsyncClient,
+) -> tuple[str, str]:
     """Read the current import tariff from the configured Octopus account API."""
-    point = await _discover_import_meter_point(settings)
+    point = await _discover_import_meter_point(settings, client)
     now = datetime.now(UTC)
     agreements = [
         item for item in point.agreements
@@ -145,6 +151,10 @@ class FreeElectricityRead:
         "not_configured", "supply_point_unavailable", "read_error", "graphql_error",
     ] | None = None
 
+    @property
+    def failed(self) -> bool:
+        return self.state == "failed"
+
 
 def free_electricity_source(settings: Settings) -> Literal["disabled", "not_configured", "active"]:
     """Whether the Free Electricity source may read; never a ``tariff_provider`` question."""
@@ -167,6 +177,13 @@ query FreeElectricity($accountNumber: String!, $mpan: String!) {
 """
 
 
+def _parse_iso_time(value: object) -> datetime:
+    """Accept ISO text only, never Unix timestamps or datetime objects."""
+    if not isinstance(value, str):
+        raise ValueError("time must be text")
+    return datetime.fromisoformat(value)
+
+
 class _FreeElectricityEvent(BaseModel):
     code: Annotated[StrictStr, Field(min_length=1)]
     startAt: AwareDatetime
@@ -174,12 +191,8 @@ class _FreeElectricityEvent(BaseModel):
 
     @field_validator("startAt", "endAt", mode="before")
     @classmethod
-    def _time_is_text(cls, value: object) -> object:
-        # ISO text only: a number, or digits as text, would otherwise be read
-        # as a Unix timestamp.
-        if not isinstance(value, str):
-            raise ValueError("time must be text")
-        return datetime.fromisoformat(value)
+    def _time_is_text(cls, value: object) -> datetime:
+        return _parse_iso_time(value)
 
 
 class _FreeElectricityConnection(BaseModel):
@@ -198,7 +211,7 @@ class _FreeElectricityResponse(BaseModel):
 
 
 async def fetch_free_electricity_sessions(
-    settings: Settings, *, now: datetime | None = None,
+    settings: Settings, client: httpx.AsyncClient, *, now: datetime | None = None,
 ) -> FreeElectricityRead:
     """Read enrolled Free Electricity events, past ones included; read-only, never raises."""
     read_at = (now or datetime.now(UTC)).astimezone(UTC)
@@ -207,7 +220,7 @@ async def fetch_free_electricity_sessions(
     mpan = settings.octopus_mpan
     if not mpan:
         try:
-            mpan = (await _discover_import_meter_point(settings)).mpan
+            mpan = (await _discover_import_meter_point(settings, client)).mpan
         except (
             OctopusApiError, httpx.HTTPError, httpx.InvalidURL, ValueError, TypeError,
             AttributeError,
@@ -217,12 +230,11 @@ async def fetch_free_electricity_sessions(
         return FreeElectricityRead("failed", read_at, reason="supply_point_unavailable")
     payload: _FreeElectricityResponse | None = None
     try:
-        async with httpx.AsyncClient(timeout=settings.ha_timeout) as client:
-            payload = _FreeElectricityResponse.model_validate(await kraken_graphql(
-                client, f"{settings.octopus_api_url.rstrip('/')}/graphql/",
-                settings.octopus_api_key, _FREE_ELECTRICITY_QUERY,
-                {"accountNumber": settings.octopus_account_number, "mpan": mpan},
-            ))
+        payload = _FreeElectricityResponse.model_validate(await kraken_graphql(
+            client, f"{settings.octopus_api_url.rstrip('/')}/graphql/",
+            settings.octopus_api_key, _FREE_ELECTRICITY_QUERY,
+            {"accountNumber": settings.octopus_account_number, "mpan": mpan},
+        ))
     except (httpx.HTTPError, ValueError, OctopusApiError, TypeError, AttributeError):
         pass
     if payload is None:
@@ -480,7 +492,8 @@ def _parse_rate_results(results: Any) -> list[PricePoint]:
 
 
 async def fetch_standard_unit_rates(
-    settings: Settings, *, period_from: datetime, period_to: datetime | None = None
+    settings: Settings, client: httpx.AsyncClient, *,
+    period_from: datetime, period_to: datetime | None = None,
 ) -> tuple[PricePoint, ...]:
     """Pull per-slot import prices from the Octopus standard-unit-rates REST endpoint."""
     if not settings.octopus_api_key:
@@ -488,7 +501,7 @@ async def fetch_standard_unit_rates(
     if settings.octopus_product_code and settings.octopus_tariff_code:
         product_code, tariff_code = settings.octopus_product_code, settings.octopus_tariff_code
     else:
-        product_code, tariff_code = await discover_import_tariff(settings)
+        product_code, tariff_code = await discover_import_tariff(settings, client)
     api_prefix = settings.octopus_api_url.rstrip("/") + "/"
     period_from = period_from.astimezone(UTC)
     params: dict[str, str] = {"period_from": period_from.isoformat()}
@@ -510,42 +523,44 @@ async def fetch_standard_unit_rates(
     request_params = url.params
     points: list[PricePoint] = []
     auth = httpx.BasicAuth(settings.octopus_api_key, "")
-    async with httpx.AsyncClient(auth=auth, timeout=settings.ha_timeout) as client:
-        visited: set[httpx.URL] = set()
-        while True:
-            if url in visited:
-                raise OctopusApiError("Octopus rates pagination repeated a page link")
-            if len(visited) >= _MAX_RATES_PAGES:
-                raise OctopusApiError("Octopus rates pagination exceeded the page limit")
-            visited.add(url)
-            try:
-                response = await client.get(url)
-                response.raise_for_status()
-                payload = response.json()
-            except (httpx.HTTPError, httpx.InvalidURL, ValueError):
-                raise OctopusApiError(
-                    "Octopus rates request failed: HTTP or payload error"
-                ) from None
-            if not isinstance(payload, dict) or not isinstance(payload.get("results"), list):
-                raise OctopusApiError("Octopus rates returned an invalid payload")
-            points.extend(
-                point for point in _parse_rate_results(payload.get("results"))
-                if point.end > period_from and (period_to is None or point.start < period_to)
-            )
-            next_url = payload.get("next")
-            if next_url is None:
-                return tuple(sorted(points, key=lambda p: p.start))
-            try:
-                if not isinstance(next_url, str) or not next_url.startswith(api_prefix):
-                    raise ValueError
-                url = httpx.URL(next_url)
-                if url.path != rates_path or not _valid_next_url(url, base, prefix, request_params):
-                    raise ValueError
-            except (httpx.InvalidURL, ValueError):
-                raise OctopusApiError(
-                    "Octopus rates pagination points outside configured API"
-                ) from None
+    visited: set[httpx.URL] = set()
+    while True:
+        if url in visited:
+            raise OctopusApiError("Octopus rates pagination repeated a page link")
+        if len(visited) >= _MAX_RATES_PAGES:
+            raise OctopusApiError("Octopus rates pagination exceeded the page limit")
+        visited.add(url)
+        try:
+            response = await client.get(url, auth=auth, follow_redirects=False)
+            response.raise_for_status()
+            payload = response.json()
+        except (httpx.HTTPError, httpx.InvalidURL, ValueError):
+            raise OctopusApiError(
+                "Octopus rates request failed: HTTP or payload error"
+            ) from None
+        if not isinstance(payload, dict) or not isinstance(payload.get("results"), list):
+            raise OctopusApiError("Octopus rates returned an invalid payload")
+        points.extend(
+            point for point in _parse_rate_results(payload.get("results"))
+            if point.end > period_from and (period_to is None or point.start < period_to)
+        )
+        next_url = payload.get("next")
+        if next_url is None:
+            return tuple(sorted(points, key=lambda p: p.start))
+        try:
+            if not isinstance(next_url, str) or not next_url.startswith(api_prefix):
+                raise ValueError
+            url = httpx.URL(next_url)
+            if url.path != rates_path or not _valid_next_url(url, base, prefix, request_params):
+                raise ValueError
+        except (httpx.InvalidURL, ValueError):
+            raise OctopusApiError(
+                "Octopus rates pagination points outside configured API"
+            ) from None
 
+
+# GraphQL must not inherit client authentication or Basic Auth from URL userinfo.
+_KRAKEN_NO_AUTH = httpx.Auth()
 
 _KRAKEN_TOKEN_QUERY = """
 mutation ObtainKrakenToken($apiKey: String!) {
@@ -631,18 +646,17 @@ class _AgreementResponse(BaseModel):
     errors: list[Any] | None = None
 
 
-async def fetch_agreement_rates(settings: Settings) -> LiveRates:
+async def fetch_agreement_rates(settings: Settings, client: httpx.AsyncClient) -> LiveRates:
     """Read current import agreement rates, never inferring cheap-window timing."""
     if not (settings.octopus_api_key and settings.octopus_account_number):
         raise OctopusApiError("Octopus agreement rates require API key and account number")
     graphql_url = f"{settings.octopus_api_url.rstrip('/')}/graphql/"
     payload: _AgreementResponse | None = None
     try:
-        async with httpx.AsyncClient(timeout=settings.ha_timeout) as client:
-            payload = _AgreementResponse.model_validate(await kraken_graphql(
-                client, graphql_url, settings.octopus_api_key,
-                _AGREEMENT_RATES_QUERY, {"account": settings.octopus_account_number},
-            ))
+        payload = _AgreementResponse.model_validate(await kraken_graphql(
+            client, graphql_url, settings.octopus_api_key,
+            _AGREEMENT_RATES_QUERY, {"account": settings.octopus_account_number},
+        ))
     except (httpx.HTTPError, ValueError, OctopusApiError, TypeError, AttributeError):
         pass
     if payload is None:
@@ -754,7 +768,8 @@ async def _obtain_kraken_token(client: httpx.AsyncClient, graphql_url: str, api_
     failed = False
     try:
         response = await client.post(
-            graphql_url, json={"query": _KRAKEN_TOKEN_QUERY, "variables": {"apiKey": api_key}}
+            graphql_url, json={"query": _KRAKEN_TOKEN_QUERY, "variables": {"apiKey": api_key}},
+            auth=_KRAKEN_NO_AUTH, follow_redirects=False,
         )
         response.raise_for_status()
         payload = response.json()
@@ -852,12 +867,14 @@ async def kraken_graphql(
     token, minted = await _kraken_token(client, mint_url, api_key)
     body = {"query": query, "variables": variables}
     response = await client.post(
-        graphql_url, json=body, headers={"Authorization": f"{auth_prefix}{token}"}
+        graphql_url, json=body, headers={"Authorization": f"{auth_prefix}{token}"},
+        auth=_KRAKEN_NO_AUTH, follow_redirects=False,
     )
     if _auth_rejected(response) and not minted:
         token, _minted = await _kraken_token(client, mint_url, api_key, rejected=token)
         response = await client.post(
-            graphql_url, json=body, headers={"Authorization": f"{auth_prefix}{token}"}
+            graphql_url, json=body, headers={"Authorization": f"{auth_prefix}{token}"},
+            auth=_KRAKEN_NO_AUTH, follow_redirects=False,
         )
     if _auth_rejected(response):
         # Still refused: no later read is handed this token.
@@ -868,7 +885,9 @@ async def kraken_graphql(
     return response.json()
 
 
-async def fetch_planned_dispatches(settings: Settings) -> tuple[DispatchSlot, ...]:
+async def fetch_planned_dispatches(
+    settings: Settings, client: httpx.AsyncClient,
+) -> tuple[DispatchSlot, ...]:
     """Planned Octopus Intelligent dispatch windows via the Kraken GraphQL API."""
     if not (settings.octopus_api_key and settings.octopus_account_number):
         raise OctopusApiError(
@@ -877,14 +896,13 @@ async def fetch_planned_dispatches(settings: Settings) -> tuple[DispatchSlot, ..
         )
     graphql_url = f"{settings.octopus_api_url.rstrip('/')}/graphql/"
     failed = False
-    async with httpx.AsyncClient(timeout=settings.ha_timeout) as client:
-        try:
-            payload = await kraken_graphql(
-                client, graphql_url, settings.octopus_api_key,
-                _PLANNED_DISPATCHES_QUERY, {"account": settings.octopus_account_number},
-            )
-        except (httpx.HTTPError, ValueError):
-            failed = True
+    try:
+        payload = await kraken_graphql(
+            client, graphql_url, settings.octopus_api_key,
+            _PLANNED_DISPATCHES_QUERY, {"account": settings.octopus_account_number},
+        )
+    except (httpx.HTTPError, ValueError):
+        failed = True
     if failed or not isinstance(payload, dict):
         # Raised outside the handler: the failed request carries the token.
         raise OctopusApiError("Octopus dispatches request failed: HTTP or payload error")
@@ -971,6 +989,10 @@ class HappyHourReading:
     bookings: tuple[HappyHourBooking, ...] | None
     failure: str | None = None
 
+    @property
+    def failed(self) -> bool:
+        return self.bookings is None
+
 
 def happy_hour_source(settings: Settings) -> Literal["disabled", "not_configured", "active"]:
     """Whether the Happy Hour source may read; never a ``tariff_provider`` question."""
@@ -1003,9 +1025,7 @@ _CALENDAR_END = datetime.max.replace(tzinfo=UTC) - timedelta(days=2)
 
 def _booking_instant(raw: object) -> datetime:
     """Parse a booking time; it must carry its own UTC offset, never a guessed one."""
-    if not isinstance(raw, str):
-        raise ValueError("booking time is not a string")
-    parsed = datetime.fromisoformat(raw)
+    parsed = _parse_iso_time(raw)
     if parsed.tzinfo is None:
         raise ValueError("booking time carries no UTC offset")
     try:
@@ -1027,7 +1047,7 @@ def _failed_happy_hour_read(read_at: datetime, kind: str) -> HappyHourReading:
 
 
 async def fetch_happy_hours(
-    settings: Settings, *, now: datetime | None = None
+    settings: Settings, client: httpx.AsyncClient, *, now: datetime | None = None,
 ) -> HappyHourReading:
     """Read booked Weekend Happy Hours from the backend endpoint (ADR-0004).
 
@@ -1047,12 +1067,11 @@ async def fetch_happy_hours(
     payload: Any = None
     failure: str | None = None
     try:
-        async with httpx.AsyncClient(timeout=settings.ha_timeout) as client:
-            payload = await kraken_graphql(
-                client, graphql_url, settings.octopus_api_key,
-                _HAPPY_HOURS_QUERY, {"account": settings.octopus_account_number},
-                token_url=token_url, auth_prefix="",
-            )
+        payload = await kraken_graphql(
+            client, graphql_url, settings.octopus_api_key,
+            _HAPPY_HOURS_QUERY, {"account": settings.octopus_account_number},
+            token_url=token_url, auth_prefix="",
+        )
     except _KrakenAuthRejected:
         failure = "auth rejected"
     except OctopusApiError:

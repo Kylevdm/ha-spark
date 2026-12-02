@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 
+import httpx
 import pytest
 
 from ha_spark.config import Settings
@@ -31,6 +33,12 @@ def _forget_kraken_tokens():
     forget_kraken_tokens()
     yield
     forget_kraken_tokens()
+
+
+@pytest.fixture
+async def octopus_client() -> AsyncIterator[httpx.AsyncClient]:
+    async with httpx.AsyncClient(timeout=Settings().ha_timeout) as client:
+        yield client
 
 
 @pytest.fixture(autouse=True)

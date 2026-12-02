@@ -335,18 +335,18 @@ def _slot_overlap(
     return overlaps
 
 
-def _hold_slot_flags(
+def _hold_slot_names(
     schedule: TariffSchedule, inputs: PlannerInputs, geometry: HorizonGeometry,
-) -> tuple[bool, ...]:
-    """Slots inside a dispatch hold, plus a current EV hold's slot 0 (#695)."""
-    flags = [False] * len(geometry.slot_starts)
+) -> tuple[str | None, ...]:
+    """Name the hold that owns each slot; a current EV hold takes slot 0 (#695)."""
+    names: list[str | None] = [None] * len(geometry.slot_starts)
     for start, end in schedule.controlled_windows:
         for i, share in enumerate(_slot_overlap(geometry, start, end)):
             if share > 0:
-                flags[i] = True
-    if flags and inputs.ev_hold_charging is True:
-        flags[0] = True
-    return tuple(flags)
+                names[i] = "dispatch hold"
+    if names and inputs.ev_hold_charging is True:
+        names[0] = "EV hold"
+    return tuple(names)
 
 
 def _axle_export_slot_flags(
@@ -396,7 +396,7 @@ def apply_import_overlay(
     suppressed: list[FreeSession | None] = [None] * len(schedule.prices)
     suppression_reasons: list[str | None] = [None] * len(schedule.prices)
     n_slots = len(schedule.prices)
-    held = _hold_slot_flags(schedule, inputs, geometry)
+    hold_names = _hold_slot_names(schedule, inputs, geometry)
     axle = _axle_export_slot_flags(inputs, geometry)
     negative = _negative_price_slots(schedule, n_slots)
     # Precedence, highest first: holds and Axle events (above), then a
@@ -435,15 +435,16 @@ def apply_import_overlay(
                 if losers[i] is None:
                     losers[i] = session.kind
                 continue
-            if held[i] or axle[i] or negative[i]:
+            held = hold_names[i] is not None
+            if held or axle[i] or negative[i]:
                 if suppressed[i] is None:
                     suppressed[i] = session
                     suppression_reasons[i] = (
-                        "EV or dispatch hold" if held[i]
+                        "EV or dispatch hold" if held
                         else "Axle export event" if axle[i]
                         else "negative tariff price"
                     )
-                    if held[i]:
+                    if held:
                         # The refused diagnostic is sized with the same
                         # allowance the admitted purchase would use (#697).
                         allowances[i] = allowance

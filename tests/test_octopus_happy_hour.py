@@ -77,7 +77,9 @@ BOOKED = ("2026-11-08T11:00:00+00:00", "2026-11-08T12:00:00+00:00")
 
 
 @respx.mock
-async def test_one_booked_hour_is_read(caplog: pytest.LogCaptureFixture) -> None:
+async def test_one_booked_hour_is_read(
+    octopus_client: httpx.AsyncClient, caplog: pytest.LogCaptureFixture,
+) -> None:
     caplog.set_level(logging.DEBUG, logger="ha_spark.energy.octopus")
     route = _mock([
         token_response(),
@@ -87,7 +89,7 @@ async def test_one_booked_hour_is_read(caplog: pytest.LogCaptureFixture) -> None
             _event("junk", "not-a-time", "either", kind="TURN_DOWN"),
         ]),
     ])
-    reading = await fetch_happy_hours(_settings(), now=NOW)
+    reading = await fetch_happy_hours(_settings(), octopus_client, now=NOW)
     assert reading.bookings == (_booking("8066", *BOOKED),)
     assert reading.read_at == NOW
     assert reading.failure is None
@@ -107,7 +109,9 @@ async def test_one_booked_hour_is_read(caplog: pytest.LogCaptureFixture) -> None
 
 
 @respx.mock
-async def test_adjacent_booked_hours_stay_separate_bookings() -> None:
+async def test_adjacent_booked_hours_stay_separate_bookings(
+    octopus_client: httpx.AsyncClient,
+) -> None:
     _mock([
         token_response(),
         _reply([
@@ -115,7 +119,7 @@ async def test_adjacent_booked_hours_stay_separate_bookings() -> None:
             _event(8066, *BOOKED),
         ]),
     ])
-    reading = await fetch_happy_hours(_settings(), now=NOW)
+    reading = await fetch_happy_hours(_settings(), octopus_client, now=NOW)
     assert reading.bookings == (
         _booking("8066", *BOOKED),
         _booking("8067", "2026-11-08T12:00:00+00:00", "2026-11-08T13:00:00+00:00"),
@@ -123,41 +127,43 @@ async def test_adjacent_booked_hours_stay_separate_bookings() -> None:
 
 
 @respx.mock
-async def test_other_event_types_mean_no_booking() -> None:
+async def test_other_event_types_mean_no_booking(octopus_client: httpx.AsyncClient) -> None:
     _mock([
         token_response(),
         _reply([_event("t", *BOOKED, kind="TURN_DOWN")]),
     ])
-    reading = await fetch_happy_hours(_settings(), now=NOW)
+    reading = await fetch_happy_hours(_settings(), octopus_client, now=NOW)
     assert reading.bookings == ()
 
 
 @respx.mock
-async def test_offered_slots_are_never_returned_as_bookings() -> None:
+async def test_offered_slots_are_never_returned_as_bookings(
+    octopus_client: httpx.AsyncClient,
+) -> None:
     # Offered (`events`) slots must never become bookings, even if echoed back.
     offered = {"data": {"savingSessions": {
         "events": [_event(9999, "2026-11-08T14:00:00+00:00", "2026-11-08T15:00:00+00:00")],
         "account": {"joinedEvents": [_event("t", *BOOKED, kind="TURN_DOWN")]},
     }}}
     _mock([token_response(), httpx.Response(200, json=offered)])
-    reading = await fetch_happy_hours(_settings(), now=NOW)
+    reading = await fetch_happy_hours(_settings(), octopus_client, now=NOW)
     assert reading.bookings == ()
 
 
 @respx.mock
-async def test_a_booking_under_way_is_kept() -> None:
+async def test_a_booking_under_way_is_kept(octopus_client: httpx.AsyncClient) -> None:
     _mock([
         token_response(),
         _reply([_event(8068, "2026-11-01T09:30:00+00:00", "2026-11-01T11:00:00+00:00")]),
     ])
-    reading = await fetch_happy_hours(_settings(), now=NOW)
+    reading = await fetch_happy_hours(_settings(), octopus_client, now=NOW)
     assert reading.bookings == (
         _booking("8068", "2026-11-01T09:30:00+00:00", "2026-11-01T11:00:00+00:00"),
     )
 
 
 @respx.mock
-async def test_past_booking_is_history_not_a_booking() -> None:
+async def test_past_booking_is_history_not_a_booking(octopus_client: httpx.AsyncClient) -> None:
     _mock([
         token_response(),
         _reply([
@@ -165,12 +171,12 @@ async def test_past_booking_is_history_not_a_booking() -> None:
             _event(8066, *BOOKED),
         ]),
     ])
-    reading = await fetch_happy_hours(_settings(), now=NOW)
+    reading = await fetch_happy_hours(_settings(), octopus_client, now=NOW)
     assert reading.bookings == (_booking("8066", *BOOKED),)
 
 
 @respx.mock
-async def test_one_entry_per_event_id() -> None:
+async def test_one_entry_per_event_id(octopus_client: httpx.AsyncClient) -> None:
     _mock([
         token_response(),
         _reply([
@@ -178,7 +184,7 @@ async def test_one_entry_per_event_id() -> None:
             _event("8066", "2026-11-15T11:00:00+00:00", "2026-11-15T12:00:00+00:00"),
         ]),
     ])
-    reading = await fetch_happy_hours(_settings(), now=NOW)
+    reading = await fetch_happy_hours(_settings(), octopus_client, now=NOW)
     assert reading.bookings == (_booking("8066", *BOOKED),)
 
 
@@ -295,10 +301,11 @@ def _assert_failed_warning(caplog: pytest.LogCaptureFixture, kind: str) -> None:
 @pytest.mark.parametrize("failure", sorted(_failures()))
 @respx.mock
 async def test_bad_replies_fail_the_read_never_raise_never_book(
+    octopus_client: httpx.AsyncClient,
     failure: str, caplog: pytest.LogCaptureFixture,
 ) -> None:
     _mock(_failures()[failure])
-    reading = await fetch_happy_hours(_settings(), now=NOW)
+    reading = await fetch_happy_hours(_settings(), octopus_client, now=NOW)
     assert reading.bookings is None
     assert reading.read_at == NOW
     kind = _expected_kind(failure)
@@ -317,10 +324,11 @@ async def test_bad_replies_fail_the_read_never_raise_never_book(
 ], ids=["http", "transport", "not-json", "too-deep", "shape", "no-token", "rejected"])
 @respx.mock
 async def test_mint_failure_never_queries_or_books(
+    octopus_client: httpx.AsyncClient,
     reply: httpx.Response | Exception, kind: str, caplog: pytest.LogCaptureFixture,
 ) -> None:
     mint = respx.post(MINT).mock(side_effect=[reply])
-    reading = await fetch_happy_hours(_settings(), now=NOW)
+    reading = await fetch_happy_hours(_settings(), octopus_client, now=NOW)
     assert mint.call_count == len(respx.calls) == 1
     assert reading.bookings is None
     assert reading.failure == kind
@@ -339,7 +347,9 @@ async def test_mint_failure_never_queries_or_books(
     ("2026-11-08T11:00:00+00:00", "9999-12-31T23:59:59-14:00"),  # past the calendar in UTC
 ])
 @respx.mock
-async def test_unusable_times_drop_only_that_booking(start: Any, end: Any) -> None:
+async def test_unusable_times_drop_only_that_booking(
+    octopus_client: httpx.AsyncClient, start: Any, end: Any,
+) -> None:
     _mock([
         token_response(),
         _reply([
@@ -347,7 +357,7 @@ async def test_unusable_times_drop_only_that_booking(start: Any, end: Any) -> No
             _event(8067, "2026-11-08T13:00:00+00:00", "2026-11-08T14:00:00+00:00"),
         ]),
     ])
-    reading = await fetch_happy_hours(_settings(), now=NOW)
+    reading = await fetch_happy_hours(_settings(), octopus_client, now=NOW)
     assert reading.bookings == (
         _booking("8067", "2026-11-08T13:00:00+00:00", "2026-11-08T14:00:00+00:00"),
     )
@@ -369,9 +379,10 @@ def test_source_never_depends_on_tariff_provider() -> None:
 ])
 @respx.mock
 async def test_inactive_source_sends_nothing_and_fails_quietly(
+    octopus_client: httpx.AsyncClient,
     kw: dict[str, Any], caplog: pytest.LogCaptureFixture,
 ) -> None:
-    reading = await fetch_happy_hours(_settings(**kw), now=NOW)
+    reading = await fetch_happy_hours(_settings(**kw), octopus_client, now=NOW)
     assert reading.bookings is None
     assert not respx.calls
     assert reading.failure is None
@@ -379,12 +390,14 @@ async def test_inactive_source_sends_nothing_and_fails_quietly(
 
 
 @respx.mock
-async def test_the_token_is_minted_at_the_public_endpoint_and_used_at_the_backend() -> None:
+async def test_the_token_is_minted_at_the_public_endpoint_and_used_at_the_backend(
+    octopus_client: httpx.AsyncClient,
+) -> None:
     # The backend endpoint dropped `obtainKrakenToken` (live, 2026-11-29): a mint
     # sent there fails every read, so only the query may go to the backend.
     public = respx.post(MINT).mock(side_effect=[token_response()])
     backend = respx.post(GRAPHQL).mock(side_effect=[_reply([_event(8066, *BOOKED)])])
-    reading = await fetch_happy_hours(_settings(), now=NOW)
+    reading = await fetch_happy_hours(_settings(), octopus_client, now=NOW)
     assert public.call_count == 1
     assert "obtainKrakenToken" in json.loads(public.calls[0].request.content)["query"]
     assert backend.call_count == 1
@@ -394,36 +407,40 @@ async def test_the_token_is_minted_at_the_public_endpoint_and_used_at_the_backen
 
 
 @respx.mock
-async def test_one_shared_token_serves_repeated_reads() -> None:
+async def test_one_shared_token_serves_repeated_reads(octopus_client: httpx.AsyncClient) -> None:
     _mock([
         token_response(), _reply([_event(8066, *BOOKED)]), _reply([_event(8066, *BOOKED)]),
     ])
-    await fetch_happy_hours(_settings(), now=NOW)
-    await fetch_happy_hours(_settings(), now=NOW)
+    await fetch_happy_hours(_settings(), octopus_client, now=NOW)
+    await fetch_happy_hours(_settings(), octopus_client, now=NOW)
     assert len(respx.calls) == 3  # one mint, two queries
 
 
 @respx.mock
-async def test_read_time_defaults_to_the_clock() -> None:
+async def test_read_time_defaults_to_the_clock(octopus_client: httpx.AsyncClient) -> None:
     _mock([token_response(), _reply([])])
     before = datetime.now(UTC)
-    reading = await fetch_happy_hours(_settings())
+    reading = await fetch_happy_hours(_settings(), octopus_client)
     assert before <= reading.read_at <= datetime.now(UTC)
 
 
 @respx.mock
-async def test_a_read_time_with_no_offset_is_replaced_by_the_clock() -> None:
+async def test_a_read_time_with_no_offset_is_replaced_by_the_clock(
+    octopus_client: httpx.AsyncClient,
+) -> None:
     _mock([token_response(), _reply([_event(8066, *BOOKED)])])
-    reading = await fetch_happy_hours(_settings(), now=datetime(2020, 1, 1))
+    reading = await fetch_happy_hours(_settings(), octopus_client, now=datetime(2020, 1, 1))
     assert reading.read_at.tzinfo is not None
     assert reading.bookings is not None
 
 
 @respx.mock
-async def test_a_failed_read_logs_one_safe_warning(caplog: pytest.LogCaptureFixture) -> None:
+async def test_a_failed_read_logs_one_safe_warning(
+    octopus_client: httpx.AsyncClient, caplog: pytest.LogCaptureFixture,
+) -> None:
     caplog.set_level(logging.WARNING, logger="ha_spark.energy.octopus")
     _mock([token_response(), httpx.Response(500, text="sk_test")])
-    await fetch_happy_hours(_settings(), now=NOW)
+    await fetch_happy_hours(_settings(), octopus_client, now=NOW)
     _assert_failed_warning(caplog, "query HTTP 500")
 
 
@@ -433,6 +450,7 @@ async def test_a_failed_read_logs_one_safe_warning(caplog: pytest.LogCaptureFixt
 )
 @respx.mock
 async def test_secrets_never_appear_anywhere(
+    octopus_client: httpx.AsyncClient,
     failure: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.DEBUG)
@@ -440,7 +458,7 @@ async def test_secrets_never_appear_anywhere(
     _, second_reply = _failures()[failure]
     _mock([*replies, second_reply])  # the health check reuses the cached token
     settings = _settings()
-    reading = await fetch_happy_hours(settings, now=NOW)
+    reading = await fetch_happy_hours(settings, octopus_client, now=NOW)
     row = await check_happy_hour(settings)
     assert row.status is Status.WARN
     assert row.detail == (
@@ -469,29 +487,32 @@ def test_new_settings_are_addon_owned_and_not_secret() -> None:
 
 
 @respx.mock
-async def test_offered_slots_are_not_a_fallback_for_no_bookings() -> None:
+async def test_offered_slots_are_not_a_fallback_for_no_bookings(
+    octopus_client: httpx.AsyncClient,
+) -> None:
     offered = {"data": {"savingSessions": {
         "events": [_event(9999, "2026-11-08T14:00:00+00:00", "2026-11-08T15:00:00+00:00")],
         "account": {"joinedEvents": []},
     }}}
     _mock([token_response(), httpx.Response(200, json=offered)])
-    reading = await fetch_happy_hours(_settings(), now=NOW)
+    reading = await fetch_happy_hours(_settings(), octopus_client, now=NOW)
     assert reading.bookings == ()
 
 
 @respx.mock
-async def test_a_text_id_is_kept_only_when_it_is_digits() -> None:
+async def test_a_text_id_is_kept_only_when_it_is_digits(octopus_client: httpx.AsyncClient) -> None:
     _mock([token_response(), _reply([_event("8066", *BOOKED)])])
-    reading = await fetch_happy_hours(_settings(), now=NOW)
+    reading = await fetch_happy_hours(_settings(), octopus_client, now=NOW)
     assert reading.bookings == (_booking("8066", *BOOKED),)
 
 
 @respx.mock
 async def test_a_reply_nested_too_deeply_to_decode_fails_the_read(
+    octopus_client: httpx.AsyncClient,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     _mock([token_response(), RecursionError(ERROR_SENTINEL)])
-    reading = await fetch_happy_hours(_settings(), now=NOW)
+    reading = await fetch_happy_hours(_settings(), octopus_client, now=NOW)
     assert reading.bookings is None
     assert reading.failure == "reply not JSON"
     _assert_failed_warning(caplog, "reply not JSON")

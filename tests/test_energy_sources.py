@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
+from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -1195,6 +1196,56 @@ def _octopus_settings(**kw: Any) -> Settings:
     )
     base.update(kw)
     return Settings(**base)
+
+
+@respx.mock
+async def test_gather_inputs_shares_and_closes_one_octopus_client(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    from ha_spark.energy import octopus
+    from tests import octopus_helpers
+
+    class FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> datetime:
+            return _DAYTIME_NOW.astimezone(tz or UTC)
+
+    async def fake_load(_s: Settings, **_kw: object) -> LoadForecast:
+        return LoadForecast(total_kwh=24.0, slots=None, source="test")
+
+    monkeypatch.setattr(sources, "datetime", FrozenDatetime)
+    monkeypatch.setattr(octopus, "datetime", FrozenDatetime)
+    monkeypatch.setattr(octopus_helpers, "datetime", FrozenDatetime)
+    monkeypatch.setattr(sources, "predict_home_load", fake_load)
+    respx.route(method="GET", url__startswith=BASE).respond(404)
+    graphql = respx.post("http://octo.test/v1/graphql/").mock(side_effect=[
+        token_response(), httpx.Response(200, json={"data": {"plannedDispatches": []}}),
+        httpx.Response(200, json=agreement_payload()),
+    ])
+    rates = respx.get(url__startswith="http://octo.test/v1/products/").respond(
+        200, json={"next": None, "results": []},
+    )
+    clients: list[httpx.AsyncClient] = []
+
+    class TrackingClient(httpx.AsyncClient):
+        def __init__(self, **kwargs: Any) -> None:
+            super().__init__(**kwargs)
+            clients.append(self)
+
+    settings = _octopus_settings(db_path=str(tmp_path / "energy.db"))
+    soc = SocMeasurement(SocStatus.OK, _DAYTIME_NOW, value=50.0)
+    async with HomeAssistantRest(settings.ha_rest_url, settings.auth_token) as rest:
+        monkeypatch.setattr(httpx, "AsyncClient", TrackingClient)
+        inputs, _, _ = await gather_inputs(
+            settings, rest, source=entities_source(settings), soc=soc,
+        )
+    assert inputs.dispatches_trusted
+    assert inputs.live_rates is not None
+    assert graphql.call_count == 3
+    assert rates.called
+    assert len(clients) == 1
+    assert clients[0].is_closed
+    assert clients[0].timeout == httpx.Timeout(settings.ha_timeout)
 
 
 @respx.mock

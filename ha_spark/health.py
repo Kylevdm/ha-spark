@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import math
 import re
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta, tzinfo
 from enum import Enum
@@ -19,6 +20,7 @@ from pathlib import Path
 from uuid import UUID
 
 import aiosqlite
+import httpx
 from pydantic import ValidationError
 
 from ha_spark.api.site_pairing import load_pairing
@@ -54,6 +56,7 @@ from ha_spark.energy.octopus import (
     fetch_happy_hours,
     fetch_planned_dispatches,
     fetch_standard_unit_rates,
+    free_electricity_source,
     happy_hour_source,
 )
 from ha_spark.energy.planner import LIMITS_UNAVAILABLE_REASON
@@ -489,10 +492,12 @@ async def _check_dynamic_tariff(settings: Settings) -> CheckResult:
     return CheckResult("Tariff provider", Status.OK, f"{n} rate slots from {entity}")
 
 
-async def _check_octopus_intelligent_tariff(settings: Settings) -> CheckResult:
+async def _check_octopus_intelligent_tariff(
+    settings: Settings, client: httpx.AsyncClient,
+) -> CheckResult:
     """Confirm dispatches and either rate source are readable without exposing secrets."""
     try:
-        dispatches = await fetch_planned_dispatches(settings)
+        dispatches = await fetch_planned_dispatches(settings, client)
     except OctopusApiError:
         return CheckResult(
             "Tariff provider", Status.WARN,
@@ -501,7 +506,7 @@ async def _check_octopus_intelligent_tariff(settings: Settings) -> CheckResult:
     rest_reason = "no standard rate slots"
     try:
         rates = await fetch_standard_unit_rates(
-            settings,
+            settings, client,
             period_from=datetime.now(UTC),
             period_to=datetime.now(UTC) + timedelta(hours=48),
         )
@@ -514,7 +519,7 @@ async def _check_octopus_intelligent_tariff(settings: Settings) -> CheckResult:
             f"{len(rates)} rate slots, {len(dispatches)} planned dispatch(es)",
         )
     try:
-        live = await fetch_agreement_rates(settings)
+        live = await fetch_agreement_rates(settings, client)
     except OctopusApiError as exc:
         return CheckResult(
             "Tariff provider", Status.WARN,
@@ -527,17 +532,24 @@ async def _check_octopus_intelligent_tariff(settings: Settings) -> CheckResult:
     )
 
 
-async def check_free_electricity(settings: Settings) -> CheckResult:
+async def check_free_electricity(
+    settings: Settings, *, client: httpx.AsyncClient | None = None,
+) -> CheckResult:
     """Report campaign eligibility and listed times without account or event identifiers."""
     name = "Free Electricity"
-    if not settings.free_electricity_enabled:
+    source = free_electricity_source(settings)
+    if source == "disabled":
         return CheckResult(name, Status.OK, "disabled")
-    if not (settings.octopus_api_key and settings.octopus_account_number):
+    if source == "not_configured":
         return CheckResult(
             name, Status.OK, "not configured — set Octopus API key and account number",
         )
-    result = await fetch_free_electricity_sessions(settings)
-    if result.state == "failed":
+    async with (
+        nullcontext(client) if client is not None
+        else httpx.AsyncClient(timeout=settings.ha_timeout)
+    ) as octopus:
+        result = await fetch_free_electricity_sessions(settings, octopus)
+    if result.failed:
         return CheckResult(name, Status.WARN, f"read failed ({result.reason})")
     if result.state == "not_enrolled":
         return CheckResult(name, Status.OK, "not enrolled")
@@ -610,7 +622,9 @@ async def _happy_hour_allowance_notes(
     return notes
 
 
-async def check_happy_hour(settings: Settings) -> CheckResult:
+async def check_happy_hour(
+    settings: Settings, *, client: httpx.AsyncClient | None = None,
+) -> CheckResult:
     """Report the Weekend Happy Hour booking source without exposing its credentials."""
     source = happy_hour_source(settings)
     if source == "disabled":
@@ -625,8 +639,12 @@ async def check_happy_hour(settings: Settings) -> CheckResult:
             missing.append("the Octopus backend endpoint")
         names = ", ".join(missing[:-1]) + f" and {missing[-1]}" if len(missing) > 1 else missing[0]
         return CheckResult("Happy Hour", Status.OK, f"not configured; set {names}")
-    reading = await fetch_happy_hours(settings)
-    if reading.bookings is None:
+    async with (
+        nullcontext(client) if client is not None
+        else httpx.AsyncClient(timeout=settings.ha_timeout)
+    ) as octopus:
+        reading = await fetch_happy_hours(settings, octopus)
+    if reading.failed:
         kind = f" ({reading.failure})" if reading.failure is not None else ""
         return CheckResult(
             "Happy Hour", Status.WARN,
@@ -675,12 +693,18 @@ async def check_meter_history(settings: Settings) -> CheckResult:
     return CheckResult(name, status, "; ".join(details))
 
 
-async def check_tariff_provider(settings: Settings) -> CheckResult:
+async def check_tariff_provider(
+    settings: Settings, *, client: httpx.AsyncClient | None = None,
+) -> CheckResult:
     """Confirm the configured tariff provider reads end-to-end (`fixed` needs no live read)."""
     if settings.tariff_provider == "dynamic":
         return await _check_dynamic_tariff(settings)
     if settings.tariff_provider == "octopus_intelligent":
-        return await _check_octopus_intelligent_tariff(settings)
+        async with (
+            nullcontext(client) if client is not None
+            else httpx.AsyncClient(timeout=settings.ha_timeout)
+        ) as octopus:
+            return await _check_octopus_intelligent_tariff(settings, octopus)
     return CheckResult("Tariff provider", Status.OK, "fixed (no live source)")
 
 
@@ -931,7 +955,9 @@ def _integration_evidence_rows(raw: object) -> list[CheckResult]:
     return rows
 
 
-async def check_evidence_freshness(settings: Settings) -> list[CheckResult]:
+async def check_evidence_freshness(
+    settings: Settings, *, client: httpx.AsyncClient | None = None,
+) -> list[CheckResult]:
     """Read-only source validity; no hardware or authority-store writes.
 
     Supplier validity describes this diagnostic's own fetch, not a cached
@@ -960,7 +986,11 @@ async def check_evidence_freshness(settings: Settings) -> list[CheckResult]:
         )
         if settings.tariff_provider == "octopus_intelligent":
             try:
-                await fetch_planned_dispatches(settings)
+                async with (
+                    nullcontext(client) if client is not None
+                    else httpx.AsyncClient(timeout=settings.ha_timeout)
+                ) as octopus:
+                    await fetch_planned_dispatches(settings, octopus)
                 reports["octopus_dispatch"] = datetime.now(UTC)
             except OctopusApiError:
                 pass  # Unknown, never a trusted-empty schedule.
@@ -1149,49 +1179,58 @@ async def run_health(settings: Settings) -> list[CheckResult]:
     all_native = loaded.topology is not None and len(native_ids) == len(
         loaded.topology.inverters
     ) > 0
-    results = await asyncio.gather(
-        check_operating_mode(settings),
-        check_integration_link(settings),
-        check_authority_owner(settings),
-        check_site_pairing(settings),
-        *([check_native_soc(settings), check_flexibility_events(settings)]
-          if retirement_status(settings) is not None else []),
-        check_ha_rest(settings),
-        *([check_notify_service(settings)] if settings.notify_service else []),
-        check_ha_websocket(settings),
-        check_ollama(settings),
-        check_sqlite(settings),
-        check_load_history(settings),
-        check_supply_guard(settings),
-        check_limits(settings),
-        check_topology_record(settings),
-        check_tariff_provider(settings),
-        check_free_electricity(settings),
-        check_export_event_provider(settings),
-        check_happy_hour(settings),
-        check_meter_history(settings),
-        check_ha_timezone(settings),
-        *([check_ev_status(settings)] if (
-            settings.ev_status_entity or retirement_status(settings) is not None
-        ) else []),
-        *(
-            check_legacy_solis_transport(settings, device.id)
-            for device in settings.devices
-            if device.type == "inverter" and device.driver == "solis"
-            and device.id not in native_ids and not all_native
-        ),
-        *(
-            [check_inverter_clock(settings)]
-            if settings.inverter == "solis" and settings.solis_control_hub
-            else []
-        ),
+    uses_octopus = (
+        settings.tariff_provider == "octopus_intelligent"
+        or free_electricity_source(settings) == "active"
+        or happy_hour_source(settings) == "active"
     )
-    try:
-        evidence = await check_evidence_freshness(settings)
-    except Exception as exc:  # noqa: BLE001 - a diagnostic must never abort health
-        evidence = [CheckResult(
-            "Evidence freshness", Status.WARN, f"could not read ({type(exc).__name__})"
-        )]
+    async with (
+        httpx.AsyncClient(timeout=settings.ha_timeout) if uses_octopus else nullcontext()
+    ) as client:
+        octopus = {"client": client} if client is not None else {}
+        results = await asyncio.gather(
+            check_operating_mode(settings),
+            check_integration_link(settings),
+            check_authority_owner(settings),
+            check_site_pairing(settings),
+            *([check_native_soc(settings), check_flexibility_events(settings)]
+              if retirement_status(settings) is not None else []),
+            check_ha_rest(settings),
+            *([check_notify_service(settings)] if settings.notify_service else []),
+            check_ha_websocket(settings),
+            check_ollama(settings),
+            check_sqlite(settings),
+            check_load_history(settings),
+            check_supply_guard(settings),
+            check_limits(settings),
+            check_topology_record(settings),
+            check_tariff_provider(settings, **octopus),
+            check_free_electricity(settings, **octopus),
+            check_export_event_provider(settings),
+            check_happy_hour(settings, **octopus),
+            check_meter_history(settings),
+            check_ha_timezone(settings),
+            *([check_ev_status(settings)] if (
+                settings.ev_status_entity or retirement_status(settings) is not None
+            ) else []),
+            *(
+                check_legacy_solis_transport(settings, device.id)
+                for device in settings.devices
+                if device.type == "inverter" and device.driver == "solis"
+                and device.id not in native_ids and not all_native
+            ),
+            *(
+                [check_inverter_clock(settings)]
+                if settings.inverter == "solis" and settings.solis_control_hub
+                else []
+            ),
+        )
+        try:
+            evidence = await check_evidence_freshness(settings, **octopus)
+        except Exception as exc:  # noqa: BLE001 - a diagnostic must never abort health
+            evidence = [CheckResult(
+                "Evidence freshness", Status.WARN, f"could not read ({type(exc).__name__})"
+            )]
     return [*results, *native_rows, *check_discharge_ceiling(settings, loaded),
             check_entity_config(settings),
             *check_hold_release(settings), *evidence]
