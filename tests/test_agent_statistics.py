@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from mcp.server.fastmcp.exceptions import ToolError
 
 from ha_spark import cli
+from ha_spark.agent import tools
 from ha_spark.agent.mcp_server import build_mcp
 from ha_spark.api.server import AppState, build_app
 from ha_spark.config import Settings
@@ -244,6 +245,37 @@ async def test_mcp_get_statistics_rejects_invalid_input_without_echo(
     for value in params.values():
         if isinstance(value, str) and value != "week":
             assert value not in str(excinfo.value)
+
+
+@pytest.mark.parametrize(("params", "error"), [
+    ({"range": "day", "at": "null"}, tools.INVALID_AT),
+    ({"range": "day", "at": " \tnull\n"}, tools.INVALID_AT),
+    ({"range": "null"}, tools.INVALID_RANGE),
+])
+async def test_mcp_get_statistics_rejects_null_strings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, params: dict[str, object], error: str,
+) -> None:
+    _freeze_tools_clock(monkeypatch, datetime(2026, 9, 8, 12, tzinfo=LONDON))
+    mcp = build_mcp(_state(tmp_path, timezone=LONDON.key))
+
+    with pytest.raises(ToolError) as excinfo:
+        await mcp.call_tool("get_statistics", params)
+    assert str(excinfo.value).removeprefix("Error executing tool get_statistics: ") == error
+
+
+@pytest.mark.parametrize(("params", "expected_at"), [
+    ({}, "2026-09-08"),
+    ({"at": None}, "2026-09-08"),
+    ({"at": "2026-09-07"}, "2026-09-07"),
+])
+async def test_mcp_get_statistics_accepts_omitted_null_and_valid_at(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, params: dict[str, object], expected_at: str,
+) -> None:
+    _freeze_tools_clock(monkeypatch, datetime(2026, 9, 8, 0, 30, tzinfo=LONDON))
+    mcp = build_mcp(_state(tmp_path, timezone=LONDON.key))
+
+    _content, payload = await mcp.call_tool("get_statistics", {"range": "day", **params})
+    assert payload["at"] == expected_at
 
 
 def test_route_get_statistics_200_and_400(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
