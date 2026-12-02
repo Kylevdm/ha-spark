@@ -13,10 +13,17 @@ from pydantic import AwareDatetime, Field, TypeAdapter, ValidationError, field_v
 from ha_spark.config import Settings
 from ha_spark.energy.topology import FrozenModel, SafeId, Topology, effective_limits
 from ha_spark.energy.topology_record import (
+    TOPOLOGY_SAVE_FAILED,
     LoadedTopology,
     drives_writer,
     save_topology_record,
 )
+
+TOPOLOGY_NOT_CONFIGURED = "topology_not_configured"
+INVALID_TOPOLOGY = "invalid_topology"
+INVALID_MAJOR_LOADS = "invalid_major_loads"
+INVALID_SUPPLY_GUARD = "invalid_supply_guard"
+_INVALID_REPORT_TIME = "invalid_report_time"
 
 
 class TopologyBlock(FrozenModel):
@@ -38,7 +45,7 @@ class MajorLoadReading(FrozenModel):
     @classmethod
     def timestamp_string(cls, value: object) -> object:
         if value is not None and not isinstance(value, str):
-            raise ValueError("invalid_report_time")
+            raise ValueError(_INVALID_REPORT_TIME)
         return value
 
     @field_validator("reported_at")
@@ -48,7 +55,7 @@ class MajorLoadReading(FrozenModel):
             try:
                 value.timestamp()
             except (OverflowError, OSError, ValueError):
-                raise ValueError("invalid_report_time") from None
+                raise ValueError(_INVALID_REPORT_TIME) from None
         return value
 
 
@@ -78,21 +85,21 @@ def accept_topology(
 ) -> tuple[LoadedTopology, bool]:
     """An unconfigured or rejected snapshot never replaces an accepted document."""
     if raw is None or raw == {"configured": False}:
-        reason = "topology_not_configured" if previous.kind != "legacy" else None
+        reason = TOPOLOGY_NOT_CONFIGURED if previous.kind != "legacy" else None
         return replace(previous, reason=reason), False
     try:
         block = TopologyBlock.model_validate(raw)
         if not block.configured:
-            return replace(previous, reason="invalid_topology"), False
+            return replace(previous, reason=INVALID_TOPOLOGY), False
         effective_limits(block.topology)
     except (ValidationError, ValueError, TypeError):
-        return replace(previous, reason="invalid_topology"), False
+        return replace(previous, reason=INVALID_TOPOLOGY), False
     if previous.revision == block.revision:
         # A revision identifies an immutable document. Refuse same-revision edits.
-        reason = None if previous.topology == block.topology else "invalid_topology"
+        reason = None if previous.topology == block.topology else INVALID_TOPOLOGY
         return replace(previous, reason=reason), False
     if previous.revision is not None and block.revision < previous.revision:
-        return replace(previous, reason="invalid_topology"), False
+        return replace(previous, reason=INVALID_TOPOLOGY), False
     supported: tuple[int, Topology] | None = None
     if drives_writer(block.topology, settings):
         supported = (block.revision, block.topology)
@@ -105,7 +112,7 @@ def accept_topology(
         if persist:
             save_topology_record(settings, block.revision, block.topology, supported)
     except OSError:
-        return replace(previous, reason="topology_save_failed"), False
+        return replace(previous, reason=TOPOLOGY_SAVE_FAILED), False
     return LoadedTopology(
         "native", block.revision, block.topology,
         supported_revision=supported[0] if supported is not None else None,
@@ -127,7 +134,7 @@ def parse_major_loads(
             raise ValueError
         return tuple(readings), None
     except (ValidationError, ValueError, TypeError):
-        return (), "invalid_major_loads"
+        return (), INVALID_MAJOR_LOADS
 
 
 def parse_supply_guard(
@@ -144,4 +151,4 @@ def parse_supply_guard(
             raise ValueError
         return guard, None
     except (ValidationError, ValueError, TypeError):
-        return None, "invalid_supply_guard"
+        return None, INVALID_SUPPLY_GUARD

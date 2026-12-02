@@ -70,7 +70,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from typing import NamedTuple
 
 from pydantic import ValidationError
@@ -118,6 +118,7 @@ from ha_spark.energy.topology import (
     major_load_reserve_kw,
     reserve_advisory,
     split_bank_allocation,
+    validate_charge_capacity,
 )
 
 V2L_NEEDED_KWH = 1.0
@@ -342,6 +343,11 @@ def _slot_charge_capacity(
     )
 
 
+def _with_timezone(now: datetime, zone: tzinfo | None) -> datetime:
+    """Read a naive clock on the caller's horizon zone without shifting it."""
+    return now.replace(tzinfo=zone) if now.tzinfo is None else now
+
+
 def _window_charge_limit(
     inputs: PlannerInputs, cfg: PlannerConfig, limits: _PlanningLimits, efficiency: float,
     loads: tuple[MajorLoad, ...] = (),
@@ -352,18 +358,16 @@ def _window_charge_limit(
     """Stored DC kWh within effective limits, counting only the remaining window."""
     geometry = inputs.geometry_for(cfg)
     binding_id = limits.hardware_id
-    charge_capacity_kw(limits.bank, limits.connection, charge_efficiency=efficiency)
+    validate_charge_capacity(limits.bank, limits.connection, charge_efficiency=efficiency)
     if inputs.load_slots is not None:
         energy = 0.0
         for i, _load in enumerate(inputs.load_slots):
             if geometry is not None:
                 start = max(geometry.slot_starts[i], geometry.window_start)
                 if inputs.now is not None:
-                    now = inputs.now
-                    if now.tzinfo is None:
-                        now = now.replace(
-                            tzinfo=inputs.horizon_start.tzinfo if inputs.horizon_start else UTC
-                        )
+                    now = _with_timezone(
+                        inputs.now, inputs.horizon_start.tzinfo if inputs.horizon_start else UTC,
+                    )
                     start = max(start, now.astimezone(UTC))
                 end = min(
                     geometry.slot_starts[i] + timedelta(minutes=30), geometry.window_end
@@ -396,9 +400,7 @@ def _remaining_window_hours(inputs: PlannerInputs, cfg: PlannerConfig) -> float:
     is made inside it (see ``_window_charge_limit``'s remaining-hours rule)."""
     geometry = inputs.geometry_for(cfg)
     if geometry is not None and inputs.now is not None:
-        now = inputs.now
-        if now.tzinfo is None:  # read a naive clock on the horizon's zone
-            now = now.replace(tzinfo=geometry.horizon_start.tzinfo)
+        now = _with_timezone(inputs.now, geometry.horizon_start.tzinfo)
         if geometry.window_start < now < geometry.window_end:
             return max(0.0, (geometry.window_end - now).total_seconds() / 3600.0)
     return cfg.window_hours

@@ -10,7 +10,7 @@ site topology (#535's contract) that later phases send on the heartbeat.
 
 import re
 from collections.abc import Callable
-from math import isclose, isfinite
+from math import isfinite
 from typing import Any, TypeGuard, cast
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -59,6 +59,7 @@ from .topology import (
     Topology,
     V2LCharger,
     effective_limits,
+    load_shares_sum_to_100,
     validate_topology,
 )
 
@@ -1311,7 +1312,7 @@ class HaSparkOptionsFlow(OptionsFlowWithReload):
                     for item in document["banks"]
                     if item["connection_id"] == identifier and not item.get("load_source_entity")
                 ]
-                if shares and not isclose(sum(shares), 100, abs_tol=1e-6, rel_tol=0):
+                if shares and not load_shares_sum_to_100(shares):
                     errors["base"] = "invalid_load_shares"
                     break
         if errors:
