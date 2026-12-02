@@ -23,6 +23,12 @@ from pydantic import ValidationError
 
 from ha_spark.api.site_pairing import load_pairing
 from ha_spark.api.snapshot_v4 import Evidence, FlexibilityEvents
+from ha_spark.api.topology_intake import (
+    INVALID_MAJOR_LOADS,
+    INVALID_SUPPLY_GUARD,
+    INVALID_TOPOLOGY,
+    TOPOLOGY_NOT_CONFIGURED,
+)
 from ha_spark.authority import load_authority, retirement_status
 from ha_spark.config import Settings
 from ha_spark.daemon_channel import submit_socket
@@ -67,16 +73,18 @@ from ha_spark.energy.sources import (
     read_dispatches_and_live,
     read_ev_hold_status,
 )
-from ha_spark.energy.tariff import _in_overnight_window as in_window
+from ha_spark.energy.tariff import in_overnight_window
 from ha_spark.energy.topology import (
     Topology,
-    charge_capacity_kw,
     effective_limits,
     legacy_topology,
     reserve_advisory,
+    validate_charge_capacity,
 )
 from ha_spark.energy.topology_record import (
     PREVIEW_REASON,
+    TOPOLOGY_RECORD_UNAVAILABLE,
+    TOPOLOGY_SAVE_FAILED,
     UNAVAILABLE_REASON,
     LoadedTopology,
     load_topology_record,
@@ -730,12 +738,12 @@ async def check_integration_link(settings: Settings) -> CheckResult:
         detail += f"; snapshot age {age}s"
     topology_reason = view.get("topology_reason")
     if topology_reason in (
-        "invalid_topology", "topology_not_configured", "topology_save_failed",
-        "topology_record_unavailable",
+        INVALID_TOPOLOGY, TOPOLOGY_NOT_CONFIGURED, TOPOLOGY_SAVE_FAILED,
+        TOPOLOGY_RECORD_UNAVAILABLE,
     ):
         detail += f"; {topology_reason}"
-    for field, code in (("major_loads_reason", "invalid_major_loads"),
-                        ("supply_guard_reason", "invalid_supply_guard")):
+    for field, code in (("major_loads_reason", INVALID_MAJOR_LOADS),
+                        ("supply_guard_reason", INVALID_SUPPLY_GUARD)):
         if view.get(field) == code:
             detail += f"; {code}"
     source = view.get("solar_source")
@@ -991,7 +999,7 @@ async def check_effective_limits(
         topology = topology if topology is not None else legacy_topology(cfg, cfg.driver_kind)
         limits = effective_limits(topology)
         bank, connection = limits.banks[0], limits.connections[0]
-        charge_capacity_kw(
+        validate_charge_capacity(
             bank, connection,
             charge_efficiency=cfg.charge_efficiency if cfg.charge_efficiency > 0 else 1.0,
         )
@@ -1025,7 +1033,7 @@ async def _overnight_base_load_kw(settings: Settings) -> float | None:
             settings.charge_window_end)
         window = [
             float(kwh) * 2 for i, kwh in enumerate(slots.slots)
-            if in_window(time(i // 2, 30 * (i % 2)), start, end)
+            if in_overnight_window(time(i // 2, 30 * (i % 2)), start, end)
         ]
         return max(window) if window and all(math.isfinite(v) for v in window) else None
     except Exception:  # noqa: BLE001 - advisory evidence only; never blocks health

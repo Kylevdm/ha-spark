@@ -53,7 +53,7 @@ HAPPY_HOUR_ALLOWANCE_KWH = 16.0
 HAPPY_HOUR_MARGIN = 0.10
 
 
-def _in_overnight_window(t: time, start: time, end: time) -> bool:
+def in_overnight_window(t: time, start: time, end: time) -> bool:
     """True if clock time ``t`` falls in the charge window (which may wrap midnight).
 
     Legacy end-inclusive clock membership; the horizon geometry (#395) uses
@@ -62,6 +62,9 @@ def _in_overnight_window(t: time, start: time, end: time) -> bool:
     if start <= end:
         return start <= t <= end
     return t >= start or t <= end
+
+
+_in_overnight_window = in_overnight_window
 
 
 def _hours_since(origin: datetime, dt: datetime, *, absolute: bool = False) -> float:
