@@ -906,13 +906,17 @@ async def fetch_planned_dispatches(
     if failed or not isinstance(payload, dict):
         # Raised outside the handler: the failed request carries the token.
         raise OctopusApiError("Octopus dispatches request failed: HTTP or payload error")
-    if payload.get("errors"):
-        raise OctopusApiError(
-            f"Octopus dispatches request rejected: {len(payload['errors'])} error(s)"
-        )
-    raw = (payload.get("data") or {}).get("plannedDispatches") or []
+    errors = payload.get("errors")
+    if errors:
+        count = len(errors) if isinstance(errors, list) else 1
+        raise OctopusApiError(f"Octopus dispatches request rejected: {count} error(s)")
+    data = payload.get("data") or {}
+    raw = data.get("plannedDispatches") if isinstance(data, dict) else None
+    if not isinstance(data, dict) or not isinstance(raw, list | None):
+        # Valid JSON in the wrong shape is unreadable, never "no dispatches" (#827).
+        raise OctopusApiError("Octopus dispatches request failed: HTTP or payload error")
     slots: list[DispatchSlot] = []
-    for item in raw:
+    for item in raw or ():
         if not isinstance(item, dict):
             continue
         try:
@@ -924,7 +928,8 @@ async def fetch_planned_dispatches(
             charge_in_kwh = float(item["delta"])
         except (KeyError, TypeError, ValueError):
             charge_in_kwh = 0.0
-        source = str((item.get("meta") or {}).get("source") or "")
+        meta = item.get("meta")
+        source = str(meta.get("source") or "") if isinstance(meta, dict) else ""
         slots.append(DispatchSlot(start, end, charge_in_kwh, source))
     return tuple(slots)
 

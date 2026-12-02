@@ -1075,6 +1075,44 @@ async def test_dispatches_tolerates_malformed_entries(octopus_client: httpx.Asyn
     assert slots[0].charge_in_kwh == 0.0
 
 
+@pytest.mark.parametrize("body", [
+    {"data": [1]},
+    {"data": "text"},
+    {"data": {"plannedDispatches": 5}},
+    {"data": {"plannedDispatches": {"startDt": "x"}}},
+    {"data": {"plannedDispatches": "text"}},
+    {"errors": 5},
+], ids=["data-list", "data-text", "dispatches-int", "dispatches-dict", "dispatches-text",
+        "errors-int"])
+@respx.mock
+async def test_dispatches_wrong_shape_is_a_failed_read(
+    octopus_client: httpx.AsyncClient, body: dict[str, object],
+) -> None:
+    # Valid JSON in the wrong shape is an unreadable picture, never "no dispatches" (#827).
+    respx.post(f"{API}/graphql/").mock(side_effect=[
+        httpx.Response(200, json={"data": {"obtainKrakenToken": {"token": "jwt-abc"}}}),
+        httpx.Response(200, json=body),
+    ])
+    with pytest.raises(OctopusApiError, match="^Octopus dispatches request "):
+        await fetch_planned_dispatches(_dispatch_settings(), octopus_client)
+
+
+@respx.mock
+async def test_dispatches_wrong_shaped_meta_keeps_the_window(
+    octopus_client: httpx.AsyncClient,
+) -> None:
+    respx.post(f"{API}/graphql/").mock(side_effect=[
+        httpx.Response(200, json={"data": {"obtainKrakenToken": {"token": "jwt-abc"}}}),
+        httpx.Response(200, json={"data": {"plannedDispatches": [{
+            "startDt": "2026-06-01T13:00:00Z", "endDt": "2026-06-01T13:30:00Z",
+            "delta": -1.5, "meta": "smart-charge",
+        }]}}),
+    ])
+    slots = await fetch_planned_dispatches(_dispatch_settings(), octopus_client)
+    assert len(slots) == 1
+    assert slots[0].source == ""
+
+
 async def test_dispatches_error_when_unconfigured(octopus_client: httpx.AsyncClient) -> None:
     with pytest.raises(OctopusApiError, match="not configured"):
         await fetch_planned_dispatches(

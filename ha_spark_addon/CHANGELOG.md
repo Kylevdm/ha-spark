@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.46.4
+
+- **A wrong-shaped Octopus dispatch reply counts as a failed read (#827).** If Octopus returns valid JSON in an unexpected shape, ha-spark now treats planned dispatches as unreadable and plans with untrusted dispatches, as it does for any other failed read. Before, some shapes raised an error during the planning tick, and others were read as "no dispatches".
+
 ## 0.46.3
 
 - **Integration diagnostics flag an unreadable supply guard store (#557).** If the guard's saved state is present but invalid at start, the guard still starts fresh and dormant, and the diagnostics download now shows `store_unreadable: true` instead of saying nothing. One-off `ha-spark` commands also size charge currents from the accepted topology record, as the daemon already does.
