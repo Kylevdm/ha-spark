@@ -100,7 +100,7 @@ class NativeClock:
             reason = "stale_authority"
         elif state.transition is not None:
             reason = "transition_in_progress"
-        elif not c._running or not c.native.polling or c.native.closed:
+        elif not c.running or not c.native.polling or c.native.closed:
             reason = "not_available"
         elif c.control.household_zone() is None:
             reason = "invalid_household_zone"

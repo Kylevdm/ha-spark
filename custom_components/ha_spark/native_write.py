@@ -10,7 +10,9 @@ import asyncio
 import logging
 import re
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import datetime, time
+from enum import Enum
 from math import floor
 from typing import TYPE_CHECKING
 
@@ -49,6 +51,8 @@ CHARGE_CURRENT_REG = 43141
 GRID_CHARGE_PERMITTED_REG = 33132
 CLOCK_REG = 33022
 MAX_CURRENT_TENTHS = 625
+# Register 33132 bit 5: the inverter permits grid charging.
+GRID_CHARGE_PERMITTED_BIT = 32
 
 CHARGE_BLOCK_FRAME = f"holding_{CHARGE_CURRENT_REG}"
 CLOCK_FRAME = f"input_{CLOCK_REG}"
@@ -67,6 +71,42 @@ _SEVERITY = ("applied", "unchanged", "deferred", "refused", "unverified", "faile
 def current_word(current: float) -> int:
     """Tenths of an amp, floored so a write is never above the clamped request."""
     return floor(round(max(current, 0.0) * 10, 6))
+
+
+class WritePolicy(Enum):
+    """The authority rule a boundary write is judged under (#598)."""
+
+    PLAN = "plan"
+    GUARD = "guard"
+    FALLBACK = "fallback"
+    CLEANUP = "cleanup"
+    TRANSITION = "transition"
+
+
+@dataclass(frozen=True)
+class EntityPolicy:
+    """An owner entity write of one control (charge, discharge, power, ...)."""
+
+    control: str
+
+
+Policy = WritePolicy | EntityPolicy
+
+
+def slot_policy(*, fallback: bool, transition: bool, cleanup: bool) -> WritePolicy:
+    """The policy a NativeSlots' flags select: fallback, then cleanup, then transition."""
+    if fallback:
+        return WritePolicy.FALLBACK
+    if cleanup:
+        return WritePolicy.CLEANUP
+    if transition:
+        return WritePolicy.TRANSITION
+    return WritePolicy.PLAN
+
+
+def inverter_by_id(guard: "SupplyGuardLoop", inverter_id: str) -> Inverter | None:
+    """The guard topology's inverter with this id, if any."""
+    return next((i for i in guard.topology.inverters if i.id == inverter_id), None)
 
 
 class NativeChargeBoundary(NativeDatedChargeWrites):
@@ -139,12 +179,16 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
         edit = self.owner_currents.get(inverter_id)
         return edit is not None and edit[0] == state.epoch and current <= edit[1]
 
-    def _refusal(self, inverter: Inverter, epoch: int, *,
-                 guard_write: bool = False,
-                 entity_control: str | None = None,
-                 fallback: bool = False,
-                 transition: bool = False,
-                 cleanup: bool = False) -> WriteReason | None:
+    def _limits_consistent(self) -> bool:
+        """The guard boundary is open and holds the saved topology and its limits."""
+        c = self.coordinator
+        guard = c.guard
+        return not (guard is None or not guard.boundary_open
+                    or validate_topology(c.entry.options.get("topology")) != guard.topology
+                    or guard.limits != effective_limits(guard.topology))
+
+    def _refusal(self, inverter: Inverter, epoch: int,
+                 policy: Policy = WritePolicy.PLAN) -> WriteReason | None:
         coordinator = self.coordinator
         state = coordinator.authority.state
         if state is None:
@@ -153,7 +197,8 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
             return "gateway_not_owned"
         if state.epoch != epoch:
             return "stale_epoch"
-        if entity_control is not None:
+        if isinstance(policy, EntityPolicy):
+            entity_control = policy.control
             if not coordinator.control.ready:
                 return "not_available"
             if state.transition is not None:
@@ -169,11 +214,11 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
             elif manual is None and (state.committed_mode == "optimise"
                                       or state.fallback.active):
                 return "mode"
-        elif guard_write:
+        elif policy is WritePolicy.GUARD:
             if (state.committed_mode not in ("protect", "optimise")
                     or state.transition is not None and state.transition.target == "observe"):
                 return "mode"
-        elif fallback:
+        elif policy is WritePolicy.FALLBACK:
             # A fallback-schedule write is also the owner's starting schedule on
             # the way out of Optimise; manual control never programs one.
             # In Optimise it needs a live fallback; leaving Optimise it is the
@@ -185,13 +230,13 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
                     or state.transition is not None and not leaving
                     and state.transition.target != "optimise"):
                 return "mode"
-        elif cleanup:
+        elif policy is WritePolicy.CLEANUP:
             # A stale record is cleaned up in any owned non-Observe mode; Observe
             # is the safe exit and never writes. Only a Slot 1 discharge-half zero
             # or a Slot 2 charge-half zero (#701) is ever written on this path.
             if state.committed_mode == "observe":
                 return "mode"
-        elif transition:
+        elif policy is WritePolicy.TRANSITION:
             # Transition-owned discharge cleanup, including manual start/fallback entry.
             if (state.committed_mode != "optimise"
                     or state.transition is None and not state.fallback.active):
@@ -206,21 +251,18 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
         elif (state.committed_mode != "optimise" or state.manual_session is not None
               or state.transition is not None and state.transition.target != "optimise"):
             return "mode"
-        if (entity_control is None and not (guard_write or fallback or cleanup or transition)
+        if (policy is WritePolicy.PLAN
                 and not coordinator.control.permits_non_protection(dt_util.utcnow())):
             # Plan writes wait out the startup grace; only protection writes run in it.
             return "not_available"
         # Unloading fences new writes the moment it starts, before native closes.
-        if (not coordinator._running or not coordinator.native.polling
+        if (not coordinator.running or not coordinator.native.polling
                 or coordinator.native.closed):
             return "read_only"
         reason = coordinator.native.write_reason(inverter)
         if reason is not None:
             return reason
-        guard = coordinator.guard
-        if (guard is None or not guard.boundary_open
-                or validate_topology(coordinator.entry.options.get("topology"))
-                != guard.topology or guard.limits != effective_limits(guard.topology)):
+        if not self._limits_consistent():
             return "limits"
         return None
 
@@ -241,24 +283,12 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
         is supplied by the fallback controller.
         """
         c = self.coordinator
-        guard = c.guard
-        if (guard is None or not guard.boundary_open
-                or validate_topology(c.entry.options.get("topology")) != guard.topology
-                or guard.limits != effective_limits(guard.topology)):
+        if not self._limits_consistent():
             return False
-        transport = c.native.transport(inverter)
-        connection_epoch = transport.connection_epoch
-        read = await transport.read_holding(
-            CHARGE_CURRENT_REG, 30, device_id=inverter.gateway_unit_id)
-        words = read.registers
-        if (read.error is not None or len(words) != 30 or not valid_words(words)
-                or words[0] > MAX_CURRENT_TENTHS or connection_epoch != transport.connection_epoch):
+        slot1 = await self._read_slot1(inverter)
+        if slot1 is None:
             return False
-        try:
-            time(words[2], words[3])
-            time(words[4], words[5])
-        except ValueError:
-            return False
+        words, connection_epoch = slot1
         state = c.authority.state
         if state is None or state.epoch != epoch:
             return False
@@ -280,6 +310,27 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
             dt_util.utcnow(), words, connection_epoch)
         return True
 
+    async def _read_slot1(self, inverter: Inverter) -> tuple[tuple[int, ...], int] | None:
+        """A whole, valid Slot 1 block read on one connection, with that connection's epoch.
+
+        None on a read error, a short or invalid block, a current above the register
+        limit, a reconnect during the read, or a charge window that is not a clock time.
+        """
+        transport = self.coordinator.native.transport(inverter)
+        connection_epoch = transport.connection_epoch
+        read = await transport.read_holding(
+            CHARGE_CURRENT_REG, 30, device_id=inverter.gateway_unit_id)
+        words = read.registers
+        if (read.error is not None or len(words) != 30 or not valid_words(words)
+                or words[0] > MAX_CURRENT_TENTHS or connection_epoch != transport.connection_epoch):
+            return None
+        try:
+            time(words[2], words[3])
+            time(words[4], words[5])
+        except ValueError:
+            return None
+        return words, connection_epoch
+
     async def async_reverify_windows(self, epoch: int) -> None:
         """Adopt the resident Slot 1 windows when a manual session ends.
 
@@ -293,7 +344,7 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
                 or state.committed_mode != "optimise" or state.manual_session is not None
                 or state.fallback.active
                 or state.transition is not None and state.transition.target != "optimise"
-                or not c.control.owned() or not c._running or not c.native.polling
+                or not c.control.owned() or not c.running or not c.native.polling
                 or c.native.closed):
             return
         async with guard.lock:
@@ -305,7 +356,7 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
                         or state.committed_mode != "optimise"
                         or state.manual_session is not None or state.fallback.active
                         or state.transition is not None and state.transition.target != "optimise"
-                        or not c.control.owned() or not c._running or not c.native.polling
+                        or not c.control.owned() or not c.running or not c.native.polling
                         or c.native.closed)
 
                 for inverter in c.native.inverters.values():
@@ -313,20 +364,10 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
                         return
                     if c.native.write_reason(inverter) is not None:
                         continue
-                    transport = c.native.transport(inverter)
-                    connection_epoch = transport.connection_epoch
-                    read = await transport.read_holding(
-                        CHARGE_CURRENT_REG, 30, device_id=inverter.gateway_unit_id)
-                    words = read.registers
-                    if (read.error is not None or len(words) != 30
-                            or not valid_words(words) or words[0] > MAX_CURRENT_TENTHS
-                            or connection_epoch != transport.connection_epoch):
+                    slot1 = await self._read_slot1(inverter)
+                    if slot1 is None:
                         continue
-                    try:
-                        time(words[2], words[3])
-                        time(words[4], words[5])
-                    except ValueError:
-                        continue
+                    words, _ = slot1
                     if any(words[6:10] + words[12:20] + words[22:30]):
                         continue
                     # The read awaited: unloading or a mode change may have begun.
@@ -419,8 +460,8 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
         try:
             for inverter_id, entries in groups.items():
                 if any(kind == "export" for kind, _, _ in entries):
-                    inverter = (next((i for i in guard.topology.inverters if i.id == inverter_id),
-                                     None) if guard is not None else None)
+                    inverter = (inverter_by_id(guard, inverter_id)
+                                if guard is not None else None)
                     reason = None if inverter is None else fixed.get(inverter.bank_id)
                     if inverter is None:
                         reason = "limits"
@@ -487,11 +528,10 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
         try:
             async with guard.lock:
                 async with self.coordinator.native.lock:
-                    inverter = next((i for i in guard.topology.inverters
-                                     if i.id == inverter_id), None)
+                    inverter = inverter_by_id(guard, inverter_id)
                     if inverter is None:
                         return IntentResult(outcome="refused", reason="limits")
-                    reason = self._refusal(inverter, epoch, fallback=True)
+                    reason = self._refusal(inverter, epoch, WritePolicy.FALLBACK)
                     if reason is not None:
                         return IntentResult(outcome="refused", reason=reason)
                     from .native_slots import NativeSlots
@@ -555,7 +595,7 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
                 for inverter in guard.topology.inverters:
                     if inverter.id not in requests:
                         continue
-                    reason = self._refusal(inverter, epoch, guard_write=True)
+                    reason = self._refusal(inverter, epoch, WritePolicy.GUARD)
                     if reason is not None:
                         return IntentResult(outcome="refused", reason=reason)
                     resident = await self._read(self.coordinator.native.transport(inverter),
@@ -574,7 +614,7 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
                 planned.sort(key=lambda item: item[1] >= item[2])
                 for inverter, target, _ in planned:
                     result = await self._async_commit(inverter, target, epoch, mismatches,
-                        guard_write=True,
+                        policy=WritePolicy.GUARD,
                         lower_only=lower_only or inverter.id in (cut_only or set()))
                     results.append(result)
                     if result.outcome not in ("applied", "unchanged"):
@@ -612,8 +652,7 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
                           epoch: int, mismatches: set[str], *,
                           slots: "NativeSlots | None" = None) -> IntentResult:
         """The whole intent; the caller holds guard.lock then native.lock."""
-        inverter = next((i for i in guard.topology.inverters
-                         if i.id == request.inverter_id), None)
+        inverter = inverter_by_id(guard, request.inverter_id)
         if inverter is None:
             return IntentResult(outcome="refused", reason="limits")
         reason = self._refusal(inverter, epoch)
@@ -630,7 +669,8 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
             if isinstance(request, ChargeWindow):
                 # Judged on the current alone: a later slot refusal must not
                 # uncount a current already written.
-                result, keep = await slots.window(guard, request)
+                result, keep = await slots.window(
+                    guard, request, leave_slot2=inverter.id in self.slot2_dated)
             else:
                 result, attempted = await self._async_transaction(
                     guard, inverter, request, epoch, mismatches)
@@ -721,20 +761,16 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
 
     async def _async_commit(self, inverter: Inverter, current: float, epoch: int,
                             mismatches: set[str], *, soc_required: bool = False,
-                            soc_exempt: bool = False,
-                            guard_write: bool = False, lower_only: bool = False,
-                            fallback: bool = False, transition: bool = False,
-                            entity_control: str | None = None) -> IntentResult:
+                            soc_exempt: bool = False, lower_only: bool = False,
+                            policy: Policy = WritePolicy.PLAN) -> IntentResult:
         transport = self.coordinator.native.transport(inverter)
-        reason = self._refusal(inverter, epoch, guard_write=guard_write,
-                               fallback=fallback, transition=transition,
-                               entity_control=entity_control)
+        reason = self._refusal(inverter, epoch, policy)
         if reason is not None:
             return IntentResult(outcome="refused", reason=reason)
         permission = await self._read(transport, inverter, input_=True)
         # Guard cuts too: with 33132 bit 5 clear there is no grid charging to cut,
         # and the guard retries on its next evaluation.
-        if permission is None or not permission & 32:
+        if permission is None or not permission & GRID_CHARGE_PERMITTED_BIT:
             return IntentResult(outcome="refused", reason="grid_charge_not_permitted")
         # The resident read is the last await before the increase decision and
         # the write, so "increase" is always judged against a fresh value.
@@ -775,14 +811,12 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
             # Zero current ends a handed-over window's charging: the switch goes Off first.
             # A supply-guard cut still proceeds; a plan's zero waits for the Off.
             if (not await self.coordinator.holds.async_take_back_locked(inverter, mismatches)
-                    and not guard_write):
+                    and policy is not WritePolicy.GUARD):
                 return IntentResult(outcome="failed")
         if changed:
             # Every await above may have revoked authority or changed limits.
             # No await sits between this recheck and the write.
-            reason = self._refusal(inverter, epoch, guard_write=guard_write,
-                                   fallback=fallback, transition=transition,
-                                   entity_control=entity_control)
+            reason = self._refusal(inverter, epoch, policy)
             if reason is not None:
                 return IntentResult(outcome="refused", reason=reason)
             if untrusted():

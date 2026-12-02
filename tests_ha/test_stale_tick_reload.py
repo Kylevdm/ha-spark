@@ -111,7 +111,7 @@ async def test_stale_tick_cannot_overwrite_new_sessions_observe_after_reload(
     assert await hass.config_entries.async_reload(entry.entry_id)
     new: SparkCoordinator = entry.runtime_data
     assert new is not old
-    assert old._running is False and old.native.closed and old.connected is False
+    assert old.running is False and old.native.closed and old.connected is False
 
     # The owner moves the new session to Observe (owner request, epoch bump).
     decision = await new.control.async_request(

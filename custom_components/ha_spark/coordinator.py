@@ -126,6 +126,11 @@ class SparkCoordinator(CommandDispatch, ExportSupervisor, DataUpdateCoordinator[
         self._command_fetching = False
         self._command_queued = False
 
+    @property
+    def running(self) -> bool:
+        """False from the moment unload or shutdown begins; write paths fence on it."""
+        return self._running
+
     def _devices_validated(self) -> bool:
         """Every inverter of the current topology, matched against current probe evidence."""
         topology = validate_topology(self.entry.options.get("topology"))
