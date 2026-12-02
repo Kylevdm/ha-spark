@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.46.3
+
+- **Integration diagnostics flag an unreadable supply guard store (#557).** If the guard's saved state is present but invalid at start, the guard still starts fresh and dormant, and the diagnostics download now shows `store_unreadable: true` instead of saying nothing. One-off `ha-spark` commands also size charge currents from the accepted topology record, as the daemon already does.
+- **Internal cleanups (#556, #598, #739).** Refactors and test gaps with no behaviour change: the native charge-write path, Octopus readers sharing one HTTP client per run, and planner tidy-ups.
+
 ## 0.46.2
 
 - **Slow native applies no longer log a false failure (#732).** The add-on reports the result as pending after ten seconds. On its next apply attempt it logs the integration’s outcome as late, or reports the result lost if it is no longer retained. It does not resend the timed-out command.
