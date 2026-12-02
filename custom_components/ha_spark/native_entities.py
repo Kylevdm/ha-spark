@@ -1,14 +1,15 @@
 """Read-only inverter registers and single-native-inverter bank SoC entities.
 
 No readings are restored across reloads, and no HA state is an input. Lifetime
-totals are unavailable on non-positive readings or readings below their last
-accepted value, which each entity remembers only in memory. Frame failure
+totals are unavailable on non-positive, backwards or implausibly high readings.
+Each entity remembers its last accepted total only in memory. Frame failure
 affects only entities derived from that frame; disconnection masks all
 readings on that gateway. Unique ids contain opaque gateway keys, never names,
 hosts or serials. Identity exposes only the three allow-list words.
 """
 
 from datetime import datetime
+from time import monotonic
 from uuid import NAMESPACE_URL, uuid5
 
 from homeassistant.components.binary_sensor import BinarySensorEntity
@@ -20,8 +21,11 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
 from .coordinator import SparkCoordinator
-from .solis_frames import POINTS, Point, decode, soc_known
+from .solis_frames import POINTS, Point, Reading, decode, soc_known
 from .topology import Inverter, Topology, validate_topology
+
+_LIFETIME_RATE_KW = 100
+_LIFETIME_SLACK_KWH = 1
 
 
 class NativeEntity(CoordinatorEntity[SparkCoordinator]):
@@ -65,13 +69,15 @@ class NativeEntity(CoordinatorEntity[SparkCoordinator]):
 
 
 class RegisterEntity(NativeEntity):
-    """Availability and decoding are local to one successful frame, except that a
-    lifetime total is also unavailable below the last value this entity accepted."""
+    """Decode one frame and check lifetime totals against the last accepted reading."""
 
     def __init__(self, coordinator: SparkCoordinator, inverter: Inverter, point: Point) -> None:
         super().__init__(coordinator, inverter, point.key)
         self.point = point
         self._last_good_total: float | None = None
+        self._last_good_total_at = 0.0
+        self._total_frame: Reading | None = None
+        self._total_value: float | None = None
         if point.name.startswith("Register "):
             self._attr_translation_key = "native_register"
             self._attr_translation_placeholders = {"address": str(point.address)}
@@ -83,12 +89,25 @@ class RegisterEntity(NativeEntity):
         reading = self.coordinator.native.reading(self.inverter, self.point.frame.key)
         if reading is None or reading.registers is None or not soc_known(self.point, reading):
             return None
+        # Availability and value can both inspect a frame. Decide only once.
+        if reading is self._total_frame:
+            return self._total_value
         value = decode(self.point, reading.registers,
                        self.coordinator.control.household_zone(), frame=True)
         if self.point.lifetime and isinstance(value, float):
+            self._total_frame = reading
+            self._total_value = None
             if value <= 0 or (self._last_good_total is not None and value < self._last_good_total):
                 return None
+            now = monotonic()
+            if self._last_good_total is not None:
+                elapsed_hours = (now - self._last_good_total_at) / 3600
+                ceiling = self._last_good_total + _LIFETIME_RATE_KW * elapsed_hours
+                if value > ceiling + _LIFETIME_SLACK_KWH:
+                    return None
             self._last_good_total = value
+            self._last_good_total_at = now
+            self._total_value = value
         return value
 
     @property
