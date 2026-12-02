@@ -27,7 +27,6 @@ from ha_spark.energy.topology import MajorLoadObservation, effective_limits
 from ha_spark.energy.topology_record import (
     LimitsSelection,
     LoadedTopology,
-    load_topology_record,
     select_limits,
 )
 from ha_spark.ha.rest import HomeAssistantRest
@@ -111,7 +110,7 @@ async def current_plan(
     """
     context = execution_context()
     if limits is None:
-        limits = context.limits_record or load_topology_record(settings)
+        limits = context.limits_in_force(settings)
     if major_loads is None:
         major_loads = context.major_loads
     selection = select_limits(limits, settings)

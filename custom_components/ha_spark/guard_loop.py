@@ -19,7 +19,6 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import date, datetime, timedelta
-from math import isfinite
 from typing import Annotated, Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -42,9 +41,10 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from .clamp import ChargeWriter, ClampedWriter, DeviceIntent
 from .const import DOMAIN
-from .coordinator import SparkCoordinator
+from .coordinator import SparkCoordinator, power_w
 from .solis_frames import POINTS, decode
 from .supply_guard import (
+    MODE_OBSERVE,
     AuthorityMirror,
     GuardDecision,
     GuardInputs,
@@ -75,6 +75,19 @@ class StoredGuard(BaseModel):
     restore_day: Annotated[str, Field(pattern=r"^\d{4}-\d{2}-\d{2}$")]
     epoch: Annotated[int, Field(strict=True, ge=0)] | None
     fingerprint: str | None = None
+
+
+# The GuardState fields a save persists: StoredGuard's, less the per-connection fingerprint.
+_DURABLE_FIELDS = tuple(name for name in StoredGuard.model_fields if name != "fingerprint")
+
+
+def _durable(state: GuardState) -> dict[str, object]:
+    """The saved form of one connection's durable fields; dates as ISO text."""
+    saved: dict[str, object] = {}
+    for name in _DURABLE_FIELDS:
+        value = getattr(state, name)
+        saved[name] = value.isoformat() if isinstance(value, date) else value
+    return saved
 
 
 def mirror_from(coordinator: SparkCoordinator) -> AuthorityMirror | None:
@@ -119,6 +132,8 @@ class SupplyGuardLoop:
         self._active = False
         self._stopped = False
         self._save_failed = False
+        # A saved guard store that could not be read at start (#557): fixed marker only.
+        self._store_unreadable = False
         # True only on an integration-owned site whose committed mode is Observe.
         self._simulated = False
         self.native_writer = coordinator.writes
@@ -269,7 +284,7 @@ class SupplyGuardLoop:
             for entity, (power, reported) in self._readings.items()
         }
         return {"connections": connections, "history": list(self._history),
-                "readings": readings}
+                "readings": readings, "store_unreadable": self._store_unreadable}
 
     @property
     def started(self) -> bool:
@@ -279,7 +294,7 @@ class SupplyGuardLoop:
     def _observe(self, mirror: AuthorityMirror | None) -> bool:
         """Committed Observe on an integration-owned site: the guard only simulates."""
         return (self.coordinator.control.owned() and mirror is not None
-                and mirror.mode == "observe")
+                and mirror.mode == MODE_OBSERVE)
 
     @property
     def simulated(self) -> bool:
@@ -321,14 +336,7 @@ class SupplyGuardLoop:
     ]:
         if state is None:
             return None, None
-        try:
-            value = float(state.state)
-            unit = state.attributes.get("unit_of_measurement")
-            if isfinite(value) and unit in ("W", "kW"):
-                return value * 1000 if unit == "kW" else value, reported
-        except (ValueError, TypeError, OverflowError):
-            pass
-        return None, reported
+        return power_w(state), reported
 
     async def async_start(self) -> None:
         """Load cuts before subscribing; entry unload can fence a pending load."""
@@ -368,15 +376,11 @@ class SupplyGuardLoop:
                     self.states = loaded
             except Exception:
                 # Corruption is a fresh, dormant machine until a good reading.
-                pass
+                self._store_unreadable = True
             if self._stopped:
                 return
             self._active = True
-            entities = {c.grid_power_entity for c in self.topology.connections}
-            entities.update(i.grid_port_power_entity or i.battery_power_entity
-                            for i in self.topology.inverters)
-            entities.update(load.power_entity for load in self.topology.major_loads)
-            ids = [entity for entity in entities if entity is not None]
+            ids = list(self._watched())
             self._unsubs = [
                 async_track_state_change_event(self.hass, ids, self._changed),
                 async_track_state_report_event(self.hass, ids, self._reported),
@@ -387,6 +391,14 @@ class SupplyGuardLoop:
         if self._active:
             # Entities become available the moment the loop runs, before any change.
             self.coordinator.async_update_listeners()
+
+    def _watched(self) -> set[str]:
+        """Every power entity the guard reads: grids, inverter ports and major loads."""
+        entities = {c.grid_power_entity for c in self.topology.connections}
+        entities.update(i.grid_port_power_entity or i.battery_power_entity
+                        for i in self.topology.inverters)
+        entities.update(load.power_entity for load in self.topology.major_loads)
+        return {entity for entity in entities if entity is not None}
 
     @callback
     def _changed(self, event: Event[EventStateChangedData]) -> None:
@@ -412,20 +424,13 @@ class SupplyGuardLoop:
         if self._active:
             # Capture each event now: queued coroutines must not all see the last
             # state when several reports arrive before the boundary lock is free.
-            entities = {c.grid_power_entity for c in self.topology.connections}
-            entities.update(i.grid_port_power_entity or i.battery_power_entity
-                            for i in self.topology.inverters)
-            entities.update(load.power_entity for load in self.topology.major_loads)
-            readings = {entity: self._power(entity) for entity in entities if entity is not None}
+            readings = {entity: self._power(entity) for entity in self._watched()}
             self.entry.async_create_background_task(self.hass, self.async_evaluate(readings),
                                                     "Supply guard reading")
 
     async def _save(self) -> None:
         data: dict[str, object] = {
-            key: {"cut_kw": s.cut_kw, "latched": s.latched,
-                  "missing_since": s.missing_since.isoformat() if s.missing_since else None,
-                  "restores_used": s.restores_used, "restore_day": s.restore_day.isoformat(),
-                  "epoch": s.epoch, "fingerprint": self._fingerprint(key)}
+            key: {**_durable(s), "fingerprint": self._fingerprint(key)}
             for key, s in self.states.items()
         }
         try:
@@ -553,10 +558,8 @@ class SupplyGuardLoop:
                     writes.update(i.id for i in inverters)
                     if before[connection.id].restored:
                         replay.update(i.id for i in inverters)
-            durable_fields = ("cut_kw", "latched", "missing_since", "restores_used",
-                              "restore_day", "epoch")
             if not self._simulated and any(any(getattr(before[key], field) != getattr(state, field)
-                       for field in durable_fields) for key, state in self.states.items()):
+                       for field in _DURABLE_FIELDS) for key, state in self.states.items()):
                 await self._save()
                 if self._save_failed:
                     # A failed restore save must not remove the retained ceiling

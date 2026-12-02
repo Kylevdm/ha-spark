@@ -31,7 +31,7 @@ async def async_entity(boundary: "NativeChargeBoundary", inverter_id: str, contr
     try:
         async with guard.lock:
             async with coordinator.native.lock:
-                reason = boundary._refusal(inverter, epoch, entity_control=control)
+                reason = boundary._refusal(inverter, epoch, native_write.EntityPolicy(control))
                 if reason:
                     return IntentResult(outcome="refused", reason=reason)
                 if offset is None and isinstance(value, (int, float)):
@@ -75,8 +75,9 @@ async def async_entity(boundary: "NativeChargeBoundary", inverter_id: str, contr
                     edit = boundary.owner_currents.get(inverter.id)
                     boundary.owner_currents[inverter.id] = (epoch, current)
                     async def commit(device: Inverter, amps: float) -> IntentResult:
-                        result = await boundary._async_commit(device, amps, epoch, mismatches,
-                                                             entity_control="charge")
+                        result = await boundary._async_commit(
+                            device, amps, epoch, mismatches,
+                            policy=native_write.EntityPolicy("charge"))
                         if result.outcome in ("applied", "unchanged"):
                             publish(boundary, device, 43141, [native_write.current_word(amps)])
                         return result
@@ -127,7 +128,7 @@ async def words(boundary: "NativeChargeBoundary", inverter: Inverter, epoch: int
 
     if control == "charge":
         permission = await boundary._read(transport, inverter, input_=True)
-        if permission is None or not permission & 32:
+        if permission is None or not permission & native_write.GRID_CHARGE_PERMITTED_BIT:
             return IntentResult(outcome="refused", reason="grid_charge_not_permitted")
     resident = await read()
     if resident is None:
@@ -142,7 +143,7 @@ async def words(boundary: "NativeChargeBoundary", inverter: Inverter, epoch: int
             return IntentResult(outcome="unchanged")
         if any(target):
             return IntentResult(outcome="unverified")
-    reason = boundary._refusal(inverter, epoch, entity_control=control)
+    reason = boundary._refusal(inverter, epoch, native_write.EntityPolicy(control))
     if reason:
         return IntentResult(outcome="refused", reason=reason)
     if (control == "charge" and not boundary.coordinator.soc.increases_allowed(inverter.bank_id)

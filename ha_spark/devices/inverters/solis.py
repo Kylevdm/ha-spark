@@ -84,6 +84,7 @@ from ha_spark.energy.models import ChargeIntent, ExportIntent, window_hours
 from ha_spark.energy.soc_integrity import MAX_UNCHANGED, SocMeasurement, SocStatus
 from ha_spark.energy.topology import (
     FIXED_EXPORT_CEILING_REFUSAL,
+    FIXED_EXPORT_COMMAND_A,
     BatteryBank,
     EffectiveLimits,
     LegacyTopology,
@@ -152,7 +153,10 @@ _ZERO_CONFIRM_GAP_READS = 5
 # Work-mode bitfield: bit 5 (mask 32) == grid charging permitted. A forced grid
 # charge is refused by firmware when this is unset, so assert it, never write it.
 _GRID_CHARGE_BIT = 1 << 5
-_EXPORT_CURRENT_A = 62.5
+# The fixed export command shared with the planner's export selection (#557 T4).
+_FIXED_EXPORT_A = FIXED_EXPORT_COMMAND_A["solis"]
+assert _FIXED_EXPORT_A is not None
+_EXPORT_CURRENT_A: float = _FIXED_EXPORT_A
 _EXPORT_CURRENT_RAW = 625
 # Shared verbatim with the planner's export selection (#536/#537).
 FIXED_EXPORT_REFUSAL = FIXED_EXPORT_CEILING_REFUSAL
@@ -227,7 +231,8 @@ def active_limits(
     """
     from ha_spark.energy.topology_record import select_limits  # import cycle, see apply
 
-    selection = select_limits((execution or execution_context()).limits_record, settings)
+    context = execution or execution_context()
+    selection = select_limits(context.limits_in_force(settings), settings)
     if selection.source == "unavailable":
         return _LIMITS_UNAVAILABLE
     if selection.actuation is None:

@@ -186,8 +186,7 @@ class NativeDatedChargeWrites(NativeExportWrites):
         guard = c.guard
         if guard is None:
             return IntentResult(outcome="refused", reason="limits")
-        inverter = next((i for i in guard.topology.inverters
-                         if i.id == request.inverter_id), None)
+        inverter = native_write.inverter_by_id(guard, request.inverter_id)
         if inverter is None:
             return IntentResult(outcome="refused", reason="limits")
         from .native_slots import NativeSlots
@@ -243,7 +242,7 @@ class NativeDatedChargeWrites(NativeExportWrites):
         guard = c.guard
         if guard is None:
             return IntentResult(outcome="refused", reason="limits")
-        inverter = next((i for i in guard.topology.inverters if i.id == inverter_id), None)
+        inverter = native_write.inverter_by_id(guard, inverter_id)
         if inverter is None:
             return IntentResult(outcome="refused", reason="limits")
         from .native_slots import NativeSlots
@@ -325,7 +324,7 @@ class NativeDatedChargeWrites(NativeExportWrites):
         if handover and power != "off" and not (power == "on" and same_handover):
             return IntentResult(outcome="refused", reason="hold_active")
         permission = await self._read(c.native.transport(inverter), inverter, input_=True)
-        if permission is None or not permission & 32:
+        if permission is None or not permission & native_write.GRID_CHARGE_PERMITTED_BIT:
             if permission is not None and inverter.id in self.handovers:
                 self.off_owed.add(inverter.id)  # read directly: the window cannot charge
             return IntentResult(outcome="refused", reason="grid_charge_not_permitted")

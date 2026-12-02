@@ -6,7 +6,7 @@ recheck (no await between it and the write, inside the helper).
 """
 from typing import TYPE_CHECKING, cast, get_args
 
-from . import native_power
+from . import native_power, native_write
 from .commands import IntentResult, WriteReason
 
 if TYPE_CHECKING:
@@ -22,7 +22,7 @@ async def async_set_power_switch(coordinator: "SparkCoordinator", inverter_id: s
         return IntentResult(outcome="refused", reason="not_available")
 
     def recheck() -> WriteReason | None:
-        return boundary._refusal(inverter, epoch, entity_control="power")
+        return boundary._refusal(inverter, epoch, native_write.EntityPolicy("power"))
 
     async with native.lock:
         reason = recheck()

@@ -8,6 +8,7 @@ import logging
 from homeassistant.const import EntityCategory
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 
+from . import native_write
 from .commands import IntentResult
 from .const import DOMAIN
 from .native_entities import NativeEntity
@@ -53,7 +54,7 @@ class WriteEntity(NativeEntity):
             self.error("authority_unknown")
         assert state is not None
         reason = self.coordinator.writes._refusal(self.inverter, state.epoch,
-                                                entity_control=self.control)
+                                                native_write.EntityPolicy(self.control))
         if reason:
             if state.transition is not None:
                 self.error("transition_in_progress")

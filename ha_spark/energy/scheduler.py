@@ -189,7 +189,6 @@ from ha_spark.energy.sources import (
 from ha_spark.energy.supply_guard import SupplyGuard
 from ha_spark.energy.tariff import _controlled_windows
 from ha_spark.energy.tariff import _in_overnight_window as in_window
-from ha_spark.energy.topology_record import LoadedTopology
 from ha_spark.energy.v2l import (
     run_v2l_needed,
     run_v2l_tick,
@@ -574,7 +573,7 @@ async def run_once(
     ) as rest:
         run = await current_plan(
             settings, rest, soc=soc, source=source,
-            limits=context.limits_record or LoadedTopology(), major_loads=context.major_loads,
+            limits=context.limits_in_force(settings), major_loads=context.major_loads,
             session_cache=(
                 session_cache if session_cache is not None else context.session_cache
             ),

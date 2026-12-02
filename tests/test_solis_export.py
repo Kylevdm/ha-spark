@@ -1358,7 +1358,8 @@ async def test_octopus_api_dispatch_hold_refuses_an_overlapping_axle_export(tmp_
                 "delta": -2.0, "meta": {"source": "smart-charge"},
             }]}}),
         ])
-        dispatches = await fetch_planned_dispatches(settings)
+        async with httpx.AsyncClient(timeout=settings.ha_timeout) as client:
+            dispatches = await fetch_planned_dispatches(settings, client)
     intent = replace(_intent(export), holds=tuple((d.start, d.end) for d in dispatches))
     rest = FakeRest()
     lines = await _device(rest, tmp_path).apply(intent)

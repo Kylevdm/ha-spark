@@ -116,13 +116,17 @@ def _settings(tmp_path: Path, **kw: Any) -> Settings:
     return Settings(**base)
 
 
-async def _fake_happy(_s: Settings, *, now: datetime | None = None) -> HappyHourReading:
+async def _fake_happy(
+    _s: Settings, _client: httpx.AsyncClient, *, now: datetime | None = None,
+) -> HappyHourReading:
     return HappyHourReading(now or START, (
         HappyHourBooking("12345", START, END),
     ))
 
 
-async def _fake_free(_s: Settings, *, now: datetime | None = None) -> object:
+async def _fake_free(
+    _s: Settings, _client: httpx.AsyncClient, *, now: datetime | None = None,
+) -> object:
     raise AssertionError("Free Electricity is disabled for these tests")
 
 
@@ -742,7 +746,7 @@ async def test_database_probe_failure_preserves_ordinary_plan(
 ) -> None:
     settings = _settings(tmp_path)
 
-    async def no_bookings(_s, *, now=None):
+    async def no_bookings(_s, _client, *, now=None):
         return HappyHourReading(now or START, ())
 
     async def fake_load(*_a, **_kw):

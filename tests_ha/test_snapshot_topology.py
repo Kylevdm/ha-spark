@@ -1,6 +1,7 @@
 """Stored topology and consumed power reports cross the real heartbeat client."""
 
 import json
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,10 @@ from tests_ha.test_polling import URL, fixture, summary
 
 
 @pytest.mark.parametrize("unit,value,expected", [("kW", "2.5", 2.5), ("W", "2500", 2.5),
+                                                  # kW passes through exactly (no W round trip).
+                                                  ("kW", "0.1203", 0.1203),
+                                                  ("kW", "1e306", 1e306),
+                                                  ("kW", "-1", None),
                                                   ("W", "unavailable", None),
                                                   ("A", "10", None)])
 async def test_power_report_crosses_snapshot(
@@ -58,6 +63,15 @@ async def test_power_report_crosses_snapshot(
         "restores_left": 48,
         "revision": 7,
     }
+
+
+def test_v2_snapshot_golden() -> None:
+    body = fixture("site_snapshot_v2")
+    assert wire.build_snapshot(
+        site_id=body["site_id"], release_version=body["release_version"],
+        sent_at=datetime.fromisoformat(body["sent_at"]), api_version=2,
+        solar_forecast=body["solar_forecast"],
+    ) == body
 
 
 def test_maximum_v3_contract() -> None:

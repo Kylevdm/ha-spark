@@ -9,6 +9,10 @@ from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from math import isfinite
 
+# Authority mode names as the mirror carries them.
+MODE_OBSERVE = "observe"
+WRITE_MODES = frozenset({"protect", "optimise"})
+
 
 @dataclass(frozen=True)
 class GuardReading:
@@ -43,8 +47,8 @@ class AuthorityMirror:
 def mirror_permits(mirror: AuthorityMirror | None) -> bool:
     """Manual and fallback never widen Observe or an unknown authority."""
     return bool(
-        mirror is not None and mirror.mode in {"protect", "optimise"}
-        and not mirror.save_failed and mirror.transition_target != "observe"
+        mirror is not None and mirror.mode in WRITE_MODES
+        and not mirror.save_failed and mirror.transition_target != MODE_OBSERVE
     )
 
 
@@ -245,7 +249,8 @@ def step(state: GuardState, inputs: GuardInputs, now: datetime) -> tuple[GuardSt
         # failed save, or a replay refusal from a loaded cut's epoch.
         if inputs.mirror is None:
             reason = "authority_unavailable"
-        elif inputs.mirror.mode == "observe" or inputs.mirror.transition_target == "observe":
+        elif (inputs.mirror.mode == MODE_OBSERVE
+              or inputs.mirror.transition_target == MODE_OBSERVE):
             reason = "mode_observe"
         elif not permitted:
             reason = "writes_not_permitted"

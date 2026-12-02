@@ -90,6 +90,14 @@ def test_missing_summary_field_is_unknown(key: str) -> None:
     assert getattr(wire.parse_summary(body), key) is None
 
 
+def test_v7_refusal_golden() -> None:
+    body = fixture("version_refusal_v7")
+    assert wire.parse_refusal(body) == wire.VersionEnvelope(
+        api_version=7, release_version=body["release_version"],
+        supported_api_versions=frozenset({1, 2, 3, 4, 5, 6, 7}),
+    )
+
+
 async def test_v4_negotiates_to_030_and_counts(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker,
 ) -> None:
