@@ -8,7 +8,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from ha_spark.api.server import AppState, build_app
+from ha_spark.devices.execution import execution_context
 from ha_spark.energy.topology_record import load_topology_record
+from ha_spark.integration_discovery import IntegrationDiscovery
 from tests.test_integration_route import discovery as discovery
 from tests.test_integration_route import state as state
 
@@ -56,6 +58,29 @@ def test_absence_table(state, discovery, accepted, case, caplog):
     assert load_topology_record(state.settings).kind == ("native" if accepted else "legacy")
     if not accepted:
         assert not list(Path(state.settings.db_path).parent.glob("ha_spark_topology*"))
+
+
+@pytest.mark.parametrize("reported", [False, True], ids=["absent", "reported"])
+def test_major_loads_and_supply_guard_absent_before_native_topology(
+    state: AppState, discovery: IntegrationDiscovery, monkeypatch: pytest.MonkeyPatch,
+    reported: bool,
+) -> None:
+    payload = body()
+    payload["topology"] = {"configured": False}
+    if not reported:
+        del payload["major_loads"]
+        del payload["supply_guard"]
+
+    context = execution_context()
+    monkeypatch.setattr(context, "major_loads", context.major_loads)
+    post(state, discovery, payload)
+    link = state.integration_link
+    assert link.snapshot is not None
+    assert link.topology.kind == "legacy"
+    assert link.major_loads == ()
+    assert link.supply_guard is None
+    assert link.major_loads_reason == ("invalid_major_loads" if reported else None)
+    assert link.supply_guard_reason == ("invalid_supply_guard" if reported else None)
 
 
 def test_revision_persisted_once_and_replans_once(state, discovery):
