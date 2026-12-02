@@ -275,6 +275,13 @@ class AxleEventRecorder:
         except Exception:
             log.warning("Axle event recording failed")
 
+    async def commit_lifecycle(self, settings: Settings) -> None:
+        """Best-effort commit of captured lifecycle facts before the notice pass."""
+        try:
+            await self._commit_pending(settings, lifecycle_only=True)
+        except Exception:
+            log.warning("Axle event recording failed")
+
     async def record_tick(
         self, settings: Settings, now: datetime, revision: PlanRevision | None, integration: bool,
     ) -> None:
@@ -288,19 +295,25 @@ class AxleEventRecorder:
         try:
             if not integration:
                 await self._capture_legacy(settings, now, revision, stale=first_tick)
-            batch = tuple(self._pending.items())
-            if batch:
-                await AxleEventStore(settings.db_path)._record(
-                    tuple(fact for _, fact in batch if not isinstance(fact, _Read)),
-                    tuple(fact for _, fact in batch if isinstance(fact, _Read)),
-                )
-                for key, fact in batch:
-                    if self._pending.get(key) is fact:
-                        self._pending.pop(key)
-                    if key[0] == "accepted" and key[1] not in self._stored:
-                        self._stored.append(key[1])
+            await self._commit_pending(settings)
         except Exception:
             log.warning("Axle event recording failed")
+
+    async def _commit_pending(self, settings: Settings, *, lifecycle_only: bool = False) -> None:
+        batch = tuple((key, fact) for key, fact in self._pending.items()
+                      if not lifecycle_only or not isinstance(fact, _Read))
+        if not batch:
+            return
+        # A background tick can overlap the flush; lifecycle writes are idempotent.
+        await AxleEventStore(settings.db_path)._record(
+            tuple(fact for _, fact in batch if not isinstance(fact, _Read)),
+            tuple(fact for _, fact in batch if isinstance(fact, _Read)),
+        )
+        for key, fact in batch:
+            if self._pending.get(key) is fact:
+                self._pending.pop(key)
+            if key[0] == "accepted" and key[1] not in self._stored:
+                self._stored.append(key[1])
 
     def _is_retired(self, settings: Settings) -> bool:
         return self._read_retirement(settings) is not None
