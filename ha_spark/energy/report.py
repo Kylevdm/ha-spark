@@ -23,7 +23,7 @@ def format_plan(
     load_source: str,
     forecast_date: date | None = None,
     tz: tzinfo | None = None,
-    *, for_logging: bool = False,
+    *, for_logging: bool = False, native_soc_preview: bool = False,
 ) -> str:
     """Render the plan as an aligned, scannable block.
 
@@ -31,6 +31,7 @@ def format_plan(
     naming it keeps a plan made at 01:00 from being read as "tomorrow's".
     ``tz`` is the household zone: horizon instants are UTC, so their clock
     times are shown in it. ``for_logging`` removes owner-entered limit ids.
+    ``native_soc_preview`` hides the numeric fallback when the CLI has no snapshot.
     """
 
     def clock(t: datetime) -> time:
@@ -40,8 +41,9 @@ def format_plan(
     if abs(plan.effective_solar_kwh - plan.solar_kwh) > 1e-9:
         solar += f" (haircut -> {plan.effective_solar_kwh:.2f})"
 
-    soc = f"{plan.soc_now:.0f}%"
-    if not plan.soc.ok:
+    current_soc = "unavailable in this preview" if native_soc_preview else f"{plan.soc_now:.0f}%"
+    soc = current_soc
+    if not native_soc_preview and not plan.soc.ok:
         soc += f"  (untrusted: {plan.soc.reason})"
 
     served = f" for {forecast_date:%a %d %b}" if forecast_date is not None else ""
@@ -134,7 +136,7 @@ def format_plan(
             )
             lines.append(
                 f"    Event needs {plan.export_soc_needed_pct:.0f}% SoC at "
-                f"{_fmt(clock(plan.export_soc_needed_at))} (now {plan.soc_now:.0f}%){suffix}"
+                f"{_fmt(clock(plan.export_soc_needed_at))} (now {current_soc}){suffix}"
             )
         for skip in plan.export_skips:
             lines.append(f"    {_fmt(clock(skip.start))}  — {skip.reason}")
