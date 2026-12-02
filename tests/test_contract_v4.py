@@ -19,6 +19,7 @@ from ha_spark.api.contract import (
     link_view,
     plan_summary,
     snapshot_acceptable,
+    version_refusal,
 )
 from ha_spark.api.server import AppState, build_app
 from ha_spark.authority import AuthorityStore, load_authority
@@ -146,6 +147,18 @@ def test_shared_versions():
     assert API_VERSION == contract["api_version"] == 7
     assert sorted(SUPPORTED_API_VERSIONS) == contract["supported_api_versions"] == [
         1, 2, 3, 4, 5, 6, 7]
+
+
+def test_v3_refusal_envelope_is_backward_compatible() -> None:
+    # The add-on emits a refusal at its own API version; it does not read refusals.
+    legacy = fixture("version_refusal_v3")
+    current = version_refusal()
+    assert current.keys() == legacy.keys()
+    assert legacy["api_version"] == 3
+    assert current["release_version"] == legacy["release_version"]
+    assert legacy["supported_api_versions"] == sorted(
+        version for version in SUPPORTED_API_VERSIONS if version <= legacy["api_version"]
+    )
 
 
 @pytest.mark.usefixtures("retired_addon")
