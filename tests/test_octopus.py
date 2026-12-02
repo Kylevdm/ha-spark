@@ -515,6 +515,11 @@ async def test_api_error_when_unconfigured() -> None:
 
 # --- standard-unit-rates (P8.5, #39) ---
 
+RATES_URL = (
+    f"{API}/products/INTELLI-VAR-22-10-14/electricity-tariffs/"
+    "E-1R-INTELLI-VAR-22-10-14-A/standard-unit-rates/"
+)
+
 
 def _rates_settings(**kw: str) -> Settings:
     base = dict(
@@ -532,12 +537,15 @@ async def test_rates_follows_pagination_and_authenticates() -> None:
         f"{API}/products/INTELLI-VAR-22-10-14/electricity-tariffs/"
         "E-1R-INTELLI-VAR-22-10-14-A/standard-unit-rates/"
     )
+    next_url = httpx.URL(url, params={
+        "page": "2", "period_from": datetime(2026, 6, 1, tzinfo=UTC).isoformat(),
+    })
     route = respx.get(url__startswith=url).mock(
         side_effect=[
             httpx.Response(
                 200,
                 json={
-                    "next": f"{url}?page=2",
+                    "next": str(next_url),
                     "results": [
                         {"valid_from": "2026-06-01T00:00:00Z", "valid_to": "2026-06-01T00:30:00Z",
                          "value_inc_vat": 0.12}
@@ -581,8 +589,12 @@ async def test_rates_keep_only_points_overlapping_requested_window(bounded: bool
          "value_inc_vat": 0.12}
         for lower, upper in spans
     ]
+    params = {"page": "2", "period_from": start.isoformat()}
+    if end is not None:
+        params["period_to"] = end.isoformat()
+    next_url = httpx.URL(url, params=params)
     respx.get(url).mock(side_effect=[
-        httpx.Response(200, json={"next": f"{url}?page=2", "results": rows[:3]}),
+        httpx.Response(200, json={"next": str(next_url), "results": rows[:3]}),
         httpx.Response(200, json={"next": None, "results": rows[3:]}),
     ])
 
@@ -594,6 +606,83 @@ async def test_rates_keep_only_points_overlapping_requested_window(bounded: bool
         (start + timedelta(minutes=lower), start + timedelta(minutes=upper))
         for lower, upper in expected
     ]
+
+
+@pytest.mark.parametrize("bound", ["period_from", "period_to"])
+@pytest.mark.parametrize("change", ["changed", "missing", "repeated"])
+@respx.mock(assert_all_called=False)
+async def test_rates_rejects_invalid_pagination_bounds(
+    respx_mock: respx.MockRouter, bound: str, change: str,
+) -> None:
+    start = datetime(2026, 6, 1, tzinfo=UTC)
+    end = start + timedelta(days=1)
+    query = {"period_from": [start.isoformat()], "period_to": [end.isoformat()], "page": ["2"]}
+    if change == "changed":
+        query[bound] = [(end + timedelta(days=1)).isoformat()]
+    elif change == "missing":
+        del query[bound]
+    else:
+        query[bound] *= 2
+    cursor = httpx.URL(RATES_URL, params=query)
+    refused = respx_mock.get(cursor).respond(200, json={"next": None, "results": []})
+    respx_mock.get(RATES_URL).respond(200, json={"next": str(cursor), "results": []})
+
+    with pytest.raises(OctopusApiError) as error:
+        await fetch_standard_unit_rates(_rates_settings(), period_from=start, period_to=end)
+    assert str(error.value) == "Octopus rates pagination points outside configured API"
+    assert refused.called is False
+
+
+@respx.mock(assert_all_called=False)
+async def test_rates_rejects_a_cursor_to_another_endpoint(respx_mock: respx.MockRouter) -> None:
+    start = datetime(2026, 6, 1, tzinfo=UTC)
+    cursor = httpx.URL(f"{API}/other/", params={"period_from": start.isoformat()})
+    refused = respx_mock.get(cursor).respond(200, json={"next": None, "results": []})
+    respx_mock.get(RATES_URL).respond(200, json={"next": str(cursor), "results": []})
+
+    with pytest.raises(OctopusApiError) as error:
+        await fetch_standard_unit_rates(_rates_settings(), period_from=start)
+    assert str(error.value) == "Octopus rates pagination points outside configured API"
+    assert refused.called is False
+
+
+@respx.mock
+async def test_rates_stops_at_a_repeated_cursor() -> None:
+    start = datetime(2026, 6, 1, tzinfo=UTC)
+    cursor = httpx.URL(RATES_URL, params={"period_from": start.isoformat(), "page": "2"})
+    repeated = respx.get(RATES_URL, params__contains={"page": "2"}).mock(side_effect=[
+        httpx.Response(200, json={"next": str(cursor), "results": []}),
+        httpx.Response(200, json={"next": None, "results": []}),
+    ])
+    respx.get(RATES_URL).mock(side_effect=[
+        httpx.Response(200, json={"next": str(cursor), "results": []}),
+    ])
+
+    with pytest.raises(OctopusApiError) as error:
+        await fetch_standard_unit_rates(_rates_settings(), period_from=start)
+    assert str(error.value) == "Octopus rates pagination repeated a page link"
+    assert repeated.call_count == 1
+
+
+@respx.mock(assert_all_called=False)
+async def test_rates_stops_at_the_page_cap(respx_mock: respx.MockRouter) -> None:
+    start = datetime(2026, 6, 1, tzinfo=UTC)
+    limit = 500
+    refused = respx_mock.get(RATES_URL, params__contains={"page": str(limit + 1)}).respond(
+        200, json={"next": None, "results": []},
+    )
+    pages = respx_mock.get(RATES_URL).mock(side_effect=[
+        httpx.Response(200, json={"next": str(httpx.URL(RATES_URL, params={
+            "period_from": start.isoformat(), "page": page,
+        })), "results": []})
+        for page in range(2, limit + 2)
+    ])
+
+    with pytest.raises(OctopusApiError) as error:
+        await fetch_standard_unit_rates(_rates_settings(), period_from=start)
+    assert str(error.value) == "Octopus rates pagination exceeded the page limit"
+    assert pages.call_count == limit
+    assert refused.called is False
 
 
 @respx.mock
