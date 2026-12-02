@@ -1,5 +1,7 @@
 """Native command application never delegates to a legacy hardware writer."""
 
+import asyncio
+
 import pytest
 
 from ha_spark.api.commands import CommandQueue, CommandResult
@@ -611,3 +613,30 @@ def test_build_intents_selects_the_typed_export_request():
     empty = build_intents(ChargeIntent(60, soc, time(23, 30), time(5, 30)),
                           settings, context, link.topology.topology, api_version=5)
     assert empty[-2] == {"kind": "export", "inverter_id": "inverter", "request": "none"}
+
+
+async def test_command_dropped_by_session_change_fails_without_late_log(caplog, monkeypatch):
+    from ha_spark.api.commands import FetchRequest
+
+    queue = CommandQueue("session")
+    queue.fetch(FetchRequest(session_id="session", integration_session_id="first",
+                             last_result_sequence=0))
+    apply = NativeApply(queue)
+    intent = {"kind": "export", "inverter_id": "inverter", "request": "none"}
+    send = asyncio.create_task(apply.send([intent], epoch=2))
+    await asyncio.sleep(0)
+    # The integration restarts: its new session clears the queue and wakes the waiter.
+    queue.fetch(FetchRequest(session_id="session", integration_session_id="second",
+                             last_result_sequence=0))
+    lines = await send
+    assert lines == ["[FAILED] native action: no result"]
+    assert all(line.outcome == ActionOutcome.FAILED for line in lines)
+    caplog.set_level("INFO", logger="ha_spark.api.native_apply")
+
+    async def no_result(sequence):
+        return None
+
+    monkeypatch.setattr(queue, "wait", no_result)
+    await apply.send([intent], epoch=2)
+    assert not [rec for rec in caplog.records if "result" in rec.getMessage()
+                and rec.name == "ha_spark.api.native_apply"]

@@ -355,6 +355,10 @@ class NativeApply:
             return [ActionLine("[FAILED] native apply unavailable", ActionOutcome.FAILED)]
         self.sequence, self.epoch = command.sequence, epoch
         result = await self.queue.wait(command.sequence)
+        if result is None and command.sequence not in self.queue.pending:
+            # Dropped by an integration session change: no result can ever arrive.
+            return [ActionLine("[FAILED] native action: no result", ActionOutcome.FAILED)
+                    for _ in range(max(1, len(intents)))]
         if result is None or result.outcome == "pending":
             self._late_apply = (command.sequence, len(intents))
         self.stale_authority = result is not None and (
