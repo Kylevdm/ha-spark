@@ -51,16 +51,25 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 
-def power_w(state: State) -> float | None:
-    """A W or kW power state as signed watts; None unless a finite W/kW number."""
+def power_reading(state: State) -> tuple[float, str] | None:
+    """A finite W or kW power state as (value, unit), unconverted; else None."""
     try:
         value = float(state.state)
         unit = state.attributes.get("unit_of_measurement")
         if isfinite(value) and unit in ("W", "kW"):
-            return value * 1000 if unit == "kW" else value
+            return value, unit
     except (ValueError, TypeError, OverflowError):
         pass
     return None
+
+
+def power_w(state: State) -> float | None:
+    """A W or kW power state as signed watts; None unless a finite W/kW number."""
+    reading = power_reading(state)
+    if reading is None:
+        return None
+    value, unit = reading
+    return value * 1000 if unit == "kW" else value
 
 
 class SparkCoordinator(CommandDispatch, ExportSupervisor, DataUpdateCoordinator[bool]):
@@ -271,10 +280,10 @@ class SparkCoordinator(CommandDispatch, ExportSupervisor, DataUpdateCoordinator[
                 reported = None
                 if state is not None:
                     reported = state.last_reported.astimezone(UTC).isoformat()
-                    watts = power_w(state)
-                    # A major load's draw is never negative.
-                    if watts is not None and watts >= 0:
-                        draw = watts / 1000
+                    power = power_reading(state)
+                    # A major load's draw is never negative; kW passes through unconverted.
+                    if power is not None and power[0] >= 0:
+                        draw = power[0] / 1000 if power[1] == "W" else power[0]
                 readings.append({"id": load.id, "draw_kw": draw, "reported_at": reported})
         return block, readings
 

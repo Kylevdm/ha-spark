@@ -204,22 +204,22 @@ class SessionCache:
         due: list[tuple[SessionSource, _SessionSourceState]],
     ) -> None:
         async def read(
-            client: httpx.AsyncClient, source: SessionSource,
-        ) -> tuple[FreeSession, ...] | None:
+            client: httpx.AsyncClient, source: SessionSource, state: _SessionSourceState,
+        ) -> None:
             try:
-                return await self._read(settings, client, source, now)
+                sessions = await self._read(settings, client, source, now)
             except Exception:  # noqa: BLE001 - a source failure only means no update
-                return None
-
-        try:
-            async with httpx.AsyncClient(timeout=settings.ha_timeout) as client:
-                readings = await asyncio.gather(*(read(client, source) for source, _ in due))
-        except Exception:  # noqa: BLE001 - client failure is a failed poll, not a failed tick
-            return
-        for (_, state), sessions in zip(due, readings, strict=True):
+                return
+            # Kept as each source completes, so a cancelled poll keeps finished reads.
             if sessions is not None:
                 state.sessions = sessions
                 state.read_at = now
+
+        try:
+            async with httpx.AsyncClient(timeout=settings.ha_timeout) as client:
+                await asyncio.gather(*(read(client, source, state) for source, state in due))
+        except Exception:  # noqa: BLE001 - client failure is a failed poll, not a failed tick
+            return
 
     @staticmethod
     async def _read(

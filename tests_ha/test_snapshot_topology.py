@@ -16,6 +16,10 @@ from tests_ha.test_polling import URL, fixture, summary
 
 
 @pytest.mark.parametrize("unit,value,expected", [("kW", "2.5", 2.5), ("W", "2500", 2.5),
+                                                  # kW passes through exactly (no W round trip).
+                                                  ("kW", "0.1203", 0.1203),
+                                                  ("kW", "1e306", 1e306),
+                                                  ("kW", "-1", None),
                                                   ("W", "unavailable", None),
                                                   ("A", "10", None)])
 async def test_power_report_crosses_snapshot(

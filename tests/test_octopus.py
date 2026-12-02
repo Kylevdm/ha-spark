@@ -1112,13 +1112,15 @@ def _freeze(monkeypatch: pytest.MonkeyPatch, now: datetime) -> None:
 
 
 @respx.mock
-async def test_two_graphql_reads_mint_one_token(octopus_client: httpx.AsyncClient) -> None:
+async def test_two_graphql_reads_mint_one_token() -> None:
     route = respx.post(GRAPHQL).mock(side_effect=[
         _token("jwt-private"), _no_dispatches(),
         httpx.Response(200, json=agreement_payload()),
     ])
-    await fetch_planned_dispatches(_dispatch_settings(), octopus_client)
-    await fetch_agreement_rates(_dispatch_settings(), octopus_client)
+    # Two independently built clients, as two runs use: the token cache is not per client.
+    async with httpx.AsyncClient() as first, httpx.AsyncClient() as second:
+        await fetch_planned_dispatches(_dispatch_settings(), first)
+        await fetch_agreement_rates(_dispatch_settings(), second)
     assert route.call_count == 3
     assert _mints(route) == 1
     assert route.calls[2].request.headers["Authorization"] == "JWT jwt-private"
