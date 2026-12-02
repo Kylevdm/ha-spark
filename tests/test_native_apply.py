@@ -34,7 +34,8 @@ async def test_timeout_does_not_stack_apply(monkeypatch):
     lines = await apply.send([
         {"kind": "export", "inverter_id": "inverter", "request": "none"},
     ], epoch=2)
-    assert all(line.outcome == ActionOutcome.FAILED for line in lines)
+    assert all(line.outcome == ActionOutcome.BLOCKED for line in lines)
+    assert lines == ["[PENDING] native action: result pending"]
     assert len(queue.pending) == 1
     lines = await apply.send([], epoch=3)
     assert all("apply pending" in line for line in lines)
@@ -102,8 +103,105 @@ def test_per_intent_length_mismatch_is_failure():
     assert len(result_lines(result, 2)) == 2
 
 
-def test_no_result_is_failure():
-    assert result_lines(None, 1)[0].outcome == ActionOutcome.FAILED
+@pytest.mark.parametrize("result", [
+    None, CommandResult(session_id="session", sequence=1, outcome="pending"),
+])
+def test_no_result_is_pending(result):
+    [line] = result_lines(result, 1)
+    assert line == "[PENDING] native action: result pending"
+    assert line.outcome == ActionOutcome.BLOCKED
+
+
+async def test_result_within_wait_is_not_logged_as_late(monkeypatch, caplog):
+    from ha_spark.api.commands import FetchRequest
+
+    queue = CommandQueue("session")
+    apply = NativeApply(queue)
+
+    async def wait(sequence):
+        queue.fetch(FetchRequest(session_id="session", integration_session_id="receiver",
+                                 last_result_sequence=0))
+        result = CommandResult(session_id="session", sequence=sequence, outcome="applied")
+        queue.accept(result)
+        return result
+
+    monkeypatch.setattr(queue, "wait", wait)
+    caplog.set_level("INFO", logger="ha_spark.api.native_apply")
+    [line] = await apply.send([{"kind": "charge_current_limit"}], epoch=2)
+    assert line == "[VERIFIED] native action: applied"
+    assert line.outcome == ActionOutcome.VERIFIED
+    await apply.send([{"kind": "charge_current_limit"}], epoch=2)
+    assert "(late)" not in caplog.text
+
+
+async def test_late_result_is_logged_once_on_next_send(monkeypatch, caplog):
+    from ha_spark.api.commands import FetchRequest, IntentResult
+
+    queue = CommandQueue("session")
+    apply = NativeApply(queue)
+    fetch = FetchRequest(session_id="session", integration_session_id="receiver",
+                         last_result_sequence=0)
+    intents = [{"kind": kind} for kind in ("charge_window", "export", "charge_current_limit")]
+
+    async def wait(sequence):
+        queue.fetch(fetch)
+        if sequence == 1:
+            return None
+        result = CommandResult(session_id="session", sequence=sequence, outcome="applied")
+        queue.accept(result)
+        return result
+
+    monkeypatch.setattr(queue, "wait", wait)
+    caplog.set_level("INFO", logger="ha_spark.api.native_apply")
+    await apply.send(intents, epoch=2)
+    await apply.send(intents, epoch=2)  # still unresolved, not lost
+    assert not caplog.messages
+    queue.accept(CommandResult(
+        session_id="session", sequence=1, outcome="refused", intents=[
+            IntentResult(outcome="applied", written_a=10.0),
+            IntentResult(outcome="refused", reason="not_supervised"),
+            IntentResult(outcome="unverified"),
+        ],
+    ))
+    [line] = await apply.send(intents[:1], epoch=2)
+    assert line.outcome == ActionOutcome.VERIFIED  # only the new apply affects its verdict
+    assert caplog.messages == [
+        "[VERIFIED] native action result (late): applied",
+        "[REFUSED] native action result (late): not_supervised",
+        "[UNVERIFIED] native action result (late): unverified",
+    ]
+    caplog.clear()
+    await apply.send(intents[:1], epoch=2)
+    assert not caplog.messages
+
+
+async def test_evicted_result_is_logged_lost_once(monkeypatch, caplog):
+    from ha_spark.api.commands import FetchRequest
+
+    queue = CommandQueue("session")
+    apply = NativeApply(queue)
+    fetch = FetchRequest(session_id="session", integration_session_id="receiver",
+                         last_result_sequence=0)
+    intents = [{"kind": "charge_current_limit"}]
+
+    async def wait(sequence):
+        queue.fetch(fetch)
+        return CommandResult(session_id="session", sequence=sequence, outcome="pending")
+
+    monkeypatch.setattr(queue, "wait", wait)
+    caplog.set_level("INFO", logger="ha_spark.api.native_apply")
+    await apply.send(intents, epoch=2)
+    queue.accept(CommandResult(session_id="session", sequence=1, outcome="applied"))
+    for _ in range(64):
+        command = queue.enqueue(epoch=2, kind="sync_clock", payload={"requester_kind": "cli"})
+        queue.fetch(fetch)
+        queue.accept(CommandResult(session_id="session", sequence=command.sequence,
+                                   outcome="applied"))
+    await apply.send(intents, epoch=2)
+    assert caplog.messages == ["native action result lost"]
+    caplog.clear()
+    await apply.send(intents, epoch=2)
+    assert not caplog.messages
 
 
 @pytest.mark.parametrize("outcome,reason,accepted", [
