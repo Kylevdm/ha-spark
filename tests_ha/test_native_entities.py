@@ -151,6 +151,61 @@ async def test_lifetime_totals_reject_zero_and_backward_frames(
     await poll_totals(good_values, 0, accepted=False)
 
 
+async def test_lifetime_total_recovers_after_implausibly_high_frame(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker,
+    native_transport: FakeSolisDevice, freezer: FrozenDateTimeFactory,
+) -> None:
+    native_transport.set_read_frames()
+    entry = await native_entry(hass, aioclient_mock)
+    coordinator = entry.runtime_data
+    point = next(p for p in POINTS if p.address == 33169)
+    sensor = NativeSensor(coordinator, coordinator.native.inverters["inv1"], point)
+
+    async def poll(words: list[int]) -> None:
+        native_transport.set_input(point.address, words)
+        freezer.tick(timedelta(seconds=30))
+        await ticks(hass, freezer, 9)
+
+    await poll([0, 28_000])
+    assert sensor.available
+    assert sensor.native_value == 28_000
+    await poll([0xFFFF, 0xFFFF])
+    assert not sensor.available
+    assert sensor.native_value is None
+    await poll([0, 28_001])
+    assert sensor.available
+    assert sensor.native_value == 28_001
+
+
+async def test_lifetime_total_requires_a_new_frame_after_a_long_gap(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker,
+    native_transport: FakeSolisDevice, freezer: FrozenDateTimeFactory,
+) -> None:
+    native_transport.set_read_frames()
+    native_transport.set_input(33169, [0, 28_000])
+    entry = await native_entry(hass, aioclient_mock)
+    coordinator = entry.runtime_data
+    point = next(p for p in POINTS if p.address == 33169)
+    sensor = NativeSensor(coordinator, coordinator.native.inverters["inv1"], point)
+    await ticks(hass, freezer, 9)
+    assert sensor.native_value == 28_000
+
+    # Re-reading the accepted frame must not restart the elapsed-time allowance.
+    freezer.tick(timedelta(minutes=30))
+    assert sensor.native_value == 28_000
+    native_transport.set_input(point.address, [0, 28_101])
+    await ticks(hass, freezer, 9)
+    assert not sensor.available
+
+    # Waiting cannot make the rejected frame available, but a new frame can now
+    # report the same increase. The rejection must not have restarted the clock.
+    freezer.tick(timedelta(minutes=30))
+    assert sensor.native_value is None
+    await ticks(hass, freezer, 9)
+    assert sensor.available
+    assert sensor.native_value == 28_101
+
+
 async def test_enabled_previous_period_sensor_has_no_state_class(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker,
     native_transport: FakeSolisDevice, freezer: FrozenDateTimeFactory,
