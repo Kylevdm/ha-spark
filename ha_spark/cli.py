@@ -25,7 +25,7 @@ from uuid import UUID
 import yaml
 
 from ha_spark.api.site_pairing import REPLACE_TEXT
-from ha_spark.authority import authority_view, load_authority
+from ha_spark.authority import authority_view, load_authority, retirement_status
 from ha_spark.config import _SECRET_OPTION_KEYS, ConfigError, Settings, load_settings
 from ha_spark.daemon_channel import (
     MAX_CONFIG_BYTES,
@@ -70,7 +70,11 @@ from ha_spark.energy.readiness_ledger import ReadinessLedger, slot_start
 from ha_spark.energy.readiness_measurements import COMPONENTS, ReadinessDays
 from ha_spark.energy.report import format_plan
 from ha_spark.energy.scheduler import run_forever
-from ha_spark.energy.solar_source import NATIVE_PREVIEW_NOTE, solar_source_from_store
+from ha_spark.energy.solar_source import (
+    NATIVE_PREVIEW_NOTE,
+    NATIVE_SOC_PREVIEW_NOTE,
+    solar_source_from_store,
+)
 from ha_spark.energy.sources import _to_float
 from ha_spark.energy.stats import (
     LoadAccuracy,
@@ -670,14 +674,21 @@ async def _cmd_plan(settings: Settings, *, apply: bool) -> int:
             _print_reply(reply)
             return 1 if reply.error else 0
     source = solar_source_from_store(settings)
+    native_soc_preview = retirement_status(settings) is not None
     async with HomeAssistantRest(
         settings.ha_rest_url, settings.auth_token, timeout=settings.ha_timeout
     ) as rest:
-        run = await current_plan(settings, rest, source=source)
-        plan, load_source = run.plan, run.load_source
-        print(format_plan(plan, load_source, forecast_date=run.forecast.target_date, tz=run.tz))
+        run = await current_plan(
+            settings, rest, source=source, native_soc_preview=native_soc_preview,
+        )
+        print(format_plan(
+            run.plan, run.load_source, forecast_date=run.forecast.target_date, tz=run.tz,
+            native_soc_preview=native_soc_preview,
+        ))
         if source.kind == "native":
             print(NATIVE_PREVIEW_NOTE)
+        if native_soc_preview:
+            print(NATIVE_SOC_PREVIEW_NOTE)
         if apply:
             print(REFUSED)
     return 0
