@@ -80,6 +80,7 @@ async def current_plan(
     dispatch_handover: bool = False,
     evidence_options: Evidence | None = None,
     retired: bool | None = None,
+    native_soc_preview: bool = False,
 ) -> PlanRun:
     """Compute tonight's plan under the configured tariff provider.
 
@@ -90,6 +91,7 @@ async def current_plan(
     daemon tick's checked measurement, reused as-is so the plan carries the
     exact observation the loop made (no independent reread). ``source`` is
     the solar source context every plan must state explicitly (#519).
+    ``native_soc_preview`` marks a CLI preview without access to the site snapshot.
 
     ``limits`` is the accepted limits record; omitted, the daemon's in-process
     record (agent previews), else the durable record (CLI). The applied plan
@@ -116,7 +118,7 @@ async def current_plan(
     sessions = await (session_cache or context.session_cache or SessionCache()).poll(settings)
     inputs, cfg, forecast = await gather_inputs(
         settings, rest, soc=soc, source=source, sessions=sessions,
-        evidence_options=evidence_options, retired=retired,
+        evidence_options=evidence_options, retired=retired, native_soc_preview=native_soc_preview,
     )
     inputs = replace(inputs, dispatch_handover=dispatch_handover)
     schedule = build_schedule(settings, inputs, cfg)

@@ -346,6 +346,25 @@ class ConsumptionReadError(OctopusApiError):
 
 # 1500 half-hours a page covers decades of history; a cursor that never ends stops here.
 _MAX_CONSUMPTION_PAGES = 500
+_MAX_RATES_PAGES = _MAX_CONSUMPTION_PAGES
+
+
+def _valid_next_url(
+    url: httpx.URL, base: httpx.URL, prefix: str, request_params: httpx.QueryParams,
+) -> bool:
+    if (
+        (url.scheme, url.host, url.port) != (base.scheme, base.host, base.port)
+        or url.userinfo or url.fragment or not url.path.startswith(prefix)
+        or {".", ".."}.intersection(url.path.split("/"))
+        or "\\" in url.path or "%" in url.path
+        or b"%" in url.raw_path.partition(b"?")[0]
+    ):
+        return False
+    next_params = url.params
+    return all(
+        next_params.get_list(key) == request_params.get_list(key)
+        for key in ("period_from", "period_to")
+    )
 
 
 def _consumption_page(
@@ -437,19 +456,7 @@ async def fetch_consumption(
                 url = httpx.URL(next_url)
             except httpx.InvalidURL:
                 raise ConsumptionReadError("offsite_next_url") from None
-            if (
-                (url.scheme, url.host, url.port) != (base.scheme, base.host, base.port)
-                or url.userinfo or url.fragment or not url.path.startswith(prefix)
-                or {".", ".."}.intersection(url.path.split("/"))
-                or "\\" in url.path or "%" in url.path
-                or b"%" in url.raw_path.partition(b"?")[0]
-            ):
-                raise ConsumptionReadError("offsite_next_url")
-            next_params = url.params
-            if any(
-                next_params.get_list(key) != request_params.get_list(key)
-                for key in ("period_from", "period_to")
-            ):
+            if not _valid_next_url(url, base, prefix, request_params):
                 raise ConsumptionReadError("offsite_next_url")
     raise ConsumptionReadError("invalid_payload")  # Repeated cursor or too many pages.
 
@@ -482,27 +489,40 @@ async def fetch_standard_unit_rates(
         product_code, tariff_code = settings.octopus_product_code, settings.octopus_tariff_code
     else:
         product_code, tariff_code = await discover_import_tariff(settings)
-    url = (
-        f"{settings.octopus_api_url.rstrip('/')}/products/{product_code}"
-        f"/electricity-tariffs/{tariff_code}/standard-unit-rates/"
-    )
+    api_prefix = settings.octopus_api_url.rstrip("/") + "/"
     period_from = period_from.astimezone(UTC)
     params: dict[str, str] = {"period_from": period_from.isoformat()}
     if period_to is not None:
         period_to = period_to.astimezone(UTC)
         params["period_to"] = period_to.isoformat()
 
+    try:
+        base = httpx.URL(api_prefix)
+        url = httpx.URL(
+            f"{api_prefix}products/{product_code}"
+            f"/electricity-tariffs/{tariff_code}/standard-unit-rates/",
+            params=params,
+        )
+    except (httpx.InvalidURL, ValueError):
+        raise OctopusApiError("Octopus rates request failed: HTTP or payload error") from None
+    prefix = base.path.rstrip("/") + "/"
+    rates_path = url.path
+    request_params = url.params
     points: list[PricePoint] = []
     auth = httpx.BasicAuth(settings.octopus_api_key, "")
     async with httpx.AsyncClient(auth=auth, timeout=settings.ha_timeout) as client:
-        next_url: str | None = url
-        next_params: dict[str, str] | None = params
-        while next_url:
+        visited: set[httpx.URL] = set()
+        while True:
+            if url in visited:
+                raise OctopusApiError("Octopus rates pagination repeated a page link")
+            if len(visited) >= _MAX_RATES_PAGES:
+                raise OctopusApiError("Octopus rates pagination exceeded the page limit")
+            visited.add(url)
             try:
-                response = await client.get(next_url, params=next_params)
+                response = await client.get(url)
                 response.raise_for_status()
                 payload = response.json()
-            except (httpx.HTTPError, ValueError):
+            except (httpx.HTTPError, httpx.InvalidURL, ValueError):
                 raise OctopusApiError(
                     "Octopus rates request failed: HTTP or payload error"
                 ) from None
@@ -513,13 +533,18 @@ async def fetch_standard_unit_rates(
                 if point.end > period_from and (period_to is None or point.start < period_to)
             )
             next_url = payload.get("next")
-            if next_url is not None and (
-                not isinstance(next_url, str)
-                or not next_url.startswith(f"{settings.octopus_api_url.rstrip('/')}/")
-            ):
-                raise OctopusApiError("Octopus rates pagination points outside configured API")
-            next_params = None
-    return tuple(sorted(points, key=lambda p: p.start))
+            if next_url is None:
+                return tuple(sorted(points, key=lambda p: p.start))
+            try:
+                if not isinstance(next_url, str) or not next_url.startswith(api_prefix):
+                    raise ValueError
+                url = httpx.URL(next_url)
+                if url.path != rates_path or not _valid_next_url(url, base, prefix, request_params):
+                    raise ValueError
+            except (httpx.InvalidURL, ValueError):
+                raise OctopusApiError(
+                    "Octopus rates pagination points outside configured API"
+                ) from None
 
 
 _KRAKEN_TOKEN_QUERY = """

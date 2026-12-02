@@ -97,13 +97,19 @@ class _Read(NamedTuple):
 
 _Fact = AxleEvent | _Stop | _Read
 
+# The pre-notice commit gives up quickly on a locked database; record_tick retries.
+_PRE_NOTICE_BUSY_TIMEOUT_S = 0.1
+
 
 class AxleEventStore:
     def __init__(self, db_path: str) -> None:
         self.db_path = db_path
 
-    async def _record(self, facts: tuple[AxleEvent | _Stop, ...], reads: tuple[_Read, ...]) -> None:
-        async with aiosqlite.connect(self.db_path) as db:
+    async def _record(
+        self, facts: tuple[AxleEvent | _Stop, ...], reads: tuple[_Read, ...],
+        *, busy_timeout: float = 5.0,
+    ) -> None:
+        async with aiosqlite.connect(self.db_path, timeout=busy_timeout) as db:
             await db.execute("BEGIN IMMEDIATE")
             await db.execute(_SCHEMA)
             await db.execute(_READS_SCHEMA)
@@ -275,6 +281,16 @@ class AxleEventRecorder:
         except Exception:
             log.warning("Axle event recording failed")
 
+    async def commit_lifecycle(self, settings: Settings) -> None:
+        """Best-effort commit of captured lifecycle facts before the notice pass."""
+        try:
+            # Fail fast on a locked database: the notice pass must not wait on recording.
+            await self._commit_pending(
+                settings, lifecycle_only=True, busy_timeout=_PRE_NOTICE_BUSY_TIMEOUT_S,
+            )
+        except Exception:
+            log.warning("Axle event recording failed")
+
     async def record_tick(
         self, settings: Settings, now: datetime, revision: PlanRevision | None, integration: bool,
     ) -> None:
@@ -288,19 +304,28 @@ class AxleEventRecorder:
         try:
             if not integration:
                 await self._capture_legacy(settings, now, revision, stale=first_tick)
-            batch = tuple(self._pending.items())
-            if batch:
-                await AxleEventStore(settings.db_path)._record(
-                    tuple(fact for _, fact in batch if not isinstance(fact, _Read)),
-                    tuple(fact for _, fact in batch if isinstance(fact, _Read)),
-                )
-                for key, fact in batch:
-                    if self._pending.get(key) is fact:
-                        self._pending.pop(key)
-                    if key[0] == "accepted" and key[1] not in self._stored:
-                        self._stored.append(key[1])
+            await self._commit_pending(settings)
         except Exception:
             log.warning("Axle event recording failed")
+
+    async def _commit_pending(
+        self, settings: Settings, *, lifecycle_only: bool = False, busy_timeout: float = 5.0,
+    ) -> None:
+        batch = tuple((key, fact) for key, fact in self._pending.items()
+                      if not lifecycle_only or not isinstance(fact, _Read))
+        if not batch:
+            return
+        # A background tick can overlap the flush; lifecycle writes are idempotent.
+        await AxleEventStore(settings.db_path)._record(
+            tuple(fact for _, fact in batch if not isinstance(fact, _Read)),
+            tuple(fact for _, fact in batch if isinstance(fact, _Read)),
+            busy_timeout=busy_timeout,
+        )
+        for key, fact in batch:
+            if self._pending.get(key) is fact:
+                self._pending.pop(key)
+            if key[0] == "accepted" and key[1] not in self._stored:
+                self._stored.append(key[1])
 
     def _is_retired(self, settings: Settings) -> bool:
         return self._read_retirement(settings) is not None

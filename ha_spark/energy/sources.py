@@ -886,13 +886,15 @@ async def gather_inputs(
     sessions: SessionReadings | None = None,
     evidence_options: Evidence | None = None,
     retired: bool | None = None,
+    native_soc_preview: bool = False,
 ) -> tuple[PlannerInputs, PlannerConfig, LoadForecast]:
     """Read live HA state and build (inputs, config, load forecast).
 
     ``soc`` is the daemon tick's already-checked measurement: when supplied
     it is used as-is, so the plan is sized from the exact observation the
-    loop made (no independent reread). Otherwise one observation is made
-    here through the same shared :func:`observe_soc` path.
+    loop made (no independent reread). Otherwise add-on-owned sites use the
+    shared :func:`observe_soc` path. ``native_soc_preview`` marks a CLI preview
+    on an integration-owned site, where missing SoC is not an integrity failure.
 
     ``source`` states where the plan's solar comes from (#519): the kind, the
     parsed native forecast or its absence, the snapshot's received instant,
@@ -920,11 +922,14 @@ async def gather_inputs(
             log.warning("Could not read %s (%s)", entity_id, exc)
             return None
 
-    if soc is None and retirement_status(settings) is not None:
+    missing_native_soc = soc is None and (
+        native_soc_preview or retirement_status(settings) is not None
+    )
+    if missing_native_soc:
         # Integration-owned: SoC comes only from the snapshot; never a REST substitute.
         soc = SocMeasurement(SocStatus.UNAVAILABLE, datetime.now(UTC))
     soc_measurement = soc if soc is not None else await observe_soc(settings, rest)
-    if not soc_measurement.ok:
+    if not soc_measurement.ok and not (missing_native_soc and native_soc_preview):
         log.warning("SoC measurement failed integrity check: %s", soc_measurement.reason)
     voltage = await state(settings.battery_voltage_entity)
     solar = await state(settings.solar_tomorrow_entity) if source.kind == "entities" else None

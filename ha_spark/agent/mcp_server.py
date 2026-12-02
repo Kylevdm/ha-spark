@@ -52,6 +52,11 @@ class _Gated(FastMCP):
     ) -> Sequence[ContentBlock] | dict[str, Any]:
         if not self._permitted(name):
             raise ToolError(f"Unknown tool: {name}")
+        if name == "get_statistics":
+            # FastMCP JSON-decodes this string to None, which means today to the tool.
+            at = arguments.get("at")
+            if isinstance(at, str) and at.strip() == "null":
+                raise ToolError(tools.INVALID_AT)
         return await super().call_tool(name, arguments)
 
 

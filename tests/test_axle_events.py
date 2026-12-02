@@ -367,3 +367,21 @@ async def test_restarted_recorder_uses_only_the_newest_64_trusted_reads(
     async with aiosqlite.connect(settings.db_path) as db:
         async with db.execute("SELECT COUNT(*) FROM axle_event_reads") as cursor:
             assert await cursor.fetchone() == (min(64, later_reads + 1),)
+
+
+async def test_pre_notice_commit_gives_up_fast_on_a_locked_store(tmp_path, caplog):
+    settings = settings_for(tmp_path)
+    recorder = AxleEventRecorder(read_retirement=lambda _: None)
+    rev = plan_revision()
+    recorder.capture_native(snapshot("accepted", "tripped"), settings, rev, now=ACCEPTED)
+    async with aiosqlite.connect(settings.db_path) as other:
+        await other.execute("BEGIN IMMEDIATE")  # Another writer holds the lock.
+        # Well inside SQLite's default 5 s busy wait: the notice pass is not held up.
+        async with asyncio.timeout(2):
+            await recorder.commit_lifecycle(settings)
+        await other.rollback()
+    assert [rec.message for rec in caplog.records] == ["Axle event recording failed"]
+
+    await recorder.record_tick(settings, START, rev, True)  # The kept facts are retried.
+    [event] = await AxleEventStore(settings.db_path).events(START, END)
+    assert event.stop_reason == "tripped"

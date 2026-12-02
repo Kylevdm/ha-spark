@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.46.2
+
+- **Slow native applies no longer log a false failure (#732).** The add-on reports the result as pending after ten seconds. On its next apply attempt it logs the integration’s outcome as late, or reports the result lost if it is no longer retained. It does not resend the timed-out command.
+- **`ha-spark plan` explains why native SoC is unavailable in a CLI preview (#738).** On integration-owned sites, the preview says that native SoC is only available inside the daemon instead of showing an untrusted 0% and logging an integrity warning. The daemon's plan is unchanged.
+- **MCP statistics reject `at="null"` (#748).** API clients get the same invalid-date error as the CLI and HTTP API instead of today's statistics. Omitting `at` still uses today on the household clock.
+- **Native Solis lifetime energy totals reject implausible spikes (#814).** A single implausibly high reading shows as unavailable without blocking subsequent genuine readings until reload.
+- **Axle event acceptances and stops are saved before acknowledgement (#816).** On integration-owned sites, the add-on saves the acceptances and stop reasons the integration reports before acknowledging them, so a restart before the next recording tick no longer loses them. If the save fails or the database is busy, notices still go through without waiting and the recorder retries on its next tick.
+- **Octopus rate reads reject unexpected page links (#822).** Pagination refuses links that change the requested period or repeat a page, and stops at a 500-page limit.
+
 ## 0.46.1
 
 - **The V2L tick uses the integration’s power sensor on integration-owned sites (#764).** It reads the sensor from the topology when exactly one V2L charger is present and has a power sensor. Otherwise it skips the tick without falling back to the add-on setting. Add-on-owned sites still use the add-on setting. If you set the V2L power sensor only in the add-on's settings, set it on the V2L charger in the integration's topology too.
