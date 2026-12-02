@@ -360,3 +360,37 @@ def test_wrong_driver_single_inverter_never_replaces_the_supported_topology(
     limits = active_limits(settings)
     assert not isinstance(limits, str)
     assert limits[1].inverters[0].charge_a == 10  # never the legacy 62.5 A
+
+
+async def test_without_a_context_record_every_surface_uses_the_durable_record(
+    monkeypatch, tmp_path, record,
+) -> None:
+    """#557 T1: CLI and tests size from the durable record, as the daemon's context does."""
+    settings = Settings(db_path=str(tmp_path / "events.db"), battery_capacity_kwh=100,
+                        battery_voltage_v=52, timezone="UTC")
+    save_topology_record(settings, 1, single())
+    durable = load_topology_record(settings)
+    record(None)
+    # Plan and mode preconditions read the record in force through the one accessor.
+    assert execution_context().limits_in_force(settings) == durable
+    # The writer sizes from it.
+    assert active_limits(settings) == (single(), effective_limits(single()))
+    # run_once plans with it.
+    current = _plan_at(31.0)
+    device = _AmpsDevice({31.0: 38.0}, settings.battery_voltage_v)
+    _patch_run_once_io(monkeypatch, current, device)
+    fake = scheduler.current_plan
+    seen: list[object] = []
+
+    async def capture(*args: object, **kw: object) -> object:
+        seen.append(kw["limits"])
+        return await fake(*args, **kw)
+
+    monkeypatch.setattr(scheduler, "current_plan", capture)
+    await scheduler.run_once(settings, soc=current.soc, previous_plan=None,
+                             source=entities_source(settings))
+    assert seen == [durable]
+    # A context record still wins over the durable one.
+    record(LoadedTopology())
+    assert execution_context().limits_in_force(settings) == LoadedTopology()
+    assert active_limits(settings) != (single(), effective_limits(single()))
