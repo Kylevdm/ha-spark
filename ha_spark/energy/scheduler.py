@@ -2294,14 +2294,15 @@ async def _run_paired(
                         await send_notification(settings, rest, "ha-spark authority fault", fault)
                     await notify_remapped_holds(settings, rest)
                     if retired:
-                        # A snapshot may have arrived during the awaits above: capture the
-                        # exact one the notice pass is about to acknowledge (no await between).
+                        # Pin the snapshot so a heartbeat during the flush cannot change
+                        # which transitions the notice pass acknowledges.
+                        notice_link = state.integration_link
                         axle_recorder.capture_native(
-                            state.integration_link.v4, settings, last_revision,
-                            now=utc_datetime.now(UTC),
+                            notice_link.v4, settings, last_revision, now=utc_datetime.now(UTC),
                         )
+                        await axle_recorder.commit_lifecycle(settings)
                         await notify_export_transitions(
-                            settings, rest, state.integration_link,
+                            settings, rest, notice_link,
                             acknowledged=state.acknowledged_exports,
                             planned_for=state.export_notice_context,
                         )
