@@ -1,9 +1,11 @@
 """Published-port credential and request isolation at the build_app seam."""
 
 import ast
+import logging
 import sqlite3
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -31,6 +33,44 @@ def test_published_auth_precedes_routing(tmp_path: Path) -> None:
             assert reply.json() == {"detail": "unauthorized"}
             assert reply.headers["WWW-Authenticate"] == "Bearer"
     assert not Path(state.settings.db_path).exists()
+
+
+async def test_published_port_refuses_unknown_scope(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    state = agent_state(tmp_path)
+    app = build_app(state, api_clients=ApiClientStore(state.settings.db_path))
+    receive, send = AsyncMock(), AsyncMock()
+    await app({"type": "unknown"}, receive, send)
+    receive.assert_not_awaited()
+    send.assert_not_awaited()
+    assert caplog.record_tuples == [(
+        api_audit.__name__, logging.WARNING,
+        "API client denied: client=unknown reason=request_refused",
+    )]
+
+
+@pytest.mark.parametrize(("method", "path"), [
+    ("PUT", "/mcp"), ("GET", "/mcp?x=1"), ("GET", "/agent/plan/"),
+])
+def test_published_path_variants_are_refused_without_redirects(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch,
+    method: str, path: str,
+) -> None:
+    monkeypatch.setattr(api_clients, "time_ns", lambda: 1_000_000_000)
+    monkeypatch.setattr(api_gate, "monotonic", lambda: 1000.0)
+    state = agent_state(tmp_path)
+    store = ApiClientStore(state.settings.db_path)
+    token = create_api_token(store)
+    with TestClient(build_app(state, api_clients=store)) as client:
+        unauthenticated = client.request(method, path, follow_redirects=False)
+        assert unauthenticated.status_code == 401
+        reply = client.request(method, path, headers=bearer(token), follow_redirects=False)
+        assert reply.status_code == 404
+        assert reply.json() == {"detail": "Not Found"}
+        assert "Location" not in reply.headers
+    assert (api_audit.__name__, logging.WARNING,
+            "API client denied: client=reader reason=request_refused") in caplog.record_tuples
 
 
 @pytest.mark.parametrize("peer", [None, "testclient"])
@@ -260,6 +300,19 @@ def test_published_routes_are_the_explicit_read_allowlist(tmp_path: Path) -> Non
     assert {(m.upper(), p) for p, ops in paths.items() for m in ops} == (
         exposure.PUBLISHED_ROUTES - {("GET", "/openapi.json")}
     )
+
+
+def test_mcp_log_filter_preserves_root_records_from_other_mcp_directories(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    state = agent_state(tmp_path)
+    build_app(state, api_clients=ApiClientStore(state.settings.db_path))
+    root = logging.getLogger()
+    message = "Unrelated root log record"
+    record = root.makeRecord(root.name, logging.WARNING, str(tmp_path / "mcp" / "worker.py"),
+                             1, message, (), None)
+    root.handle(record)
+    assert (root.name, logging.WARNING, message) in caplog.record_tuples
 
 
 def test_mcp_sdk_root_logging_never_reaches_the_log(

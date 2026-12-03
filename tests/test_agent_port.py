@@ -67,6 +67,8 @@ async def test_daemon_removes_old_token_file_and_opens_only_credential_gated_por
     assert list(listeners) == [INGRESS_PORT, AGENT_PORT]
     assert listeners[INGRESS_PORT].config.proxy_headers
     assert not listeners[AGENT_PORT].config.proxy_headers
+    assert listeners[INGRESS_PORT].config.ws == "auto"
+    assert listeners[AGENT_PORT].config.ws == "none"
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=listeners[AGENT_PORT].config.app),
         base_url="http://ha.test",

@@ -1365,7 +1365,8 @@ class _PeerGate:
 
 def make_server(app: FastAPI, host: str, port: int) -> uvicorn.Server:
     config = uvicorn.Config(app, host=host, port=port, log_level="warning", access_log=False,
-                            proxy_headers=port != AGENT_PORT)
+                            proxy_headers=port != AGENT_PORT,
+                            ws="none" if port == AGENT_PORT else "auto")
     return uvicorn.Server(config)
 
 

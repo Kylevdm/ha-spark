@@ -471,8 +471,9 @@ below is off and the legacy entity path is unchanged.
 
 Known limitations: native Solcast needs a household time zone whose UTC offset
 is a whole number of half-hours (otherwise native solar counts as zero); and the
-add-on's own CLI and agent previews plan with zero solar on a native site,
-because only the daemon has the forecast.
+CLI and offline previews compute with zero solar on a native site because only
+the daemon has the forecast. The API serves the daemon's plan snapshot instead
+of computing a preview.
 
 ### Entities
 
@@ -2078,20 +2079,22 @@ ha-spark daemon running. The CLI uses the owner-only Unix socket, not HTTP.
 ha-spark api-client create NAME
 ha-spark api-client list
 ha-spark api-client revoke NAME
+ha-spark api-client set-level NAME read
 ```
 
 Replace `NAME` with a unique name of 1–32 lowercase letters, digits, underscores
-or hyphens. `create` shows the token once; save it securely for that program.
-ha-spark stores only a hash of the token. `list` shows each client's name,
-level, creation time, last authentication and revocation time, never its token.
-`revoke` permanently stops that token from working without affecting other
-clients. Every client is at the `read` level in 0.47.0.
+or hyphens. `create` prints the bare token once; save it securely for that program.
+ha-spark stores only a hash of the token. `list` prints a JSON array with
+`name`, `level`, `created_at`, `last_authenticated_at` and `revoked_at` for each
+client, never its token. `revoke` permanently stops that token from working
+without affecting other clients. `revoke` and `set-level` print nothing on
+success. Every client is at the `read` level in 0.47.0.
 
 #### What clients can read
 
 | MCP tool | REST endpoint | Result |
 |---|---|---|
-| `get_plan` | `GET /agent/plan` | The last plan and its planned actions |
+| `get_plan` | `GET /agent/plan` | The last plan as sensor-style entities plus a text explanation; `actions` is always empty |
 | `get_state` | `GET /agent/state` | Snapshot inputs, devices and the confirmed operating mode (`authority_unknown` if unconfirmed) |
 | `get_forecast` | `GET /agent/forecast` | The base-load forecast used for that plan |
 | `get_predictions` | `GET /agent/predictions` | Advisory predictions |
@@ -2099,9 +2102,12 @@ clients. Every client is at the `read` level in 0.47.0.
 | `get_statistics` | `GET /agent/statistics` | Measured energy, cost, battery savings, Axle earnings, delivery rate and event outcomes |
 
 Plan, state and forecast reads use the daemon's last plan snapshot, not a fresh
-computation. Each includes `generated_at`, the snapshot time. If there is no
-snapshot yet (for example at boot or after a hot reload), the result is
-`status: unavailable` with `generated_at: null`.
+computation. Each includes `generated_at`, the snapshot time. At boot, before
+the first snapshot, all three return `status: unavailable` with
+`generated_at: null`. A hot reload keeps the last snapshot and its
+`generated_at` until the next daemon tick replaces it. If a plan has no stored
+run (for example, a fallback plan), `get_plan` returns `status: ok`, while
+`get_state` and `get_forecast` return `status: unavailable`.
 
 `get_statistics(range, at)` accepts `day`, `week`, `month`, `year` or `all` for
 `range`. Omit `at` to use today on the household clock, or pass `YYYY-MM-DD`.
@@ -2132,10 +2138,15 @@ Tailscale Funnel, Nabu Casa or a public reverse proxy.
 
 Tailscale is only a transport: it does not bypass authentication. Every
 request requires `Authorization: Bearer <token>`, including `/openapi.json`
-and requests to unknown paths. An invalid or missing token gets `401`, or
-`429` while failed authentication is backing off. Even with a valid token,
-MCP requests with an `Origin` header get `403`, and an off agent surface
-returns `404`, including for the schema.
+and requests to unknown paths. An invalid or missing token gets `401` with
+`{"detail": "unauthorized"}` and `WWW-Authenticate: Bearer`, or `429` with
+`{"detail": "too many failed attempts"}` and `Retry-After` during backoff.
+After authentication, MCP requests with an `Origin` header get `403` before
+the agent surface is checked. If the surface is off, requests get `404`,
+including the schema. Otherwise only the exact REST paths and methods listed
+above, `GET /openapi.json` and the exact MCP path `/mcp/` are admitted. The MCP
+SDK handles methods on `/mcp/`; other paths, methods or slash variants get
+`404`, with no redirects. An MCP tool outside the read set returns `Unknown tool`.
 
 Use `http://<host-tailnet-ip>:8098/agent/...` for REST and
 `http://<host-tailnet-ip>:8098/mcp/` for MCP (Streamable HTTP). For example,
@@ -2318,7 +2329,8 @@ uses bootstrap `DB_PATH` to fix the database and data directory at startup.
 data directory or database. Settings and secrets live beside it. The add-on
 also keeps the last accepted native topology in `ha_spark_topology.json`, with
 an initialisation marker (`ha_spark_topology.initialised`), beside the database.
-The daemon is its only writer; the CLI and agent previews only read it.
+The daemon is its only writer. CLI and offline previews can read it to compute
+a plan; API plan reads serve the daemon's snapshot instead.
 
 Dispatch power evidence: `ev_power_entity` reads direct car draw (W or kW).
 `dispatch_grid_power_entity` supplies an independent grid-import reading;

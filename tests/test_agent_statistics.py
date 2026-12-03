@@ -316,7 +316,6 @@ def test_statistics_response_contains_no_secrets(
         tmp_path,
         timezone=LONDON.key,
         octopus_api_key=CANARY,
-        agent_api_token=CANARY,
         ha_token=CANARY,
     )
     slot = datetime(2026, 9, 1, 9, tzinfo=LONDON).astimezone(UTC)
