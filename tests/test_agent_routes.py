@@ -278,3 +278,25 @@ def test_agent_config_refusal_leaves_options_and_settings_untouched(
     assert settings_bytes(tmp_path) == seeded
     assert state.settings.min_soc == 20.0
     assert state.settings.db_path == str(tmp_path / "t.db")
+
+
+def test_every_published_route_requires_the_token(tmp_path: Path) -> None:
+    """Nothing on the published port answers without the bearer, the schema included."""
+    from fastapi.routing import APIRoute
+    from starlette.routing import Mount
+
+    app = build_app(_state(tmp_path), require_token=True, token="sekret")
+    requests: list[tuple[str, str]] = [("GET", "/openapi.json"), ("POST", "/mcp/")]
+    for route in app.routes:
+        if isinstance(route, APIRoute):
+            path = route.path.replace("{", "").replace("}", "")
+            requests.extend((method, path) for method in route.methods or ())
+        elif isinstance(route, Mount):
+            requests.append(("POST", f"{route.path}/"))
+    with TestClient(app) as client:
+        for method, path in requests:
+            response = client.request(method, path, json={})
+            assert response.status_code == 401, (method, path, response.status_code)
+        schema = client.get("/openapi.json", headers={"Authorization": "Bearer sekret"})
+        assert schema.status_code == 200
+        assert "/agent/plan" in schema.json()["paths"]
