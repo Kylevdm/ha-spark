@@ -13,7 +13,7 @@ import respx
 import yaml
 from fastapi.testclient import TestClient
 
-from ha_spark import cli
+from ha_spark import cli, settings_service
 from ha_spark.api.server import AppState, build_app
 from ha_spark.config import _SECRET_OPTION_KEYS, ConfigError, Settings
 from ha_spark.daemon_channel import DaemonChannel
@@ -130,6 +130,63 @@ def test_saved_pair_drops_the_shared_token_from_both_documents(tmp_path, caplog)
         assert token not in stored
     assert rollback_secrets["secrets"] == {"octopus_api_key": CANARY}
     assert rollback["revision"] == 1 and rollback_secrets["revision"] == 1
+
+
+@pytest.mark.parametrize("failed_member", ["ha_spark_config.json", "ha_spark_secrets.json"])
+def test_backup_inspection_failure_aborts_save(tmp_path, monkeypatch, caplog, failed_member):
+    service = store(tmp_path)
+    service.load(writable=True)
+    current = {}
+    for name, member in (("ha_spark_config.json", "settings"),
+                         ("ha_spark_secrets.json", "secrets")):
+        path = tmp_path / name
+        document = json.loads(path.read_text())
+        document[member]["agent_api_token"] = CANARY
+        current[path] = json.dumps(document)
+        path.write_text(current[path])
+    service = store(tmp_path)
+    service.load(writable=True)
+
+    read_json = settings_service._read_json
+
+    def fail_inspection(path):
+        if path == tmp_path / failed_member:
+            raise ConfigError(CANARY)
+        return read_json(path)
+
+    monkeypatch.setattr(settings_service, "_read_json", fail_inspection)
+    with pytest.raises(ConfigError, match="^Configuration file unreadable$") as error:
+        service.save({"min_soc": 25}, 1, "cli")
+
+    assert service.revision == 1
+    for path, content in current.items():
+        assert path.read_text() == content
+    assert all(CANARY not in path.read_text() for path in tmp_path.glob("*.prev"))
+    assert CANARY not in caplog.text + "".join(traceback.format_exception(error.value))
+
+
+def test_commit_cleanup_continues_after_unlink_failure(tmp_path, monkeypatch):
+    service = store(tmp_path)
+    service.load(writable=True)
+    original_unlink = Path.unlink
+    attempted = []
+
+    def fail_first_unlink(path, *, missing_ok=False):
+        if path.parent == tmp_path and path.name.startswith(".ha_spark_config.json."):
+            attempted.append(path)
+            raise OSError
+        original_unlink(path, missing_ok=missing_ok)
+
+    def fail_backup_sync():
+        raise OSError
+
+    monkeypatch.setattr(Path, "unlink", fail_first_unlink)
+    monkeypatch.setattr(service, "_sync_directory", fail_backup_sync)
+    with pytest.raises(ConfigError, match="^Configuration save failed; restart required$"):
+        service.save({"min_soc": 25}, 1, "cli")
+
+    assert len(attempted) == 1 and attempted[0].exists()
+    assert not list(tmp_path.glob(".ha_spark_secrets.json.*"))
 
 
 def test_sanitised_previous_pair_still_recovers(tmp_path):
