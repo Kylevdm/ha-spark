@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.46.5
+
+- **The published API port no longer serves its schema without the token (#830).** With the agent surface published on port 8098, `GET /openapi.json` answered without the bearer token and showed the route list and the current exposure tier (no plan or household data). It now needs the token like every other route on that port, and a test checks that every route there refuses a request without it.
+
 ## 0.46.4
 
 - **A wrong-shaped Octopus dispatch reply counts as a failed read (#827).** If Octopus returns valid JSON in an unexpected shape, ha-spark now treats planned dispatches as unreadable and plans with untrusted dispatches, as it does for any other failed read. Before, some shapes raised an error during the planning tick, and others were read as "no dispatches".

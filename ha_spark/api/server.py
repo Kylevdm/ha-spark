@@ -657,6 +657,10 @@ def build_app(
         title="ha-spark",
         docs_url=None,
         redoc_url=None,
+        # The built-in schema route is added in ``FastAPI.setup()``, before the
+        # token dependency below exists, so it would answer without the bearer
+        # on the published port. It is registered after the gates instead.
+        openapi_url=None,
         lifespan=mcp_app.router.lifespan_context,
         gate_bindings=_gate_bindings(agent_router),
     )
@@ -685,6 +689,12 @@ def build_app(
                 raise HTTPException(status_code=401, detail="invalid or missing token")
 
         app.router.dependencies.append(Depends(_auth))
+
+    # Registered after the token dependency so the schema is gated like every
+    # other route on the published port.
+    @app.get("/openapi.json", include_in_schema=False)
+    async def openapi_schema() -> dict[str, Any]:
+        return app.openapi()
 
     if ingress:
         def register_asset(path: str, name: str, content: bytes) -> None:
