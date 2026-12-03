@@ -1,72 +1,101 @@
-"""FastMCP server exposing the agent tool core, gated per request.
-
-Mounts at ``/mcp`` from :func:`ha_spark.api.server.build_app`. The tools are the
-same protocol-agnostic core the ``/agent/*`` routes use (:mod:`ha_spark.agent.tools`);
-this module only adapts them to MCP and applies the same exposure gating, so an
-LLM client sees exactly the tools the configured tier permits. The act/write
-tools route through the same operating-mode-gated paths as the routes -- the
-model never reaches ``call_service`` directly -- and ``set_config`` refuses every
-change until owner-approved config proposals exist (#457).
-"""
+"""The published MCP adapter for the same six reads as the REST API."""
 
 from __future__ import annotations
 
+import logging
+import os
 from collections.abc import Sequence
-from datetime import date
-from typing import Any
+from typing import Any, Never
 
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ContentBlock
 from mcp.types import Tool as MCPTool
+from starlette.requests import Request
 
 from ha_spark.agent import tools
-from ha_spark.agent.exposure import OPERATION_TIERS, Tier, allowed
-from ha_spark.api.server import AGENT_CONFIG_REFUSAL, AppState
+from ha_spark.agent.api_audit import denied
+from ha_spark.agent.api_clients import ApiClientPrincipal
+from ha_spark.agent.exposure import READ_OPERATIONS, allowed, principal_from
+from ha_spark.api.server import AppState
 
 
 class _Gated(FastMCP):
-    """FastMCP with every tool registered once, gated per request by :func:`allowed`.
-
-    ``list_tools`` hides and ``call_tool`` rejects (as ``Unknown tool``, so a
-    denied tool reads the same as one absent below the tier) anything denied at
-    the live tier. ``state.settings`` is read per call -- never captured at
-    ``build_mcp`` time -- so a runtime exposure change applies without a
-    rebuild, and ``agent_surface == "off"`` denies every tool (#93).
-    """
-
     def __init__(self, state: AppState, **settings: Any) -> None:
         super().__init__("ha-spark", **settings)
         self._state = state
 
-    def _permitted(self, name: str) -> bool:
-        tier: Tier | None = OPERATION_TIERS.get(name)
-        return tier is not None and allowed(self._state, tier)
+    def _principal(self) -> ApiClientPrincipal | None:
+        try:
+            request = self._mcp_server.request_context.request
+        except LookupError:
+            return None
+        return principal_from(request.scope) if isinstance(request, Request) else None
 
     async def list_tools(self) -> list[MCPTool]:
-        return [t for t in await super().list_tools() if self._permitted(t.name)]
+        principal = self._principal()
+        if not allowed(self._state, principal, "read"):
+            denied(principal, "tool_not_allowed")
+            return []
+        return [t for t in await super().list_tools() if t.name in READ_OPERATIONS]
 
     async def call_tool(
         self, name: str, arguments: dict[str, Any]
     ) -> Sequence[ContentBlock] | dict[str, Any]:
-        if not self._permitted(name):
-            raise ToolError(f"Unknown tool: {name}")
+        principal = self._principal()
+        if name not in READ_OPERATIONS or not allowed(self._state, principal, "read"):
+            denied(principal, "tool_not_allowed")
+            raise ToolError("Unknown tool")
         if name == "get_statistics":
             # FastMCP JSON-decodes this string to None, which means today to the tool.
             at = arguments.get("at")
             if isinstance(at, str) and at.strip() == "null":
+                denied(principal, "invalid_arguments")
                 raise ToolError(tools.INVALID_AT)
-        return await super().call_tool(name, arguments)
+        try:
+            return await super().call_tool(name, arguments)
+        except ToolError as exc:
+            # FastMCP wraps tool failures with exception text. Preserve only
+            # the public statistics errors, never an unexpected failure's text.
+            detail = str(exc).removeprefix("Error executing tool get_statistics: ")
+            denied(principal, "request_refused")
+            if name == "get_statistics" and detail in (
+                tools.INVALID_RANGE, tools.INVALID_AT, "statistics unavailable",
+            ):
+                raise ToolError(f"Error executing tool get_statistics: {detail}") from None
+            raise ToolError("Tool unavailable") from None
+
+    async def read_resource(self, uri: Any) -> Never:
+        denied(self._principal(), "request_refused")
+        raise ToolError("Unknown resource")
+
+    async def get_prompt(self, name: str, arguments: dict[str, Any] | None = None) -> Never:
+        denied(self._principal(), "request_refused")
+        raise ToolError("Unknown prompt")
+
+
+class _DropMcpSdkRootRecords(logging.Filter):
+    """Drop root-logger records emitted from inside the MCP SDK package."""
+
+    _SDK_DIR = f"{os.sep}mcp{os.sep}"
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return not (record.name == "root" and self._SDK_DIR in record.pathname)
 
 
 def build_mcp(state: AppState) -> FastMCP:
-    """Build the FastMCP server: every tool registered once, gated at call time.
-
-    The gate is :func:`~ha_spark.agent.exposure.allowed` evaluated per request
-    against the live ``state.settings``, so an owner's ``POST /api/config`` on
-    ingress applies without a restart; the ``agent_surface`` master switch denies the surface.
-    """
+    """Bind the read tools; resolve their principal from the current HTTP request."""
+    # The SDK logs raw messages and unknown tool names. Use only our fixed audit
+    # messages, even when the add-on's log level is DEBUG.
+    logging.getLogger("mcp").setLevel(logging.CRITICAL + 1)
+    # It also logs rejected messages through the root logger (module-level
+    # ``logging.warning``), which the line above does not reach.
+    root = logging.getLogger()
+    if not any(isinstance(f, _DropMcpSdkRootRecords) for f in root.filters):
+        root.addFilter(_DropMcpSdkRootRecords())
+    # The SSE transport logs complete response chunks at DEBUG.
+    logging.getLogger("sse_starlette").setLevel(logging.INFO)
     mcp = _Gated(
         state,
         # Mounting the streamable-HTTP app at /mcp with the default path ("/mcp")
@@ -74,10 +103,7 @@ def build_mcp(state: AppState) -> FastMCP:
         streamable_http_path="/",
         # Tool server: no per-client session state, so skip session-id round-trips.
         stateless_http=True,
-        # Keep the Host allow-list off (2026-06-25): hosts vary behind ingress
-        # and Nabu Casa, where a fixed list would reject legitimate clients.
-        # build_app rejects every present Origin on the token-gated published
-        # port; ingress accepts HA's varying browser Origin after its peer gate.
+        # Hosts vary by transport; the published gate refuses every Origin.
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
     )
 
@@ -106,11 +132,6 @@ def build_mcp(state: AppState) -> FastMCP:
         return (await tools.get_predictions(state.settings)).model_dump()
 
     @mcp.tool()
-    async def get_health() -> dict[str, object]:
-        """Doctor checks (HA/Ollama/DB/history)."""
-        return (await tools.get_health(state.settings)).model_dump()
-
-    @mcp.tool()
     async def get_statistics(range: Any = None, at: Any = None) -> dict[str, object]:
         """Measured energy, cost, battery savings, Axle earnings and coverage
         for a household calendar range (day|week|month|year|all; at = YYYY-MM-DD, default today)."""
@@ -131,32 +152,5 @@ def build_mcp(state: AppState) -> FastMCP:
     async def get_context() -> dict[str, object]:
         """Stored household context facts."""
         return (await tools.get_context(state.settings)).model_dump()
-
-    @mcp.tool()
-    async def add_context(
-        kind: str, start_date: str, end_date: str, note: str = ""
-    ) -> dict[str, object]:
-        """Add a household context fact (e.g. away/guests). Dates are ISO YYYY-MM-DD."""
-        return (
-            await tools.add_context(
-                state.settings,
-                kind,
-                date.fromisoformat(start_date),
-                date.fromisoformat(end_date),
-                note=note,
-            )
-        ).model_dump()
-
-    @mcp.tool()
-    async def run_plan() -> dict[str, object]:
-        """Recompute and apply the plan now (apply gated by the site operating mode)."""
-        return (await tools.run_plan(state.settings, executor=state.executor)).model_dump()
-
-    @mcp.tool()
-    async def set_config(updates: Any = None) -> dict[str, object]:
-        """Unavailable: agent config changes need owner approval (not in this version)."""
-        # Untyped so FastMCP's argument validation can't fail first and echo
-        # the submitted value in its error; the argument is never read (#457).
-        raise ToolError(f"{AGENT_CONFIG_REFUSAL['error']}: {AGENT_CONFIG_REFUSAL['detail']}")
 
     return mcp

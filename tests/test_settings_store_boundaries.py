@@ -58,7 +58,8 @@ def test_legacy_fixture_seeds_equivalent_effective_settings(tmp_path, edited, ca
     assert CANARY not in json.dumps(document)
     saved_secrets = json.loads((tmp_path / "ha_spark_secrets.json").read_text())["secrets"]
     assert "agent_api_token" not in document["settings"] and "agent_api_token" not in saved_secrets
-    assert ("Ignoring deprecated agent settings" in caplog.text) == edited
+    assert "agent_exposure" not in document["settings"] and "agent_exposure" not in saved_secrets
+    assert "Ignoring deprecated agent settings" in caplog.text
     assert CANARY not in caplog.text
     assert "v2l_budget_kwh, v2l_preferred_rate_kw" in caplog.text
 
@@ -95,8 +96,9 @@ def test_saved_pair_drops_the_shared_token_from_both_documents(tmp_path, caplog)
     secret = tmp_path / "ha_spark_secrets.json"
     config = json.loads(ordinary.read_text())
     secrets = json.loads(secret.read_text())
-    config["settings"]["agent_api_token"] = "old-ordinary-token"
-    secrets["secrets"].update(agent_api_token="old-secret-token", octopus_api_key=CANARY)
+    config["settings"].update(agent_api_token="old-ordinary-token", agent_exposure="read_write")
+    secrets["secrets"].update(agent_api_token="old-secret-token", agent_exposure="read_act",
+                              octopus_api_key=CANARY)
     ordinary.write_text(json.dumps(config))
     secret.write_text(json.dumps(secrets))
     service = store(tmp_path)
@@ -106,13 +108,16 @@ def test_saved_pair_drops_the_shared_token_from_both_documents(tmp_path, caplog)
     assert json.loads(secret.read_text()) == secrets
     assert "Ignoring deprecated agent settings" in caplog.text
     view = json.dumps(service.read_view()) + json.dumps(service.export())
-    assert "agent_api_token" not in view
+    assert "agent_api_token" not in view and "agent_exposure" not in view
     for canary in ("old-ordinary-token", "old-secret-token", CANARY):
         assert canary not in view + caplog.text
 
-    service.import_document({"agent_api_token": "old-import-token", "min_soc": 25}, 1, "import")
+    service.import_document({
+        "agent_api_token": "old-import-token", "agent_exposure": CANARY, "min_soc": 25,
+    }, 1, "import")
     assert store(tmp_path).load().min_soc == 25
-    assert "agent_api_token" not in ordinary.read_text() + secret.read_text()
+    saved = ordinary.read_text() + secret.read_text()
+    assert "agent_api_token" not in saved and "agent_exposure" not in saved
     assert json.loads(secret.read_text())["secrets"] == {"octopus_api_key": CANARY}
     assert "old-import-token" not in caplog.text
 
@@ -123,23 +128,26 @@ def test_repair_import_drops_shared_token_without_losing_other_secrets(tmp_path,
     ordinary = tmp_path / "ha_spark_config.json"
     secret = tmp_path / "ha_spark_secrets.json"
     config = json.loads(ordinary.read_text())
-    config["settings"].update(agent_api_token="old-ordinary-token", unrelated=CANARY)
+    config["settings"].update(agent_api_token="old-ordinary-token", agent_exposure="read_write",
+                              unrelated=CANARY)
     ordinary.write_text(json.dumps(config))
     secret.write_text(json.dumps({"revision": 1, "secrets": {
-        "agent_api_token": "old-secret-token", "axle_api_key": "supplier-secret",
+        "agent_api_token": "old-secret-token", "agent_exposure": "old-exposure-canary",
+        "axle_api_key": "supplier-secret",
     }}))
 
     service = store(tmp_path)
     with pytest.raises(ConfigurationRepair, match="Unknown configuration fields: 1"):
         service.load(writable=True)
-    service.import_document({"agent_api_token": "old-import-token"}, service.repair_token(),
-                            "import")
+    service.import_document({"agent_api_token": "old-import-token", "agent_exposure": "read_act"},
+                            service.repair_token(), "import")
     assert service.repair is None
     assert service.settings.axle_api_key == "supplier-secret"
-    assert "agent_api_token" not in ordinary.read_text() + secret.read_text()
+    saved = ordinary.read_text() + secret.read_text()
+    assert "agent_api_token" not in saved and "agent_exposure" not in saved
     assert "Ignoring deprecated agent settings" in caplog.text
     for canary in ("old-ordinary-token", "old-secret-token", "old-import-token", CANARY,
-                   "supplier-secret"):
+                   "supplier-secret", "old-exposure-canary"):
         assert canary not in caplog.text + json.dumps(service.read_view())
 
 

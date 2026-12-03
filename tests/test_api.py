@@ -15,7 +15,7 @@ from ha_spark.config import ConfigError, Settings
 from ha_spark.energy.models import ChargeIntent, ChargePlan
 from ha_spark.energy.soc_integrity import SocMeasurement, SocStatus
 from ha_spark.energy.soc_monitor import monitor_path
-from tests.api_helpers import OWNER_CONFIG_HEADERS, owner_client
+from tests.api_helpers import OWNER_CONFIG_HEADERS, owner_client, published_client
 from tests.authority_helpers import seed_settings, settings_bytes
 
 
@@ -255,10 +255,11 @@ def test_ingress_app_serves_the_proxy(tmp_path: Path) -> None:
 
 
 def test_token_port_is_not_peer_restricted(tmp_path: Path) -> None:
-    app = build_app(_state(tmp_path), require_token=True, token="sekret")
-    with TestClient(app, client=("192.0.2.10", 50000)) as client:
-        assert client.get("/api/health").status_code == 401
-        ok = client.get("/api/health", headers={"Authorization": "Bearer sekret"})
+    state = _state(tmp_path, agent_surface="on")
+    with published_client(state, client=("192.0.2.10", 50000)) as client:
+        auth = client.headers.pop("Authorization")
+        assert client.get("/agent/plan").status_code == 401
+        ok = client.get("/agent/plan", headers={"Authorization": auth})
         assert ok.status_code == 200
 
 
@@ -433,17 +434,15 @@ def test_published_port_has_no_config_routes_even_with_forged_ingress_headers(
     tmp_path: Path,
 ) -> None:
     """An agent token plus forged ingress headers never reaches an owner config route."""
-    state = _state(tmp_path, min_soc=20.0, agent_exposure="read")
-    app = build_app(state, require_token=True, token="sekret")
-    forged = {"Authorization": "Bearer sekret", **OWNER_CONFIG_HEADERS}
-    with TestClient(app, client=("192.0.2.10", 50000)) as client:
+    state = _state(tmp_path, min_soc=20.0, agent_surface="on")
+    forged = OWNER_CONFIG_HEADERS
+    with published_client(state, client=("192.0.2.10", 50000)) as client:
         assert client.get("/api/config", headers=forged).status_code == 404
         resp = client.post(
             "/api/config", json={"agent_exposure": "read_write", "min_soc": 30.0}, headers=forged
         )
         assert resp.status_code == 404
     assert not (tmp_path / "options.json").exists()
-    assert state.settings.agent_exposure == "read"
     assert state.settings.min_soc == 20.0
 
 

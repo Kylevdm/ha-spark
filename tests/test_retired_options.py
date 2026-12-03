@@ -3,13 +3,12 @@ import json
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
 
 from ha_spark import config, settings_service
-from ha_spark.api.server import AppState, build_app
+from ha_spark.api.server import AppState
 from ha_spark.authority import AuthorityStore
 from ha_spark.devices.execution import ExecutionContext, Ownership
-from tests.api_helpers import owner_client
+from tests.api_helpers import mcp_call, owner_client, published_client
 
 
 @pytest.mark.parametrize("keys", ["proactive_mode", "control", "both"])
@@ -70,7 +69,7 @@ async def test_config_post_drops_retired_key_and_sidecar(tmp_path: Path, surface
     path = tmp_path / "options.json"
     settings = config.Settings(
         ha_url="http://ha.test", ha_token="test", db_path=str(tmp_path / "events.db"),
-        agent_surface="on", agent_exposure="read_write",
+        agent_surface="on",
     )
     store = AuthorityStore(settings)
     store.initialise()
@@ -87,17 +86,13 @@ async def test_config_post_drops_retired_key_and_sidecar(tmp_path: Path, surface
     service = seed_settings(tmp_path, settings=settings)
     state = AppState(service.settings, path, settings_service=service)
     if surface == "mcp":
-        from mcp.server.fastmcp.exceptions import ToolError
-
-        from ha_spark.agent.mcp_server import build_mcp
-
-        # Agents can't change configuration at all (#457).
-        with pytest.raises(ToolError):
-            await build_mcp(state).call_tool("set_config", {"updates": {"proactive_mode": "on"}})
+        with published_client(state) as client:
+            result = mcp_call(client, "set_config", {"updates": {"proactive_mode": "on"}})
+        assert result["isError"] and result["content"][0]["text"] == "Unknown tool"
     elif surface == "/agent/config":
-        with TestClient(build_app(state)) as client:
+        with published_client(state) as client:
             response = client.post(surface, json={"proactive_mode": "on"})
-        assert response.status_code == 409
+        assert response.status_code == 404
     else:
         with owner_client(state) as client:
             response = client.post(surface, json={"expected_revision": service.revision,

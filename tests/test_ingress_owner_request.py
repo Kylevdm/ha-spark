@@ -3,11 +3,10 @@
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from fastapi.testclient import TestClient
 
-from ha_spark.api.server import AppState, build_app
+from ha_spark.api.server import AppState
 from ha_spark.daemon_channel import Reply
-from tests.api_helpers import owner_client
+from tests.api_helpers import outside_ingress_client, owner_client
 from tests.test_owner_mode import settings_at
 
 ROUTES = [
@@ -125,12 +124,9 @@ def test_owner_request_preserves_validated_user(guarded_state, path, kind, body)
 @pytest.mark.parametrize("listener", ["agent", "standalone"])
 def test_owner_posts_are_ingress_only(guarded_state, path, kind, body, listener):
     state, save, import_document = guarded_state
-    # As the daemon builds the published agent port: a token and no ingress peer.
-    app = (build_app(state, require_token=True, token="test-token") if listener == "agent"
-           else build_app(state))
-    with TestClient(app) as client:
+    with outside_ingress_client(state, listener == "agent") as client:
         response = client.post(path, json=body, headers={
-            "Authorization": "Bearer test-token", "X-Remote-User-Id": "owner",
+            "X-Remote-User-Id": "owner",
             "X-HA-Spark-Request": kind,
         })
     assert response.status_code == 404

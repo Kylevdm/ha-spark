@@ -16,7 +16,7 @@ from ha_spark import authority
 from ha_spark.agent import tools
 from ha_spark.api import server
 from ha_spark.api.commands import CommandQueue
-from ha_spark.api.server import AppState, build_app
+from ha_spark.api.server import AppState
 from ha_spark.api.snapshot_v4 import Authority, Fallback
 from ha_spark.daemon_channel import DaemonChannel
 from ha_spark.energy import orchestrator, plan_run, publish, sources
@@ -26,16 +26,15 @@ from ha_spark.energy.octopus import HappyHourBooking, HappyHourReading
 from ha_spark.energy.plan_run import StoredPlanRun
 from ha_spark.energy.session_allowance import SessionAllowanceCounter
 from ha_spark.ha.rest import HomeAssistantRest
+from tests.api_helpers import agent_state as _state
+from tests.api_helpers import published_client
 from tests.native_helpers import native_link
-from tests.test_agent_routes import _state
 from tests.test_agent_tools_read import snapshot_run
 from tests.test_solar_forecasts import _frozen_clock
 
 GENERATED = datetime(2026, 10, 25, 1, 10, tzinfo=UTC)
 NOW = GENERATED + timedelta(minutes=10)
 SLOTS = tuple(i / 100 for i in range(48))
-TOKEN = "api-fixture-token"
-TOKEN_HEADERS = {"Authorization": f"Bearer {TOKEN}"}
 
 
 @pytest.fixture(autouse=True)
@@ -84,14 +83,13 @@ def test_snapshot_reads_serve_last_plan_or_unavailable(
     for module in (tools, plan_run, sources):
         for name in ("current_plan", "gather_inputs"):
             monkeypatch.setattr(module, name, forbidden, raising=False)
-    state = _state(tmp_path, exposure="read")
+    state = _state(tmp_path)
     if snapshot == "undated_plan":
         state = AppState(state.settings, state.settings_service.options_path,
                          settings_service=state.settings_service, plan=snapshot_run().run.plan)
     elif snapshot != "none":
         set_snapshot(state, monkeypatch, with_run=snapshot == "run")
-    with TestClient(build_app(state, require_token=True, token=TOKEN),
-                    headers=TOKEN_HEADERS) as client:
+    with published_client(state) as client:
         plan = read(client, adapter, "plan")
         forecast = read(client, adapter, "forecast")
         live = read(client, adapter, "state")
@@ -130,7 +128,7 @@ def test_snapshot_reads_serve_last_plan_or_unavailable(
 @respx.mock
 def test_all_six_reads_leave_no_planning_writes(tmp_path: Path, monkeypatch, adapter, existing_db):
     state = _state(
-        tmp_path, exposure="read", happy_hour_enabled=True, load_model="auto",
+        tmp_path, happy_hour_enabled=True, load_model="auto",
         octopus_backend_api_url="http://octopus.test/v1", octopus_api_key="octopus-fixture-key",
         octopus_account_number="A-TEST",
     )
@@ -155,8 +153,12 @@ def test_all_six_reads_leave_no_planning_writes(tmp_path: Path, monkeypatch, ada
         (DaemonChannel, "submit"), (CommandQueue, "enqueue"),
     ):
         monkeypatch.setattr(cls, name, forbidden)
-    with TestClient(build_app(state, require_token=True, token=TOKEN),
-                    headers=TOKEN_HEADERS) as client:
+    # Keep the credential DB (and its allowed last-seen update) separate so
+    # the planning DB still starts missing in the fresh-DB case.
+    auth_dir = tmp_path / "credentials"
+    auth_dir.mkdir()
+    with published_client(state, credential_db=auth_dir / "auth.db") as client:
+        TOKEN = client.headers["Authorization"].split()[1]
         for name in ("plan", "state", "forecast", "predictions", "context", "statistics"):
             args = {"range": "day", "at": "2026-10-25"} if name == "statistics" else {}
             body = read(client, adapter, name, **args)
@@ -182,7 +184,7 @@ def test_all_six_reads_leave_no_planning_writes(tmp_path: Path, monkeypatch, ada
     ("no_executor", "authority_unknown"),
 ])
 def test_snapshot_state_uses_confirmed_authority(tmp_path: Path, monkeypatch, adapter, owner, mode):
-    seeded = _state(tmp_path, exposure="read")
+    seeded = _state(tmp_path)
     settings = seeded.settings
     store = authority.AuthorityStore(settings)
     store.initialise()
@@ -214,6 +216,5 @@ def test_snapshot_state_uses_confirmed_authority(tmp_path: Path, monkeypatch, ad
             ),
         )
     set_snapshot(state, monkeypatch)
-    with TestClient(build_app(state, require_token=True, token=TOKEN),
-                    headers=TOKEN_HEADERS) as client:
+    with published_client(state) as client:
         assert read(client, adapter, "state")["operating_mode"] == mode

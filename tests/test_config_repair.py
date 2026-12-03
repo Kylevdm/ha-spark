@@ -13,10 +13,9 @@ from types import SimpleNamespace
 import httpx
 import pytest
 import respx
-from fastapi.testclient import TestClient
 
 from ha_spark import cli
-from ha_spark.api.server import AppState, build_app
+from ha_spark.api.server import AppState
 from ha_spark.authority import HoldDevice, HoldRecord, Transition
 from ha_spark.config import ConfigError, Settings
 from ha_spark.daemon_channel import submit_socket
@@ -24,7 +23,7 @@ from ha_spark.devices.execution import execution_context
 from ha_spark.energy import scheduler
 from ha_spark.energy.scheduler import ReconcileResult
 from ha_spark.settings_service import ConfigurationRepair, RepairTokenConflict, SettingsService
-from tests.api_helpers import OWNER_CONFIG_HEADERS, owner_client
+from tests.api_helpers import OWNER_CONFIG_HEADERS, outside_ingress_client, owner_client
 from tests.authority_helpers import seed_authority, seed_settings, settings_bytes
 
 CANARY = "CANARY-SECRET-463"
@@ -514,12 +513,13 @@ def test_ingress_import_outside_repair_uses_the_revision(store: Path) -> None:
 def test_import_route_is_never_on_the_published_port(store: Path) -> None:
     corrupt(store, tariff_provider=CANARY)
     state = repair_state(store)
-    app = build_app(state, require_token=True, token="agent-token")
-    with TestClient(app, headers={**OWNER_CONFIG_HEADERS,
-                                  "Authorization": "Bearer agent-token"}) as client:
+    # The daemon doesn't start 8098 during initial repair. Exercise an enabled
+    # published app with repair pending, not the surface-off refusal.
+    state.settings = state.settings_service.bootstrap
+    with outside_ingress_client(state, True) as client:
         response = client.post("/api/config/import", json={
             "expected": state.settings_service.repair_token(), "document": {},
-        })
+        }, headers=OWNER_CONFIG_HEADERS)
     assert response.status_code == 404
     assert state.settings_service.repair is not None
 

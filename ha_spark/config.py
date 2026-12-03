@@ -718,11 +718,6 @@ class Settings(BaseSettings):
     agent_surface: Annotated[Literal["off", "on"], _metadata("addon", "restart")] = Field(
         default="off"
     )
-    # Exposure level gates which tools are registered: read-only, read + act
-    # (reviewable proposals), or read + write (direct actuation).
-    agent_exposure: Annotated[Literal["read", "read_act", "read_write"], _metadata("addon")] = (
-        Field(default="read_act")
-    )
     # Expose the agent surface port directly (bypassing ingress); off by default.
     agent_expose_port: Annotated[bool, _metadata("addon", "restart")] = Field(default=False)
 

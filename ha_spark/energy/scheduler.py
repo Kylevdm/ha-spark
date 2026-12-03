@@ -100,6 +100,7 @@ from uuid import uuid4
 import httpx
 import uvicorn
 
+from ha_spark.agent.api_clients import ApiClientStore
 from ha_spark.api.contract import IntegrationLink, dispatch_handover, snapshot_evidence
 from ha_spark.api.native_apply import NativeApply, NativeApplyArgs, build_intents, snapshot_soc
 from ha_spark.api.server import AGENT_PORT as AGENT_PORT
@@ -2191,8 +2192,18 @@ async def _run_paired(
     except Exception:
         log.exception("HTTP API failed to start; continuing without it")
 
+    port_server: uvicorn.Server | None = None
+    port_task: asyncio.Task[None] | None = None
     if settings.agent_expose_port:
-        log.info("published API port waits for the API client gate")
+        try:
+            port_server = make_server(
+                build_app(state, api_clients=ApiClientStore(settings.db_path)),
+                "0.0.0.0", AGENT_PORT,  # noqa: S104
+            )
+            port_task = await serve_in_background(port_server)
+            log.info("Published read-only API listening")
+        except Exception:
+            log.warning("Published API failed to start; continuing without it")
 
     # Guard only inverters with a live charge rate (AlphaESS self-regulates);
     # re-checked only when the inverter or grid entity changes (it needs a client).
@@ -2799,6 +2810,11 @@ async def _run_paired(
             pending.future.set_result(Reply(error="daemon stopped during request"))
         if serve_task is not None:
             await stop_server(server, serve_task)
+        if port_server is not None and port_task is not None:
+            try:
+                await stop_server(port_server, port_task)
+            except Exception:
+                log.warning("Published API failed to stop cleanly")
         # One best-effort relinquish on a clean shutdown (#143 §5), in Optimise
         # only: the charging gate is "on" in no other mode, so Protect, Observe
         # and unknown authority write nothing (#426). No plan means ha-spark never
