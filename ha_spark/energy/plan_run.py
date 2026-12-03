@@ -1,8 +1,7 @@
 """One place the whole plan pipeline runs: gather → schedule → compute.
 
-Every surface that describes "tonight's plan" — the daily scheduler, the CLI,
-the agent tools, the NL copilot and the offline parser — goes through
-``current_plan`` so they all report the *same* plan the daemon applies. Skipping
+The scheduler, CLI, NL copilot and offline parser share ``current_plan``
+when computing a plan. Agent reads serve the daemon's stored run instead. Skipping
 the tariff schedule silently reverts ``compute_plan`` to the fixed two-rate
 provider, so on a ``dynamic``/``octopus_intelligent`` install a caller that
 forgot it would describe a different plan than the one applied (#91). Threading

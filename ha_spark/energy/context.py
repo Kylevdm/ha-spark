@@ -14,6 +14,7 @@ range query is a plain lexicographic comparison.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -23,6 +24,8 @@ from types import TracebackType
 from typing import TYPE_CHECKING
 
 import aiosqlite
+
+from ha_spark.energy.db_path import db_exists
 
 if TYPE_CHECKING:
     from ha_spark.config import Settings
@@ -43,6 +46,12 @@ CREATE TABLE IF NOT EXISTS context (
     created_at  TEXT NOT NULL
 )
 """
+
+
+_LIST_FACTS = (
+    "SELECT id, kind, start_date, end_date, payload_json, note, source, created_at "
+    "FROM context ORDER BY start_date, id"
+)
 
 
 @dataclass(frozen=True)
@@ -99,6 +108,31 @@ def combined_factor(
         suffix = " (learned)" if learned else ""
         lines.append(f"[{e.id}] {e.kind} {span} ×{f:.2f}{suffix}{note}")
     return factor, lines
+
+
+async def read_context(db_path: str) -> list[ContextEntry]:
+    """Read stored context facts without creating the database or its schema."""
+    try:
+        if not await asyncio.to_thread(db_exists, db_path):
+            return []
+        path = await asyncio.to_thread(Path(db_path).resolve)
+        async with aiosqlite.connect(path.as_uri() + "?mode=ro", uri=True) as db:
+            async with db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'context'"
+            ) as cursor:
+                if await cursor.fetchone() is None:
+                    return []
+            async with db.execute(_LIST_FACTS) as cursor:
+                rows = await cursor.fetchall()
+    except (aiosqlite.Error, OSError, ValueError):
+        return []
+    facts = []
+    for row in rows:
+        try:
+            facts.append(ContextStore._row(row))
+        except (TypeError, ValueError):
+            continue
+    return facts
 
 
 class ContextStore:
@@ -171,10 +205,7 @@ class ContextStore:
 
     async def list_all(self) -> list[ContextEntry]:
         """Every stored fact, soonest start first."""
-        cursor = await self._conn.execute(
-            "SELECT id, kind, start_date, end_date, payload_json, note, source, created_at "
-            "FROM context ORDER BY start_date, id"
-        )
+        cursor = await self._conn.execute(_LIST_FACTS)
         return [self._row(r) for r in await cursor.fetchall()]
 
     async def active_on(self, day: date) -> list[ContextEntry]:

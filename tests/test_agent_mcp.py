@@ -8,6 +8,7 @@ alone would pass even with a broken mount.
 
 from __future__ import annotations
 
+from datetime import date
 from pathlib import Path
 
 import httpx
@@ -15,11 +16,13 @@ import pytest
 from fastapi.testclient import TestClient
 from mcp.server.fastmcp.exceptions import ToolError
 
-from ha_spark.agent import mcp_server as mcp_server_module
 from ha_spark.agent.mcp_server import build_mcp
 from ha_spark.api.server import INGRESS_PROXY_IP, AppState, build_app
 from ha_spark.config import Settings
+from ha_spark.energy.models import LoadForecast
 from tests.authority_helpers import seed_settings, settings_bytes
+from tests.test_agent_tools_read import AT, snapshot_run
+from tests.test_solar_forecasts import _frozen_clock
 
 _INIT = {
     "jsonrpc": "2.0",
@@ -265,18 +268,14 @@ async def test_get_forecast_tool_serves_the_served_day_profile(
 ) -> None:
     """The MCP get_forecast tool answers with the unrotated 48-value day
     profile plus its served date (#397), like the /agent/forecast route."""
-    from ha_spark.agent import tools
-
-    async def fake_get_forecast(_settings: Settings) -> tools.ForecastResult:
-        return tools.ForecastResult(
-            load_kwh=12.0,
-            slots=[float(i) for i in range(48)],
-            source="slot profile (14d hourly house stats)",
-            date="2026-01-12",
-        )
-
-    monkeypatch.setattr(mcp_server_module.tools, "get_forecast", fake_get_forecast)
-    mcp = build_mcp(_state(tmp_path, "read"))
+    state = _state(tmp_path, "read")
+    stored = snapshot_run(forecast=LoadForecast(
+        12.0, tuple(float(i) for i in range(48)),
+        "slot profile (14d hourly house stats)", date(2026, 1, 12),
+    ))
+    monkeypatch.setattr("ha_spark.api.server.datetime", _frozen_clock(AT))
+    state.set_plan(stored.run.plan, stored)
+    mcp = build_mcp(state)
     _content, payload = await mcp.call_tool("get_forecast", {})
     assert payload["date"] == "2026-01-12"
     assert payload["slots"] == [float(i) for i in range(48)]

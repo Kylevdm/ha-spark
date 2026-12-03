@@ -83,18 +83,22 @@ def build_mcp(state: AppState) -> FastMCP:
 
     @mcp.tool()
     async def get_plan() -> dict[str, object]:
-        """Current computed charge plan as HA sensor entities."""
-        return (await tools.get_plan(state.settings)).model_dump()
+        """The daemon's last charge plan as HA sensor entities."""
+        return tools.get_plan(
+            state.settings, state.plan, state.plan_run, state.plan_at, state.agent_mode(),
+        ).model_dump(mode="json")
 
     @mcp.tool()
     async def get_state() -> dict[str, object]:
-        """Live energy inputs (SoC, solar, EV, rates)."""
-        return (await tools.get_state(state.settings)).model_dump()
+        """Energy inputs from the daemon's last plan (SoC, solar, EV, rates)."""
+        return tools.get_state(
+            state.settings, state.plan_run, state.plan_at, state.agent_mode(),
+        ).model_dump(mode="json")
 
     @mcp.tool()
     async def get_forecast() -> dict[str, object]:
-        """The served day's load forecast: 48 day-order slots, its date, source."""
-        return (await tools.get_forecast(state.settings)).model_dump()
+        """The last plan's load forecast: 48 day-order slots, its date, source."""
+        return tools.get_forecast(state.plan_run, state.plan_at).model_dump(mode="json")
 
     @mcp.tool()
     async def get_predictions() -> dict[str, object]:
