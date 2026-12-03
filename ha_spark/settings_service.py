@@ -673,10 +673,28 @@ class SettingsService:
             )
             if backup:
                 # Hard links preserve the current pair until both backups exist.
-                for name in ("ha_spark_config.json", "ha_spark_secrets.json"):
+                # A document still holding a retired agent key (a pre-0.47 pair
+                # on the first save after upgrading) is sanitised instead: the
+                # rollback copy keeps the on-disk envelope and loses only the
+                # retired keys (#843).
+                for name, member in (
+                    ("ha_spark_config.json", "settings"),
+                    ("ha_spark_secrets.json", "secrets"),
+                ):
                     previous = self._path(name + ".prev")
-                    previous.unlink(missing_ok=True)
-                    os.link(self._path(name), previous)
+                    try:
+                        stored = _read_json(self._path(name))
+                        section = stored.get(member)
+                    except ConfigError:
+                        stored, section = {}, None
+                    if isinstance(section, dict) and section.keys() & _RETIRED_AGENT_KEYS:
+                        _drop_retired_agent_keys(section)
+                        path = self._temporary(name, stored)
+                        temporary.append(path)
+                        os.replace(path, previous)
+                    else:
+                        previous.unlink(missing_ok=True)
+                        os.link(self._path(name), previous)
                 self._sync_directory()
             os.replace(temporary[1], self._path("ha_spark_secrets.json"))
             os.replace(temporary[0], self._path("ha_spark_config.json"))

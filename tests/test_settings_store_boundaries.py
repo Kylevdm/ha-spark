@@ -120,6 +120,60 @@ def test_saved_pair_drops_the_shared_token_from_both_documents(tmp_path, caplog)
     assert "agent_api_token" not in saved and "agent_exposure" not in saved
     assert json.loads(secret.read_text())["secrets"] == {"octopus_api_key": CANARY}
     assert "old-import-token" not in caplog.text
+    # The first save after upgrading copies the pre-0.47 pair into the
+    # rollback documents; those hold no retired key either.
+    rollback = json.loads((tmp_path / "ha_spark_config.json.prev").read_text())
+    rollback_secrets = json.loads((tmp_path / "ha_spark_secrets.json.prev").read_text())
+    stored = json.dumps(rollback) + json.dumps(rollback_secrets)
+    for token in ("agent_api_token", "agent_exposure", "old-ordinary-token",
+                  "old-secret-token", "old-import-token"):
+        assert token not in stored
+    assert rollback_secrets["secrets"] == {"octopus_api_key": CANARY}
+    assert rollback["revision"] == 1 and rollback_secrets["revision"] == 1
+
+
+def test_sanitised_previous_pair_still_recovers(tmp_path):
+    service = store(tmp_path)
+    service.load(writable=True)
+    ordinary = tmp_path / "ha_spark_config.json"
+    secret = tmp_path / "ha_spark_secrets.json"
+    config = json.loads(ordinary.read_text())
+    secrets = json.loads(secret.read_text())
+    config["settings"].update(agent_api_token="old-ordinary-token",
+                              agent_exposure="read_write")
+    secrets["secrets"].update(agent_api_token="old-secret-token", octopus_api_key=CANARY)
+    ordinary.write_text(json.dumps(config))
+    secret.write_text(json.dumps(secrets))
+    service = store(tmp_path)
+    assert service.load(writable=True).octopus_api_key == CANARY
+    service.import_document({"min_soc": 25}, 1, "import")
+    # A current pair with mismatched revisions recovers from the sanitised
+    # rollback copy: revision 1, the other secrets kept, no retired key.
+    damaged = json.loads(secret.read_text())
+    damaged["revision"] = 3
+    secret.write_text(json.dumps(damaged))
+    service = store(tmp_path)
+    assert service.load(writable=True).octopus_api_key == CANARY
+    assert service.revision == 1
+    for name in ("ha_spark_config.json", "ha_spark_secrets.json",
+                 "ha_spark_config.json.prev", "ha_spark_secrets.json.prev"):
+        stored = (tmp_path / name).read_text()
+        for token in ("agent_api_token", "agent_exposure",
+                      "old-ordinary-token", "old-secret-token"):
+            assert token not in stored
+
+
+def test_clean_previous_pair_is_still_hard_linked(tmp_path):
+    service = store(tmp_path)
+    service.load(writable=True)
+    before = {
+        name: (tmp_path / name).read_bytes()
+        for name in ("ha_spark_config.json", "ha_spark_secrets.json")
+    }
+    service.import_document({"min_soc": 25}, service.revision, "import")
+    # A pair without retired keys keeps the hard-linked, byte-identical rollback copy.
+    for name, content in before.items():
+        assert (tmp_path / (name + ".prev")).read_bytes() == content
 
 
 def test_repair_import_drops_shared_token_without_losing_other_secrets(tmp_path, caplog):
