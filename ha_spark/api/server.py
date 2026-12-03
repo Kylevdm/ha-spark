@@ -441,6 +441,19 @@ class AppState:
         self.plan_run = plan_run
         self.plan_at = datetime.now(UTC)
 
+    def agent_mode(self) -> str:
+        """Read the confirmed authority view, not the retired local mode."""
+        v4 = self.integration_link.v4
+        if (self.executor is None
+                or (v4 is not None and v4.owner in ("pending_integration", "pending_addon"))
+                or rollback_pending(self.settings)):
+            return "authority_unknown"
+        view = self.executor.authority_status()
+        mode = view.get("mode")
+        if not view.get("save_failed") and isinstance(mode, str):
+            return mode if mode in ("observe", "protect", "optimise") else "authority_unknown"
+        return "authority_unknown"
+
     def current_options(self) -> dict[str, Any]:
         return self.settings_service.read_view()
 
@@ -561,16 +574,18 @@ def _agent_router(state: AppState) -> APIRouter:
     router = APIRouter(prefix="/agent")
 
     @router.get("/plan", dependencies=[Depends(_Gate(state, "get_plan"))])
-    async def plan() -> tools.PlanResult:
-        return await tools.get_plan(state.settings)
+    async def plan() -> tools.PlanSnapshotResult:
+        return tools.get_plan(
+            state.settings, state.plan, state.plan_run, state.plan_at, state.agent_mode(),
+        )
 
     @router.get("/state", dependencies=[Depends(_Gate(state, "get_state"))])
     async def state_() -> tools.StateResult:
-        return await tools.get_state(state.settings)
+        return tools.get_state(state.settings, state.plan_run, state.plan_at, state.agent_mode())
 
     @router.get("/forecast", dependencies=[Depends(_Gate(state, "get_forecast"))])
     async def forecast() -> tools.ForecastResult:
-        return await tools.get_forecast(state.settings)
+        return tools.get_forecast(state.plan_run, state.plan_at)
 
     @router.get("/predictions", dependencies=[Depends(_Gate(state, "get_predictions"))])
     async def predictions() -> tools.PredictionsResult:

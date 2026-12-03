@@ -11,8 +11,11 @@ from ha_spark.api.server import AGENT_CONFIG_REFUSAL, AppState, build_app
 from ha_spark.config import Settings
 from ha_spark.energy import sources
 from ha_spark.energy.models import SLOTS_PER_DAY, LoadForecast
+from ha_spark.energy.plan_run import StoredPlanRun, current_plan
+from ha_spark.ha.rest import HomeAssistantRest
 from tests.api_helpers import owner_client
 from tests.authority_helpers import seed_settings, settings_bytes
+from tests.solar_source_helpers import entities_source
 
 
 def _state(tmp_path: Path, exposure: str = "read_act", **extra: object) -> AppState:
@@ -210,7 +213,7 @@ def test_exposure_upgrade_via_api_config_applies_without_restart(tmp_path: Path)
 
 
 @respx.mock
-def test_forecast_route_serves_the_served_day_profile(
+async def test_forecast_route_serves_the_served_day_profile(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """GET /agent/forecast serves the served day's forecast end to end (#397):
@@ -245,6 +248,10 @@ def test_forecast_route_serves_the_served_day_profile(
         charge_window_end="05:30",
         timezone="Europe/London",
     )
+    async with HomeAssistantRest(state.settings.ha_rest_url, state.settings.auth_token) as rest:
+        run = await current_plan(state.settings, rest, source=entities_source(state.settings))
+    monkeypatch.setattr("ha_spark.api.server.datetime", FixedDatetime)
+    state.set_plan(run.plan, StoredPlanRun(run, False))
     with TestClient(build_app(state)) as client:
         body = client.get("/agent/forecast").json()
 

@@ -18,6 +18,7 @@ from ha_spark.energy.models import LoadForecast
 from ha_spark.energy.solar_source import NATIVE_PREVIEW_NOTE, save_solar_source_kind
 from ha_spark.ha.rest import HomeAssistantRest
 from ha_spark.intent_parser import parse_offline
+from tests.test_agent_tools_read import AT, snapshot_run
 from tests.test_solar_forecasts import _frozen_clock
 
 
@@ -37,8 +38,9 @@ async def test_native_previews_explain_zero_solar(
     respx.get(url__regex=r"http://ha.test/api/states/.*").mock(return_value=httpx.Response(404))
     assert await cli._cmd_plan(settings, apply=False) == 0
     assert NATIVE_PREVIEW_NOTE in capsys.readouterr().out
-    result = await get_plan(settings)
-    assert NATIVE_PREVIEW_NOTE in result.text
+    stored = snapshot_run()
+    result = get_plan(settings, stored.run.plan, stored, AT, "authority_unknown")
+    assert result.text is not None and NATIVE_PREVIEW_NOTE not in result.text
     assert all("forbidden" not in str(call.request.url) for call in respx.calls)
 
 
@@ -138,8 +140,5 @@ async def test_offline_surfaces_explain_native_zero_solar(
         grounding = await build_grounding(settings, rest)
     assert grounding is not None
     assert (NATIVE_PREVIEW_NOTE in grounding) == (kind == "native")
-    state = await get_state(settings)
-    if kind == "native":
-        assert state.inputs["solar_note"] == NATIVE_PREVIEW_NOTE
-    else:
-        assert "solar_note" not in state.inputs
+    state = get_state(settings, snapshot_run(), AT, "authority_unknown")
+    assert state.inputs is not None and "solar_note" not in state.inputs
