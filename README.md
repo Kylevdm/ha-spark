@@ -11,7 +11,8 @@ it.
 
 ha-spark ships as a Home Assistant add-on and talks to Home Assistant (HAOS or
 Supervised) over the REST and WebSocket APIs. A companion integration,
-installed from HACS, shows the plan in Home Assistant as entities. The
+installed from HACS, shows the plan in Home Assistant as entities and, on
+native Solis sites, controls the inverter. The
 natural-language features use one remote Ollama instance and fall back to a
 deterministic parser when Ollama is unreachable. There is no ha-spark cloud service or subscription. Apart from
 Home Assistant, ha-spark contacts only your Ollama server, Open-Meteo (weather
@@ -35,12 +36,12 @@ them.
   before use. If a payload is bad, ha-spark plans without it. A bad payload
   never crashes ha-spark or triggers a write. The LLM can't reach a hardware
   command.
-- **One driver interface.** Solis and AlphaESS inverters implement the same
-  driver interface, so the planner never handles vendor-specific charge
-  mechanics. [`docs/adding-an-inverter.md`](docs/adding-an-inverter.md)
-  describes it.
+- **One driver interface.** The add-on's Solis and AlphaESS drivers share one
+  driver interface, and native Solis control lives in the companion
+  integration; the planner handles neither vendor's charge mechanics.
+  [`docs/adding-an-inverter.md`](docs/adding-an-inverter.md) describes it.
 - **Quality gates.** ha-spark is Python 3.11+ on asyncio. Ruff, strict mypy,
-  and over 2,800 tests must pass before every merge. The tests use respx for
+  and over 5,000 tests must pass before every merge. The tests use respx for
   HTTP and fake servers for WebSocket. The companion integration has its own
   tests against a real Home Assistant, and passes hassfest and HACS validation.
   The add-on is a Docker image that Home Assistant builds from a pinned release
@@ -55,24 +56,34 @@ them.
 > - one site operating mode: Observe, Protect or Optimise
 > - fixed, dynamic, and Octopus Intelligent tariffs, plus Axle export events
 >   as a separate provider that works with any of them
+> - daytime cheap and free charging: a booked Octopus Weekend Happy Hour, an
+>   enrolled Free Electricity Session, or a cheap explicit dynamic price can
+>   buy a daytime charge (0.40.0)
 > - native Solis timed-slot control. A per-minute reconcile turns the power
 >   switch off during Octopus dispatches and EV charging, and ha-spark checks
 >   the inverter clock before any export.
+> - native Solis control in the companion integration (0.31.0): an
+>   all-native site is integration-owned, and the integration writes through
+>   its own durable authority store, with holds, supply guard, fallback and
+>   supervised export. The durable **Export during events** opt-in (0.33.0)
+>   supervises every event automatically.
 > - SoC checks against integrated battery power. When readings keep failing,
 >   ha-spark can program a fallback charge. Once readings have passed for
 >   `soc_recovery_minutes` (default 10), it applies a fresh plan and returns to
 >   normal planning when that plan reads back clean.
-> - V2L. The planner flags when a house-battery refill from the car would cost
->   less than grid import (scheduling it waits on plugged-in sensing), and
->   ha-spark asks you to start V2L when an Axle export slot would otherwise go
->   unfunded. ha-spark never switches V2L itself.
-> - Observe plan previews, readiness evidence and measured battery savings
-> - onboarding, the NL copilot, and an optional API that external agents can
->   use to read data (`agent_surface`)
-> - a read-only companion integration (0.26.0). It shows the plan, the plan
->   status and next change, V2L totals, whether the add-on is connected, and
->   mirrors of the operating mode, fallback and holds. The add-on finds it
->   through Supervisor discovery and no longer pushes states to Home Assistant.
+> - V2L. ha-spark notifies you when the battery is forecast more than 1 kWh
+>   short so you can plug in, tallies sessions, asks you to start V2L when an
+>   Axle export slot would otherwise go unfunded, and never switches V2L
+>   itself or plans on the car's energy.
+> - Observe plan previews, readiness evidence, measured battery savings and
+>   the statistics ledger (0.41.0)
+> - onboarding, the NL copilot, and a read-only API on port 8098 (REST and
+>   MCP) with a separate token per client, reached over Tailscale (0.47.0)
+> - the companion integration (0.26.0): plan sensors and mode/fallback/hold
+>   entities, found through Supervisor discovery. Native Solis control with
+>   its own authority store followed in 0.31.0; on an all-native site the
+>   integration is the only writer. The integration makes no planning
+>   decisions ([ADR 0005](docs/adr/0005-integration-authority-and-operating-modes.md)).
 > - native Solcast in the companion integration (0.29.0). Enter the key through
 >   **Reconfigure**, set a legacy account's 50-call limit in **Options**, and
 >   the add-on plans from the integration's P10/P50/P90 forecast. Sites without
@@ -83,25 +94,23 @@ them.
 >   major loads; plans and charge commands use one set of effective limits,
 >   and major loads reserve supply room in every slot.
 >
-> Where the programme stands (2026-11-03): phases 1–7 of v1 have shipped
-> (0.23.0–0.30.0). Phase 8, the integration's own Solis Modbus module with
-> supervised native export, is on its integration branch
-> ([#591](https://github.com/Kylevdm/ha-spark/pull/591)) with 22 of 27
-> tickets merged and ships as 0.31.0. The reference household runs 0.29.1 in
-> Observe on the legacy overlay driver; it moves onto the native module in
-> phase 9. [`docs/human-next-steps.md`](docs/human-next-steps.md) is the
-> owner's ordered list of the hands-on steps.
+> [`ha_spark_addon/CHANGELOG.md`](ha_spark_addon/CHANGELOG.md) lists what each
+> release shipped. Open work is tracked in the GitHub
+> [milestones](https://github.com/Kylevdm/ha-spark/milestones) (0.48.0,
+> 0.49.0, 0.50.0, then the
+> [v1.0.0 release gate](docs/releasing.md#v100-release-gate)). The phase 8/9
+> hands-on steps in [`docs/human-next-steps.md`](docs/human-next-steps.md) are
+> complete; current owner steps live in the GitHub issues and milestones.
 >
-> Axle export completed its first paid export on real hardware on 2026-10-05
-> ([#134](https://github.com/Kylevdm/ha-spark/issues/134)). It stays a
-> supervised prototype until it passes the v1.0.0 release gate, so follow
-> the [supervised export runbook](docs/runbooks/supervised-axle-export.md) and
+> Axle export has run end to end on real hardware under supervision: first per
+> event on 2026-10-05
+> ([#134](https://github.com/Kylevdm/ha-spark/issues/134)), and with the
+> durable opt-in on 2026-12-02. Native export is supervised only — Optimise
+> with live owner supervision, tripwire and stop latch — so follow the
+> [supervised export runbook](docs/runbooks/supervised-axle-export.md) and
 > don't run it unattended.
 >
-> [`ha_spark_addon/CHANGELOG.md`](ha_spark_addon/CHANGELOG.md) lists what each
-> release shipped, the GitHub
-> [milestones](https://github.com/Kylevdm/ha-spark/milestones) track open work,
-> and [`CONTEXT.md`](CONTEXT.md) defines the project's terms.
+> [`CONTEXT.md`](CONTEXT.md) defines the project's terms.
 
 ## Free and cheap daytime charging
 
@@ -118,7 +127,7 @@ refuses the daytime window. Other sites still show the plan and its refusal.
 Session reads never book or cancel anything or change the account, and no
 third-party session feeds are used. Power-ups (#684), shrinking the purchase
 before a session (#685) and live trimming of the Happy Hour session allowance
-(#686) are not included. See the [option reference](ha_spark_addon/DOCS.md#daytime-cheap-and-free-charging).
+are not included; live trimming is not planned. See the [option reference](ha_spark_addon/DOCS.md#daytime-cheap-and-free-charging).
 
 ## Axle export events
 
@@ -147,10 +156,8 @@ entered the event window by hand or intervened during the event
 ([evidence log](https://github.com/Kylevdm/ha-spark/issues/134)). The run
 found two gaps. Export paused for 10 to 15 seconds at each mid-event replan,
 and 0.20.0 fixed that ([#218](https://github.com/Kylevdm/ha-spark/issues/218)).
-ha-spark sent no lifecycle notices because no notify service was configured,
-and proving them on a real event is still open
-([#219](https://github.com/Kylevdm/ha-spark/issues/219)). Until the feature
-passes the v1.0.0 release gate, run it under the
+ha-spark sent no lifecycle notices because no notify service was configured;
+native export lifecycle notices shipped in 0.31.0. Run exports under the
 [supervised export runbook](docs/runbooks/supervised-axle-export.md).
 
 ### When an export pays
@@ -185,75 +192,28 @@ rate. The estimate counts as a credit in the day's cost and in battery savings
 ([#373](https://github.com/Kylevdm/ha-spark/issues/373)); it is not Axle's own
 settlement figure.
 
-### Axle roadmap
+### Supervised export
 
-The supervised prototype
-([#128](https://github.com/Kylevdm/ha-spark/issues/128)) closes after the next
-real event proves two things:
-
-- the lifecycle notices reach the owner's phone
-  ([#219](https://github.com/Kylevdm/ha-spark/issues/219));
-- the inverter can hold a timed-discharge current below its ceiling, with
-  reliable read-back ([#136](https://github.com/Kylevdm/ha-spark/issues/136)).
-
-In v1, the companion integration takes over the inverter export write,
-read-back, clock gate, and power-switch handling. The add-on will send it
-per-device intents, such as an export window, instead of register values
-([#316](https://github.com/Kylevdm/ha-spark/issues/316),
-[#323](https://github.com/Kylevdm/ha-spark/issues/323)). The add-on keeps the
-Axle provider, event funding, the buy-back rule, and the V2L request. Every v1
-install starts in Observe mode, so an owner has to opt in to Optimise before
-ha-spark exports for an event.
-
-Open work on the feature itself:
-
-- per-inverter current limits in place of one hard-coded model limit
-  ([#241](https://github.com/Kylevdm/ha-spark/issues/241));
-- counting a V2L refill from the car when funding an event
-  ([#188](https://github.com/Kylevdm/ha-spark/issues/188)).
+On native Solis sites the integration writes, reads back and clears the export
+window under the owner's supervision, either per event (**Arm supervised
+export** on the mode page, or `ha-spark export supervise`) or with the durable
+opt-in **Export during events** (0.33.0,
+[ADR-0013](docs/adr/0013-durable-opt-in-is-owner-export-supervision.md)),
+which supervises every event automatically; a manual supervision is never
+replaced. Export runs only in Optimise, never in fallback, Protect, manual
+control or Observe. The tripwire and stop latch behave as
+[DOCS.md](ha_spark_addon/DOCS.md#native-supervised-export) describes. Legacy
+add-on-owned sites follow the runbook's legacy path.
 
 ## Road to v1.0.0
 
-v1.0.0 lets a new household set up and run ha-spark from the Home Assistant
-UI ([#247](https://github.com/Kylevdm/ha-spark/issues/247)). It adds:
-
-- an ingress web app for onboarding, statistics, a visual plan, chat, a manual
-  override, and settings, giving every owner task a home in the UI
-  ([CLI parity](https://github.com/Kylevdm/ha-spark/issues/364#issuecomment-6241994831));
-- a companion HACS integration, now shipping read-only plan sensors,
-  mirrors of the add-on's mode, fallback and holds, its own Solcast client
-  (0.29.0) and the site topology and limits (0.30.0). Phase 8 (0.31.0) gives it
-  its own Solis Modbus module, a durable authority store and a command channel,
-  so a site whose inverters are all native is integration-owned and the add-on
-  writes no hardware there; phase 9 moves the reference household across.
-  AlphaESS control stays in the add-on until its native module (1.0.x). Sites
-  without native Solcast keep the legacy forecast entity settings. The add-on
-  keeps the planner and the UI; the integration makes no planning decisions
-  ([ADR 0005](docs/adr/0005-integration-authority-and-operating-modes.md));
-- configuration that you edit in the UI, with the Supervisor options cut down
-  to the keys needed to start the add-on;
-- one site-wide operating mode (Observe, Protect or Optimise), shipped in
-  phase 2 with a durable authority store in the add-on's data directory.
-  New installs, and upgrades from the retired settings, start in Observe
-  ([ADR 0008](docs/adr/0008-operating-mode-and-authority-lifecycle.md)).
-
-The earlier v1 definition
-([#94](https://github.com/Kylevdm/ha-spark/issues/94)) still applies where it
-doesn't conflict. Of its features, derived base load, half-hourly replanning,
-reservations, and supervised Axle export have shipped. V2L refill planning
-has shipped in the planner but can't schedule a refill until plugged-in
-sensing lands.
-The morning plan digest is still open. The readiness signal
-([#53](https://github.com/Kylevdm/ha-spark/issues/53)) evaluates Observe history
-and tells you when the evidence supports Optimise; it never changes the mode. `1.0.0`
-ships once every item in the
+1.0.0 completes the ingress UI: what ha-spark is doing and why (0.48.0),
+settings and manual control (0.49.0), and chat over Ollama with the offline
+fallback (0.50.0). It ships once the
 [release gate](docs/releasing.md#v100-release-gate) is confirmed on real
-hardware. The build is sequenced into 18 phases
-([#366](https://github.com/Kylevdm/ha-spark/issues/366), one
-[milestone](https://github.com/Kylevdm/ha-spark/milestones) each): after phase
-8 come the household cutover (9), onboarding and settings (10, 11), the
-statistics ledger (12), chat (13), the API for other apps (14), Solis parity
-(16), daytime cheap and free charging (17) and per-bank planning (18).
+hardware; the release sequence and the gate live in
+[docs/releasing.md](docs/releasing.md). Readiness evidence only tells you
+when Optimise is supported; it never changes the mode.
 
 ## Design rules
 
@@ -271,7 +231,9 @@ statistics ledger (12), chat (13), the API for other apps (14), Solis parity
    `ha-spark stats --range day` shows measured costs and battery savings from
    the energy ledger, and the plan report can show your existing charge-needed
    template sensor next to ha-spark's figure. Protect owns only battery-to-car
-   holds and optional clock-change sync; Optimise runs the full plan,
+   holds and optional clock-change sync — plus, on integration-owned sites,
+   supply-guard cuts and restores and the fallback schedule written when
+   leaving Optimise; Optimise runs the full plan,
    including the supply guard, fallback charging schedule and supervised Axle
    export. Only an owner can change modes, from the ingress mode page or with
    `ha-spark mode set protect` or `ha-spark mode set optimise`, with the daemon
@@ -325,13 +287,17 @@ overnight plan the same evening.
 [`ha_spark_addon/DOCS.md`](ha_spark_addon/DOCS.md) has the full option
 reference, the companion integration's entities, and the onboarding steps:
 health check, load-history backfill, first plan, then an owner-requested mode
-change. Upgrading from 0.25.x? Read
-[Updating to 0.26.0](ha_spark_addon/DOCS.md#updating-to-0260) first: some
-sensors were dropped and `sensor.ha_spark_plan_status` changed.
+change. Upgrading to 0.47.0? The read-only API retired the shared agent
+token: create an API client for each program that read it
+([DOCS.md, API clients](ha_spark_addon/DOCS.md#api-clients-read-only)).
 
-A per-inverter driver controls battery charging. Set the `inverter` option to
-`solis` (the default) or `alphaess`. On Solis, ha-spark also checks the
-configured power switch every minute. It turns the switch off during an
+On a legacy, add-on-owned site a per-inverter driver controls battery
+charging; set the `inverter` setting to `solis` (the default) or `alphaess`.
+On a native Solis site the integration controls the inverter instead
+([DOCS.md, Native Solis setup and authority
+switch](ha_spark_addon/DOCS.md#native-solis-setup-and-authority-switch)).
+On Solis, ha-spark also checks the configured power switch every minute. It
+turns the switch off during an
 Octopus dispatch or EV charging hold and back on only to release its own
 verified hold. A car charging without fresh battery-direction evidence can
 start a hold even inside the charge window. Clean shutdown in Optimise restores
@@ -373,11 +339,11 @@ python -m ha_spark ask "why is it charging to 80% tonight?"
 Other commands: `onboard` (propose entity mappings), `generate-dashboard`,
 `backfill-load` (import or derive load history), `import-csv` and
 `pull-consumption` (load grid-import meter history for reconciliation in
-`stats`), `stats`, `context`, `learn-factors`, `v2l`, `solis sync-clock`, and
-`run` (the daemon). ha-spark reads its configuration from environment variables
-or `.env` (see `.env.example`). The add-on reads `/data/options.json` instead.
-
-In v1, `plan --apply` is retired, `run` becomes the replan request (today's
-`run --once`; the bare daemon becomes the add-on's entry point), and
-`solis sync-clock` becomes a device-generic `clock sync`
-([#364](https://github.com/Kylevdm/ha-spark/issues/364#issuecomment-6241994831)).
+`stats`), `stats`, `context`, `learn-factors`, `v2l`, `solis sync-clock`, `run`
+(the daemon), `config`, `mode`, `readiness`, `inverter`, `pair`,
+`export supervise`, `api-client`, `notify-test` and `repair-stats`;
+`python -m ha_spark --help` lists every command. Environment variables and
+`.env` (see `.env.example`) supply only bootstrap credentials
+(`SUPERVISOR_TOKEN` in the add-on, or `HA_URL`/`HA_TOKEN` standalone),
+`DB_PATH` and `LOG_LEVEL`; runtime settings live in
+ha-spark's own store and are edited with `ha-spark config`.

@@ -29,9 +29,10 @@ The order is:
    candidates). HACS reads Releases, not tags, and publishing last keeps HACS
    from offering an integration before its add-on is in the store.
 
-Keep `config.yaml` `options`/`schema` in sync with `config.py` `_OPTION_KEYS`
-(a test enforces this). For any option or behaviour change, bump the version,
-add a changelog fragment and update `DOCS.md`.
+`config.yaml` holds only `log_level`: new settings are `Settings` fields
+annotated with `_metadata(...)`, never `_OPTION_KEYS` (the frozen 0.24 legacy
+seed list). A user-visible change adds a changelog fragment and updates
+`DOCS.md`; the version bumps only in the release commit.
 
 ## Changelog fragments
 
@@ -74,7 +75,7 @@ The MCP SDK v2 maintenance release (#642) is not an rc1 prerequisite.
 | Release | Scope |
 |---|---|
 | `0.46.5` (shipped 2026-12-03) | `/openapi.json` authentication fix (#830) |
-| `0.47.0` | Read-only API: per-client tokens, snapshot reads and Tailscale transport docs (#635) |
+| `0.47.0` (shipped 2026-12-03) | Read-only API: per-client tokens, snapshot reads and Tailscale transport docs (#635) |
 | `0.48.0` | UI information: what it is doing, why and what it saved (#833) |
 | `0.49.0` | Settings and manual control (#833) |
 | `0.50.0` | Chat: Ollama and offline, default `read`, gated replan requests (#621) |
@@ -216,7 +217,8 @@ available there. No bypass is granted either way.
 
 ### 1.0.x (not required for 1.0.0)
 
-Deferred by #366 and the [v1.0.x map](https://github.com/Kylevdm/ha-spark/issues/374).
+Deferred by the 2026-12-03 release sequence and the
+[v1.0.x map](https://github.com/Kylevdm/ha-spark/issues/374).
 
 - [ ] Native AlphaESS local Modbus control is verified on supported hardware
       against #250, including read-back and failure handling.

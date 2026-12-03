@@ -13,8 +13,8 @@ Guidance for Claude Code in this repository.
 ## Project
 
 `ha-spark`: local-first energy autopilot for Home Assistant (REST + WebSocket),
-with one owner-chosen chat provider (remote Ollama, or opt-in OpenAI-compatible)
-+ deterministic offline fallback for NL. Ships
+with a remote Ollama chat provider (an OpenAI-compatible provider is Post-1.0,
+#630) + deterministic offline fallback for NL. Ships
 as an HA add-on. Plain Python 3.11+ / asyncio, no agent framework. Repo and
 import package: `ha-spark` / `ha_spark` (`github.com/Kylevdm/ha-spark`).
 
@@ -61,8 +61,8 @@ security and prefer the safe default. Hard rules:
     tick still reads, tallies and notifies; it writes no hardware). The
     add-on writes no hardware itself: a plan reaches devices only as typed
     device intents sent as `apply` commands stamped with the plan epoch, and
-    owner requests travel the same command channel. The integration's authority store (`authority_store.py`) is the
-    gate, and every charge-affecting write (plan intents, owner entity edits,
+    owner requests travel the same command channel. The integration's authority store (`authority.py`, records in
+    `authority_store.py`) is the gate, and every charge-affecting write (plan intents, owner entity edits,
     fallback, hold restoration, supply-guard cuts and restores) goes through
     the one charge-write path, `NativeChargeBoundary` (`native_write.py`):
     guard lock then bus lock, write-time recheck of authority, ownership and
@@ -145,7 +145,7 @@ security and prefer the safe default. Hard rules:
   dispatch hold, and is remembered in memory only, ADR-0016); `On` is written
   only to a readable switch. Don't weaken these (`ha_spark/devices/inverters/`,
   `energy/supply_guard.py`, `energy/soc_monitor.py`, `authority.py`,
-  `transitions.py`, and in the integration `authority_store.py`,
+  `transitions.py`, and in the integration `authority.py`, `authority_store.py`,
   `ownership.py`, `native_write.py`, `native_holds.py`,
   `native_fallback_control.py`, `guard_loop.py`, `native_export.py`,
   `native_export_write.py`, `native_export_supervision.py`, `native_tripwire.py`,
@@ -177,15 +177,16 @@ pytest -q
 
 ## Config modes
 
-`config.py` `Settings` / `load_settings()` (pydantic-settings, overlays
-`/data/options.json`): **add-on mode** (default) reaches HA via the Supervisor
+`config.py` `Settings` / `load_settings()` (reads ha-spark's settings
+document and secrets file via `SettingsService`; `/data/options.json` is only
+the frozen legacy seed): **add-on mode** (default) reaches HA via the Supervisor
 proxy with `SUPERVISOR_TOKEN`; **standalone/dev** needs both `HA_URL` +
 `HA_TOKEN`. Consumers use the derived `auth_token` / `ha_rest_url` /
 `ha_websocket_url`, never the raw fields.
 
-Standing decisions: one owner-chosen chat provider (remote `OLLAMA_URL`, or an
-opt-in OpenAI-compatible `/chat/completions` endpoint, ADR-0010) with
-deterministic offline fallback; raw `entity_id` addressing, no fuzzy name
+Standing decisions: one owner-chosen chat provider (remote `OLLAMA_URL`; an
+opt-in OpenAI-compatible endpoint is decided in ADR-0010 but not built, #630)
+with deterministic offline fallback; raw `entity_id` addressing, no fuzzy name
 matching; every install starts in Observe, which runs the same decision path
 as Optimise with side effects suppressed (`[SIMULATE]`).
 
@@ -206,7 +207,8 @@ as Optimise with side effects suppressed (`[SIMULATE]`).
   `pip install "...@v${BUILD_VERSION}"` where `BUILD_VERSION` = the `config.yaml`
   `version` **on `master`** (the store reads the default branch), and the
   matching `vX.Y.Z` tag must be pushed or the build fails. Sequence: commit
-  bump → tag → push branch + tag → merge to `master`.
+  bump → tag → push branch + tag → merge to `master` → publish the GitHub
+  Release (HACS reads Releases).
 - **Changelog fragments:** a PR never edits `CHANGELOG.md`, so parallel PRs
   can't conflict there. A user-visible change adds
   `ha_spark_addon/changelog.d/<issue>.md` holding its final bullet(s), written
