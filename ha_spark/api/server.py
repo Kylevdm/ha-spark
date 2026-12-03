@@ -442,7 +442,9 @@ class AppState:
         v4 = self.integration_link.v4
         if (self.executor is None
                 or (v4 is not None and v4.owner in ("pending_integration", "pending_addon"))
-                or rollback_pending(self.settings)):
+                or rollback_pending(self.settings)
+                or (v4 is not None and v4.owner == "integration"
+                    and retirement_status(self.settings) != "retired")):
             return "authority_unknown"
         view = self.executor.authority_status()
         mode = view.get("mode")
