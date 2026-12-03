@@ -62,12 +62,13 @@ class ApiClientGate:
         return None
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] == "websocket":
-            denied(None, "request_refused")
-            await send({"type": "websocket.close", "code": 1008})
+        if scope["type"] == "lifespan":
+            await self.app(scope, receive, send)
             return
         if scope["type"] != "http":
-            await self.app(scope, receive, send)
+            denied(None, "request_refused")
+            if scope["type"] == "websocket":
+                await send({"type": "websocket.close", "code": 1008})
             return
 
         headers = scope.get("headers", [])
@@ -116,11 +117,8 @@ class ApiClientGate:
             denied(principal, "surface_off")
             await JSONResponse({"detail": "Not Found"}, status_code=404)(scope, receive, send)
             return
-        # Unregistered paths and methods stay absent even during configuration
-        # repair. Let the router handle redirects only for registered paths.
-        if path not in ("/mcp", "/mcp/") and (
-            scope["method"], path.removesuffix("/")
-        ) not in self.routes:
+        # Reject slash variants before the router can redirect them.
+        if path != "/mcp/" and (scope["method"], path) not in self.routes:
             denied(principal, "request_refused")
             await JSONResponse({"detail": "Not Found"}, status_code=404)(scope, receive, send)
             return

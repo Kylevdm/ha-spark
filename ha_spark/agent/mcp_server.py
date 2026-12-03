@@ -7,6 +7,7 @@ import os
 from collections.abc import Sequence
 from typing import Any, Never
 
+import mcp
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
@@ -78,10 +79,12 @@ class _Gated(FastMCP):
 class _DropMcpSdkRootRecords(logging.Filter):
     """Drop root-logger records emitted from inside the MCP SDK package."""
 
-    _SDK_DIR = f"{os.sep}mcp{os.sep}"
+    _SDK_DIR = os.path.dirname(os.path.realpath(mcp.__file__)) + os.sep
 
     def filter(self, record: logging.LogRecord) -> bool:
-        return not (record.name == "root" and self._SDK_DIR in record.pathname)
+        return not (
+            record.name == "root" and os.path.realpath(record.pathname).startswith(self._SDK_DIR)
+        )
 
 
 def build_mcp(state: AppState) -> FastMCP:

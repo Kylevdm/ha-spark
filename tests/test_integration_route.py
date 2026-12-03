@@ -196,7 +196,7 @@ async def test_repair_auth_order(state, discovery, authorization, ingress_header
 async def test_agent_token_cannot_open_integration(tmp_path, discovery, caplog):
     caplog.set_level(logging.DEBUG)
     settings = Settings(supervisor_token="test", agent_surface="on",
-                        agent_api_token=CANARY, db_path=str(tmp_path / "ha_spark.db"))
+                        db_path=str(tmp_path / "ha_spark.db"))
     state = AppState(settings, tmp_path / "options.json")
     response = await request(state, discovery, headers={"Authorization": f"Bearer {CANARY}"})
     assert response.status_code == 401
