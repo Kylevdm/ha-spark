@@ -11,7 +11,8 @@ do not trust their caller by default. In add-on mode the ingress app is built
 with ``ingress_peer=INGRESS_PROXY_IP`` and answers 403 to ingress requests whose
 socket peer is not HA's ingress proxy (which authenticates the user);
 forwarding headers cannot bypass the peer check. In standalone/dev mode the listener binds to
-loopback only. The published agent port is gated by a bearer token instead.
+loopback only. The optional published port serves only the read-only API,
+authenticated with a credential for each API client.
 
 Owner-only routes (the app shell, ``/api/mode`` and ``/api/config``) exist
 only on the ingress app, never on the published port or the standalone
@@ -32,13 +33,15 @@ from pathlib import Path
 from typing import Any, cast
 
 import uvicorn
-from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictInt, StrictStr, ValidationError
 
 from ha_spark.agent import auth, tools
-from ha_spark.agent.exposure import OPERATION_TIERS, allowed, surface_on
+from ha_spark.agent.api_clients import ApiClientStore
+from ha_spark.agent.api_gate import ApiClientGate
+from ha_spark.agent.exposure import PUBLISHED_ROUTES, allowed, principal_from
 from ha_spark.api import site_pairing
 from ha_spark.api.commands import CommandQueue, CommandResult, FetchRequest, Kind
 from ha_spark.api.contract import (
@@ -123,16 +126,9 @@ INGRESS_PORT = 8099
 # The Supervisor's ingress proxy address on the internal hassio network. HA's
 # add-on docs: "Only connections from 172.30.32.2 must be allowed."
 INGRESS_PROXY_IP = "172.30.32.2"
-# Optional published port (Task 9): bound only when the user opts in via
-# `agent_surface == "on"` and `agent_expose_port`. Mapped to the host in config.yaml.
+# Optional read-only API port, mapped to the host when the owner opts in.
 AGENT_PORT = 8098
 STATE_ATTR = "ha_spark_state"
-# The fixed answer to every agent config change (``/agent/config`` and the MCP
-# ``set_config`` tool) until owner-approved config proposals exist (#457).
-AGENT_CONFIG_REFUSAL: dict[str, str] = {
-    "error": "unavailable",
-    "detail": "agent config changes need owner approval, which is not available in this version",
-}
 
 
 # Above one 60 s daemon tick, below HA's ingress proxy timeout.
@@ -485,117 +481,34 @@ def _state_of(request: Request) -> AppState:
     return state
 
 
-class _Gate:
-    """FastAPI dependency enforcing :func:`~ha_spark.agent.exposure.allowed`.
+def _register_agent_reads(app: FastAPI, state: AppState) -> None:
+    """Register only the read set on the published listener."""
 
-    Resolves the operation's tier from :data:`OPERATION_TIERS` and evaluates the
-    live ``state.settings`` per request, so runtime exposure changes apply
-    without a rebuild. A denied tier 404s, reading the same as a route that was
-    never registered -- in particular never a 405, since the path/method always
-    matches and the dependency rejects before the handler runs.
-    """
-
-    def __init__(self, state: AppState, operation: str) -> None:
-        self._state = state
-        # Public: the schema filter reads the operation back off the registered
-        # route's own gate rather than restating the binding (see
-        # :func:`_gate_bindings`).
-        self.operation = operation
-
-    async def __call__(self) -> None:
-        if not allowed(self._state, OPERATION_TIERS[self.operation]):
+    async def read_gate(request: Request) -> None:
+        if not allowed(state, principal_from(request.scope), "read"):
             raise HTTPException(status_code=404)
 
+    dependencies = [Depends(read_gate)]
 
-# (path, lowercase method, operation) per gated route -- lowercase to match the
-# schema's method keys.
-_GateBindings = tuple[tuple[str, str, str], ...]
-
-
-def _gate_bindings(router: APIRouter) -> _GateBindings:
-    """The route -> operation binding, read back off each route's own :class:`_Gate`.
-
-    The gate the request path evaluates is the only place a route's operation is
-    named, so the schema filter cannot drift from what is enforced and adding a
-    route needs no second edit (#93 flagged this matrix being written twice).
-    Only the *binding* is static here; the exposure decision it feeds is still
-    taken per request against the live settings.
-    """
-    bindings: list[tuple[str, str, str]] = []
-    for route in router.routes:
-        if not isinstance(route, APIRoute):
-            continue
-        for dependency in route.dependencies:
-            gate = dependency.dependency
-            if isinstance(gate, _Gate):
-                bindings.extend(
-                    (route.path, method.lower(), gate.operation) for method in route.methods or ()
-                )
-    return tuple(bindings)
-
-
-class _SparkAPI(FastAPI):
-    """App whose ``/openapi.json`` reflects the *current* gate.
-
-    Routes are registered once and gated per request (:class:`_Gate`), so the
-    advertised schema must apply the same predicate per call: an operation
-    denied at the live tier is filtered out, keeping "absent below this tier"
-    true for discovery as well as execution.
-    """
-
-    def __init__(self, *args: Any, gate_bindings: _GateBindings, **kwargs: Any) -> None:
-        self._gate_bindings = gate_bindings
-        super().__init__(*args, **kwargs)
-
-    def openapi(self) -> dict[str, Any]:
-        self.openapi_schema = None  # settings may have changed since the last call
-        schema = super().openapi()
-        state: AppState = getattr(self.state, STATE_ATTR)
-        paths: dict[str, Any] = schema.get("paths", {})
-        for path, method, operation in self._gate_bindings:
-            if allowed(state, OPERATION_TIERS[operation]):
-                continue
-            ops: dict[str, Any] | None = paths.get(path)
-            if ops is not None:
-                ops.pop(method, None)
-                if not ops:
-                    paths.pop(path, None)
-        return schema
-
-
-def _agent_router(state: AppState) -> APIRouter:
-    """Build the ``/agent/*`` router: every route registered once, each behind a
-    request-time :class:`_Gate`.
-
-    ``state.settings`` is read per request (never captured here), so
-    ``POST /api/config`` exposure changes take effect without a restart, and
-    ``agent_surface == "off"`` denies every route (#93).
-    """
-    router = APIRouter(prefix="/agent")
-
-    @router.get("/plan", dependencies=[Depends(_Gate(state, "get_plan"))])
+    @app.get("/agent/plan", dependencies=dependencies)
     async def plan() -> tools.PlanSnapshotResult:
         return tools.get_plan(
             state.settings, state.plan, state.plan_run, state.plan_at, state.agent_mode(),
         )
 
-    @router.get("/state", dependencies=[Depends(_Gate(state, "get_state"))])
+    @app.get("/agent/state", dependencies=dependencies)
     async def state_() -> tools.StateResult:
         return tools.get_state(state.settings, state.plan_run, state.plan_at, state.agent_mode())
 
-    @router.get("/forecast", dependencies=[Depends(_Gate(state, "get_forecast"))])
+    @app.get("/agent/forecast", dependencies=dependencies)
     async def forecast() -> tools.ForecastResult:
         return tools.get_forecast(state.plan_run, state.plan_at)
 
-    @router.get("/predictions", dependencies=[Depends(_Gate(state, "get_predictions"))])
+    @app.get("/agent/predictions", dependencies=dependencies)
     async def predictions() -> tools.PredictionsResult:
         return await tools.get_predictions(state.settings)
 
-    @router.get("/health", dependencies=[Depends(_Gate(state, "get_health"))])
-    async def health_() -> tools.HealthResult:
-        return await tools.get_health(state.settings)
-
-    @router.get("/statistics", dependencies=[Depends(_Gate(state, "get_statistics"))])
+    @app.get("/agent/statistics", dependencies=dependencies)
     async def statistics(range: str, at: str | None = None) -> tools.StatisticsResult:
         try:
             return await tools.get_statistics(state.settings, range, at)
@@ -604,83 +517,64 @@ def _agent_router(state: AppState) -> APIRouter:
         except tools.StatisticsUnavailable:
             raise HTTPException(status_code=503, detail="statistics unavailable") from None
 
-    @router.get("/context", dependencies=[Depends(_Gate(state, "get_context"))])
+    @app.get("/agent/context", dependencies=dependencies)
     async def context() -> tools.ContextResult:
         return await tools.get_context(state.settings)
 
-    @router.post("/context", dependencies=[Depends(_Gate(state, "add_context"))])
-    async def add_context(body: dict[str, object]) -> tools.ContextResult:
-        try:
-            return await tools.add_context(
-                state.settings,
-                str(body["kind"]),
-                date.fromisoformat(str(body["start_date"])),
-                date.fromisoformat(str(body["end_date"])),
-                note=str(body.get("note", "")),
-            )
-        except (KeyError, ValueError) as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    @router.post("/run", dependencies=[Depends(_Gate(state, "run_plan"))])
-    async def run() -> tools.PlanResult:
-        return await tools.run_plan(state.settings, executor=state.executor)
+def _published_app(state: AppState, store: ApiClientStore) -> FastAPI:
+    from ha_spark.agent.mcp_server import build_mcp
 
-    @router.post("/config", dependencies=[Depends(_Gate(state, "set_config"))])
-    async def config() -> JSONResponse:
-        # Agents may not change configuration until owner-approved config
-        # proposals exist (ADR-0006, #457): refuse without reading the body.
-        return JSONResponse(AGENT_CONFIG_REFUSAL, status_code=409)
+    # The mount's lifespan is not run automatically; adopt its session manager.
+    mcp_app = build_mcp(state).streamable_http_app()
+    app = FastAPI(title="ha-spark", docs_url=None, redoc_url=None, openapi_url=None,
+                  lifespan=mcp_app.router.lifespan_context)
+    _register_agent_reads(app, state)
+    app.mount("/mcp", mcp_app)
 
-    return router
+    @app.get("/openapi.json", include_in_schema=False)
+    async def openapi_schema() -> dict[str, Any]:
+        # Every admitted principal has the same read level; the schema is static.
+        return app.openapi()
+
+    routes = frozenset(
+        (method, route.path) for route in app.routes if isinstance(route, APIRoute)
+        for method in route.methods or ()
+    )
+    if routes != PUBLISHED_ROUTES:
+        raise RuntimeError("published API routes differ from the read-only allowlist")
+    app.add_middleware(_RepairGate, state=state, ui_paths=set())
+    app.add_middleware(ApiClientGate, state=state, store=store, routes=PUBLISHED_ROUTES)
+    return app
 
 
 def build_app(
     state: AppState,
     *,
-    require_token: bool = False,
-    token: str = "",
+    api_clients: ApiClientStore | None = None,
     ingress_peer: str | None = None,
     integration: IntegrationDiscovery | None = None,
     measured_solar: MeasuredSolar | None = None,
 ) -> FastAPI:
     """Build the FastAPI app with the API routes bound to ``state``.
 
-    ``require_token``/``token`` gate every route (including ``/api/*``) behind
-    bearer auth -- used by the published port (Task 9). ``ingress_peer``, set
-    for the add-on ingress listener, answers 403 to ingress requests (``/mcp``
-    included) whose socket peer is not that address. ``integration`` isolates
-    the heartbeat namespace under its per-boot credential before those checks.
+    ``api_clients`` selects the isolated published listener. ``ingress_peer``
+    restricts ingress to its socket peer, and ``integration`` isolates its
+    heartbeat namespace behind the integration's per-boot bearer.
     """
     if integration is not None and (
-        require_token or ingress_peer is None or state.settings_service.bootstrap.is_standalone
+        api_clients is not None or ingress_peer is None
+        or state.settings_service.bootstrap.is_standalone
     ):
         raise ValueError("Integration requires the add-on ingress listener")
+    if api_clients is not None:
+        if ingress_peer is not None:
+            raise ValueError("Published API and ingress require separate listeners")
+        return _published_app(state, api_clients)
 
-    # Local import: mcp_server does ``from ha_spark.api.server import AppState``,
-    # so a module-top import would cycle.
-    from ha_spark.agent.mcp_server import build_mcp
-
-    # FastMCP's streamable-HTTP app owns its own lifespan (a StreamableHTTP
-    # session manager); FastAPI does NOT auto-run a mounted sub-app's lifespan,
-    # so we adopt it as the app's lifespan or /mcp 500s with "Task group is not
-    # initialized". Build the app and read its lifespan BEFORE creating FastAPI.
-    mcp_app = build_mcp(state).streamable_http_app()
-    # Built before the app so the schema filter is handed the bindings of the
-    # very router that gets included below -- one object, no restated table.
-    agent_router = _agent_router(state)
-    app = _SparkAPI(
-        title="ha-spark",
-        docs_url=None,
-        redoc_url=None,
-        # The built-in schema route is added in ``FastAPI.setup()``, before the
-        # token dependency below exists, so it would answer without the bearer
-        # on the published port. It is registered after the gates instead.
-        openapi_url=None,
-        lifespan=mcp_app.router.lifespan_context,
-        gate_bindings=_gate_bindings(agent_router),
-    )
+    app = FastAPI(title="ha-spark", docs_url=None, redoc_url=None, openapi_url=None)
     setattr(app.state, STATE_ATTR, state)
-    ingress = ingress_peer is not None and not require_token
+    ingress = ingress_peer is not None
     app.state.ingress = ingress
     if ingress:
         # A slash redirect would answer a UI path without the page headers.
@@ -697,16 +591,6 @@ def build_app(
             state.commands = CommandQueue(integration.session_id)
         app.add_middleware(_IntegrationGate, state=state, integration=integration)
 
-    if require_token:
-
-        async def _auth(authorization: str | None = Header(default=None)) -> None:
-            if not auth.verify(authorization, token):
-                raise HTTPException(status_code=401, detail="invalid or missing token")
-
-        app.router.dependencies.append(Depends(_auth))
-
-    # Registered after the token dependency so the schema is gated like every
-    # other route on the published port.
     @app.get("/openapi.json", include_in_schema=False)
     async def openapi_schema() -> dict[str, Any]:
         return app.openapi()
@@ -1189,55 +1073,7 @@ def build_app(
             )
         return result
 
-    app.include_router(agent_router)
-    # FastAPI router dependencies (the ``_auth`` gate above) do NOT propagate to a
-    # mounted ASGI sub-app, so on the published port /mcp would otherwise be
-    # reachable without the bearer token while /api/* and /agent/* require it.
-    # Wrap the mount in the same check so every inbound surface is gated alike.
-    # The surface gate is applied first (checked on every request), then the
-    # Origin gate only on the published port, then the token gate outermost so
-    # auth 401s before Origin 403s and surface 404s. This matches the /agent/*
-    # ordering (router-level _auth runs before the route _Gate).
-    mcp_mount = _surface_gated(mcp_app, state)
-    app.mount(
-        "/mcp",
-        _token_gated(_origin_gated(mcp_mount), token) if require_token else mcp_mount,
-    )
     return app
-
-
-def _surface_gated(asgi_app: Any, state: AppState) -> Any:
-    """Wrap an ASGI app so ``agent_surface == "off"`` 404s it like an unmounted path.
-
-    The MCP-level gate denies tools individually (see ``mcp_server._Gated``);
-    this removes the surface itself, so with the master switch off ``/mcp``
-    reads exactly as if it were never mounted. Checked per request against the
-    live ``state.settings``. Non-HTTP scopes (lifespan) pass through untouched.
-    """
-
-    async def gated(scope: Any, receive: Any, send: Any) -> None:
-        if scope["type"] == "http" and not surface_on(state):
-            await JSONResponse({"detail": "Not Found"}, status_code=404)(scope, receive, send)
-            return
-        await asgi_app(scope, receive, send)
-
-    return gated
-
-
-def _origin_gated(asgi_app: Any) -> Any:
-    """Reject browser origins on the published MCP port after token authentication."""
-
-    async def gated(scope: Any, receive: Any, send: Any) -> None:
-        if scope["type"] == "http" and _has_origin(scope):
-            await JSONResponse({"error": "forbidden"}, status_code=403)(scope, receive, send)
-            return
-        await asgi_app(scope, receive, send)
-
-    return gated
-
-
-def _has_origin(scope: Any) -> bool:
-    return any(name.lower() == b"origin" for name, _ in scope.get("headers", []))
 
 
 _HEARTBEAT_MAX_BODY = 64 * 1024
@@ -1527,32 +1363,9 @@ class _PeerGate:
         await self.app(scope, receive, send)
 
 
-def _token_gated(asgi_app: Any, token: str) -> Any:
-    """Wrap an ASGI app so HTTP requests must carry a valid bearer token.
-
-    FastAPI route dependencies don't reach mounted sub-apps, so the published
-    port gates ``/mcp`` here instead, reusing :func:`auth.verify`. Non-HTTP
-    scopes (lifespan) pass through untouched.
-    """
-
-    async def gated(scope: Any, receive: Any, send: Any) -> None:
-        if scope["type"] == "http":
-            header = next(
-                (v.decode("latin-1") for k, v in scope.get("headers", []) if k == b"authorization"),
-                None,
-            )
-            if not auth.verify(header, token):
-                await JSONResponse({"error": "invalid or missing token"}, status_code=401)(
-                    scope, receive, send
-                )
-                return
-        await asgi_app(scope, receive, send)
-
-    return gated
-
-
 def make_server(app: FastAPI, host: str, port: int) -> uvicorn.Server:
-    config = uvicorn.Config(app, host=host, port=port, log_level="warning", access_log=False)
+    config = uvicorn.Config(app, host=host, port=port, log_level="warning", access_log=False,
+                            proxy_headers=port != AGENT_PORT)
     return uvicorn.Server(config)
 
 

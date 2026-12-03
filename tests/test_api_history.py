@@ -18,7 +18,7 @@ from ha_spark.api.server import INGRESS_PROXY_IP, AppState, build_app
 from ha_spark.config import Settings
 from ha_spark.energy.energy_ledger import EnergyLedger
 from ha_spark.energy.solar_forecasts import SolarForecastStore
-from tests.api_helpers import owner_client
+from tests.api_helpers import outside_ingress_client, owner_client
 from tests.authority_helpers import seed_settings
 
 LONDON = ZoneInfo("Europe/London")
@@ -188,15 +188,14 @@ def test_history_buckets_keep_dst_days_real_slots(tmp_path, monkeypatch, frozen,
         ]
 
 
-@pytest.mark.parametrize("token,peer", [(False, None), (True, None), (True, "testclient")])
-def test_history_absent_outside_ingress(tmp_path, token, peer):
+@pytest.mark.parametrize("published", [False, True])
+def test_history_absent_outside_ingress(tmp_path, published):
     state = _state(tmp_path)
-    kwargs = {"require_token": token, "token": "TOKEN", "ingress_peer": peer}
-    with TestClient(build_app(state, **kwargs)) as client:
+    with outside_ingress_client(state, published) as client:
         response = client.get("/api/history", params={
             "resolution": "slot", "from": "2026-01-12T00:00:00+00:00",
             "to": "2026-01-12T01:10:00+00:00",
-        }, headers={"Authorization": "Bearer TOKEN", "X-Remote-User-Id": "owner"})
+        }, headers={"X-Remote-User-Id": "owner"})
     assert response.status_code == 404
 
 

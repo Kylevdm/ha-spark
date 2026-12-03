@@ -147,7 +147,7 @@ def _read_json(path: Path) -> dict[str, Any]:
 
 
 _RETIRED_V2L_KEYS = ("v2l_budget_kwh", "v2l_preferred_rate_kw")
-_RETIRED_AGENT_KEYS = {"agent_api_token"}
+_RETIRED_AGENT_KEYS = {"agent_api_token", "agent_exposure"}
 
 
 def _drop_retired_agent_keys(*documents: dict[str, Any]) -> None:

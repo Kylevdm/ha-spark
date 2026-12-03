@@ -20,6 +20,12 @@ def _heartbeat_clock(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _api_client_clocks(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("ha_spark.agent.api_clients.time_ns", lambda: 1_800_000_000_000_000_000)
+    monkeypatch.setattr("ha_spark.agent.api_gate.monotonic", lambda: 1000.0)
+
+
+@pytest.fixture(autouse=True)
 def _unbind_authority():
     yield
     cleanup_authority()

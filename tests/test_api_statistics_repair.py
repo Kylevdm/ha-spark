@@ -17,6 +17,7 @@ from ha_spark.energy.ledger_repair import (
     claim_repair,
     last_repair,
 )
+from tests.api_helpers import outside_ingress_client
 from tests.test_owner_mode import settings_at
 
 NOW = datetime(2026, 1, 12, 12, tzinfo=UTC)
@@ -33,13 +34,12 @@ def done_run() -> RepairRun:
 
 
 @pytest.mark.parametrize("method", ["GET", "POST"])
-@pytest.mark.parametrize("token,peer", [(False, None), (True, None), (True, "testclient")])
-def test_repair_routes_absent_outside_ingress(tmp_path, method, token, peer):
-    app = build_app(ingress_state(tmp_path), require_token=token, token="TOKEN",
-                    ingress_peer=peer)
-    with TestClient(app) as client:
+@pytest.mark.parametrize("published", [False, True])
+def test_repair_routes_absent_outside_ingress(tmp_path, method, published):
+    state = ingress_state(tmp_path)
+    with outside_ingress_client(state, published) as client:
         response = client.request(method, "/api/statistics/repair", json={}, headers={
-            "Authorization": "Bearer TOKEN", **OWNER,
+            **OWNER,
         })
     assert response.status_code == 404
 
