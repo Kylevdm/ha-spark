@@ -93,17 +93,17 @@ from contextlib import AsyncExitStack
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 from datetime import datetime as utc_datetime
+from pathlib import Path
 from typing import NamedTuple
 from uuid import uuid4
 
 import httpx
 import uvicorn
 
-from ha_spark.agent.auth import resolve_token
 from ha_spark.api.contract import IntegrationLink, dispatch_handover, snapshot_evidence
 from ha_spark.api.native_apply import NativeApply, NativeApplyArgs, build_intents, snapshot_soc
+from ha_spark.api.server import AGENT_PORT as AGENT_PORT
 from ha_spark.api.server import (
-    AGENT_PORT,
     INGRESS_PORT,
     INGRESS_PROXY_IP,
     OPTIONS_PATH,
@@ -204,6 +204,8 @@ from ha_spark.settings_service import ConfigurationRepair, SettingsService
 from ha_spark.transitions import PreconditionReport, TransitionRequest, propose_transition
 
 log = get_logger(__name__)
+
+_RETIRED_AGENT_TOKEN_PATH = Path("/data/agent_token")
 
 # How often the signal sampler records occupancy/heat-pump/temperature signals.
 SIGNAL_SAMPLE_INTERVAL = timedelta(minutes=30)
@@ -2138,6 +2140,14 @@ async def _run_paired(
     picks up the active snapshot on its next tick (hot reload, no restart).
     """
     await channel.__aenter__()
+    try:
+        await asyncio.to_thread(_RETIRED_AGENT_TOKEN_PATH.unlink)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        log.warning("Could not remove retired agent token file")
+    else:
+        log.info("Removed retired agent token file")
     service = SettingsService(OPTIONS_PATH, settings=settings)
     channel.settings_service = service
     while True:
@@ -2181,18 +2191,8 @@ async def _run_paired(
     except Exception:
         log.exception("HTTP API failed to start; continuing without it")
 
-    port_server: uvicorn.Server | None = None
-    port_task: asyncio.Task[None] | None = None
-    if settings.agent_surface == "on" and settings.agent_expose_port:
-        token = resolve_token(settings)
-        port_server = make_server(
-            build_app(state, require_token=True, token=token), "0.0.0.0", AGENT_PORT  # noqa: S104
-        )
-        try:
-            port_task = await serve_in_background(port_server)
-            log.info("Agent surface listening on :%d (token-protected)", AGENT_PORT)
-        except Exception:
-            log.exception("Agent port failed to start; continuing")
+    if settings.agent_expose_port:
+        log.info("published API port waits for the API client gate")
 
     # Guard only inverters with a live charge rate (AlphaESS self-regulates);
     # re-checked only when the inverter or grid entity changes (it needs a client).
@@ -2799,8 +2799,6 @@ async def _run_paired(
             pending.future.set_result(Reply(error="daemon stopped during request"))
         if serve_task is not None:
             await stop_server(server, serve_task)
-        if port_server is not None and port_task is not None:
-            await stop_server(port_server, port_task)
         # One best-effort relinquish on a clean shutdown (#143 §5), in Optimise
         # only: the charging gate is "on" in no other mode, so Protect, Observe
         # and unknown authority write nothing (#426). No plan means ha-spark never
