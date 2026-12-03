@@ -105,10 +105,14 @@ class Request(BaseModel):
                   "client_name", "client_level"}
         present = {key for key in fields if getattr(self, key) is not None}
         if self.op == "config_import" and present == {"repair_token", "document"}:
-            pass
-        elif self.op == "supervise_export" and "event" not in present:
+            allowed = {"repair_token", "document"}
+        if self.op == "supervise_export" and "event" not in present:
             present.add("event")  # optional: the current plan's only export event
-        elif present != allowed:
+        if present != allowed:
+            raise ValueError("invalid config operation fields")
+        explicit_nulls = {key for key in self.model_fields_set & fields
+                          if getattr(self, key) is None}
+        if explicit_nulls - allowed:
             raise ValueError("invalid config operation fields")
         if self.op == "config_set_secret" and self.field not in _SECRET_OPTION_KEYS:
             raise ValueError("invalid secret field")
@@ -466,15 +470,18 @@ async def submit_socket(
     except (OSError, TimeoutError):
         return None
     try:
-        payload = Request(
-            op=op, target=target, expected_epoch=expected_epoch,
-            duration=duration, keep_protection=keep_protection,
-            expected_revision=expected_revision, changes=changes, document=document,
-            field=field, value=value, repair_token=repair_token,
-            event=event, ratings_w=ratings_w, supervision_id=supervision_id,
-            from_site=from_site, to_site=to_site,
-            client_name=client_name, client_level=client_level,
-        ).model_dump_json(exclude_none=True).encode() + b"\n"
+        optional = {
+            "target": target, "expected_epoch": expected_epoch,
+            "expected_revision": expected_revision, "changes": changes, "document": document,
+            "field": field, "value": value, "repair_token": repair_token,
+            "event": event, "ratings_w": ratings_w, "supervision_id": supervision_id,
+            "from_site": from_site, "to_site": to_site,
+            "client_name": client_name, "client_level": client_level,
+        }
+        payload = Request.model_validate({
+            "op": op, "duration": duration, "keep_protection": keep_protection,
+            **{key: value for key, value in optional.items() if value is not None},
+        }).model_dump_json(exclude_none=True).encode() + b"\n"
         if len(payload) > MAX_CONFIG_BYTES:
             return Reply(error="daemon request too large")
         writer.write(payload)
