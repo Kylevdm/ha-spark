@@ -7,6 +7,7 @@ from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
 import respx
@@ -177,6 +178,9 @@ def test_all_six_reads_leave_no_planning_writes(tmp_path: Path, monkeypatch, ada
 @pytest.mark.parametrize(("owner", "mode"), [
     ("addon", "protect"),
     ("integration", "optimise"),
+    ("marker_missing", "authority_unknown"),
+    ("marker_corrupt", "authority_unknown"),
+    ("marker_mismatch", "authority_unknown"),
     ("pending_integration", "authority_unknown"),
     ("pending_addon", "authority_unknown"),
     ("rollback_marker", "authority_unknown"),
@@ -195,6 +199,13 @@ def test_snapshot_state_uses_confirmed_authority(tmp_path: Path, monkeypatch, ad
         assert store.handover("pending_integration") == "retired"
         if owner == "rollback_marker":
             assert store.handover("pending_addon") == "active"
+        elif owner == "marker_missing":
+            store.marker_path.unlink()
+        elif owner == "marker_corrupt":
+            store.marker_path.write_text("{not json", encoding="utf-8")
+        elif owner == "marker_mismatch":
+            marker = authority.RetirementMarker(store_id=uuid4(), ownership="retired")
+            store.marker_path.write_text(marker.model_dump_json(), encoding="utf-8")
     executor = None if owner == "no_executor" else DaemonChannel(settings)
     if executor:
         executor.authority = store
@@ -215,6 +226,10 @@ def test_snapshot_state_uses_confirmed_authority(tmp_path: Path, monkeypatch, ad
                 owner=owner if owner in ("pending_integration", "pending_addon") else "integration",
             ),
         )
+    if owner == "marker_missing":
+        native = state.native_status()
+        assert native is not None
+        assert native["mode"] == "optimise"
     set_snapshot(state, monkeypatch)
     with published_client(state) as client:
         assert read(client, adapter, "state")["operating_mode"] == mode
