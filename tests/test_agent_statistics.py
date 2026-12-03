@@ -7,20 +7,16 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
-from fastapi.testclient import TestClient
-from mcp.server.fastmcp.exceptions import ToolError
 
 from ha_spark import cli
 from ha_spark.agent import tools
-from ha_spark.agent.mcp_server import build_mcp
-from ha_spark.api.server import AppState, build_app
+from ha_spark.api.server import AppState
 from ha_spark.config import Settings
 from ha_spark.energy.axle_events import AxleEvent
 from ha_spark.energy.energy_ledger import ComponentFlow, EnergyLedger, LedgerSlot
 from ha_spark.energy.readiness_measurements import COMPONENTS
-from tests.api_helpers import owner_client
+from tests.api_helpers import mcp_call, mcp_request, mcp_result, owner_client, published_client
 from tests.authority_helpers import seed_settings
-from tests.test_api_history import _frozen_server_clock
 from tests.test_stats_ranges import LONDON, priced_row
 
 CANARY = "SECRET-SWEEP-617-DO-NOT-ECHO"
@@ -29,7 +25,6 @@ CANARY = "SECRET-SWEEP-617-DO-NOT-ECHO"
 def _state(tmp_path: Path, **settings_kw: object) -> AppState:
     settings_kw.setdefault("db_path", str(tmp_path / "db.sqlite"))
     settings_kw.setdefault("agent_surface", "on")
-    settings_kw.setdefault("agent_exposure", "read")
     settings_kw.setdefault("ha_token", "t")
     service = seed_settings(
         tmp_path, settings=Settings(ha_url="http://ha.test", **settings_kw)
@@ -74,7 +69,7 @@ def test_agent_statistics_matches_history_and_cli_for_week(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
     frozen = datetime(2026, 9, 8, tzinfo=LONDON)
-    _frozen_server_clock(monkeypatch, frozen)
+    _freeze_tools_clock(monkeypatch, frozen)
     state = _state(tmp_path, timezone=LONDON.key)
     slot = datetime(2026, 9, 1, 9, tzinfo=LONDON).astimezone(UTC)
     event = AxleEvent.model_validate({
@@ -94,7 +89,7 @@ def test_agent_statistics_matches_history_and_cli_for_week(
     assert history.status_code == 200
     history_totals = history.json()["range_totals"]
 
-    with owner_client(state) as client:
+    with published_client(state) as client:
         agent = client.get("/agent/statistics", params={"range": "week", "at": "2026-09-01"})
     assert agent.status_code == 200
     agent_body = agent.json()
@@ -152,7 +147,7 @@ def test_agent_statistics_clamps_current_day_to_now(
     assert history.status_code == 200
     history_totals = history.json()["range_totals"]
 
-    with owner_client(state) as client:
+    with published_client(state) as client:
         agent = client.get("/agent/statistics", params={"range": "day", "at": "2026-09-01"})
     assert agent.status_code == 200
     agent_body = agent.json()
@@ -193,6 +188,7 @@ def test_statistics_coverage_is_one_rule_across_surfaces(
 
     with owner_client(state) as client:
         history = client.get("/api/history", params={"range": "week", "at": at})
+    with published_client(state) as client:
         agent = client.get("/agent/statistics", params={"range": "week", "at": at})
     assert history.status_code == agent.status_code == 200
     history_totals = history.json()["range_totals"]
@@ -214,17 +210,18 @@ def test_statistics_coverage_is_one_rule_across_surfaces(
     )
 
 
-async def test_mcp_get_statistics_lists_at_read_and_above(tmp_path: Path) -> None:
-    for exposure in ("read", "read_act", "read_write"):
-        mcp = build_mcp(_state(tmp_path, agent_exposure=exposure))
-        assert "get_statistics" in {t.name for t in await mcp.list_tools()}
+def test_mcp_get_statistics_lists_at_read(tmp_path: Path) -> None:
+    with published_client(_state(tmp_path)) as client:
+        tools = mcp_result(mcp_request(client, "tools/list"))["tools"]
+    assert "get_statistics" in {tool["name"] for tool in tools}
 
 
-async def test_mcp_get_statistics_absent_when_surface_off(tmp_path: Path) -> None:
-    mcp = build_mcp(_state(tmp_path, agent_exposure="read_write", agent_surface="off"))
-    assert "get_statistics" not in {t.name for t in await mcp.list_tools()}
-    with pytest.raises(ToolError):
-        await mcp.call_tool("get_statistics", {"range": "week"})
+def test_mcp_get_statistics_absent_when_surface_off(tmp_path: Path) -> None:
+    with published_client(_state(tmp_path, agent_surface="off")) as client:
+        assert mcp_request(client, "tools/list").status_code == 404
+        assert mcp_request(client, "tools/call", {
+            "name": "get_statistics", "arguments": {"range": "week"},
+        }).status_code == 404
 
 
 @pytest.mark.parametrize(("params", "text"), [
@@ -234,17 +231,19 @@ async def test_mcp_get_statistics_absent_when_surface_off(tmp_path: Path) -> Non
     ({"range": {"x": CANARY}}, "invalid statistics range"),
     ({"range": "week", "at": [CANARY]}, "at must be a valid YYYY-MM-DD date"),
 ])
-async def test_mcp_get_statistics_rejects_invalid_input_without_echo(
+def test_mcp_get_statistics_rejects_invalid_input_without_echo(
     tmp_path: Path, params: dict[str, object], text: str,
 ) -> None:
-    mcp = build_mcp(_state(tmp_path, agent_exposure="read"))
-    with pytest.raises(ToolError) as excinfo:
-        await mcp.call_tool("get_statistics", params)
-    assert text in str(excinfo.value)
-    assert CANARY not in str(excinfo.value)
+    state = _state(tmp_path)
+    with published_client(state) as client:
+        result = mcp_call(client, "get_statistics", params)
+    assert result["isError"]
+    error_text = result["content"][0]["text"]
+    assert text in error_text
+    assert CANARY not in error_text
     for value in params.values():
         if isinstance(value, str) and value != "week":
-            assert value not in str(excinfo.value)
+            assert value not in error_text
 
 
 @pytest.mark.parametrize(("params", "error"), [
@@ -252,15 +251,17 @@ async def test_mcp_get_statistics_rejects_invalid_input_without_echo(
     ({"range": "day", "at": " \tnull\n"}, tools.INVALID_AT),
     ({"range": "null"}, tools.INVALID_RANGE),
 ])
-async def test_mcp_get_statistics_rejects_null_strings(
+def test_mcp_get_statistics_rejects_null_strings(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, params: dict[str, object], error: str,
 ) -> None:
     _freeze_tools_clock(monkeypatch, datetime(2026, 9, 8, 12, tzinfo=LONDON))
-    mcp = build_mcp(_state(tmp_path, timezone=LONDON.key))
+    state = _state(tmp_path, timezone=LONDON.key)
 
-    with pytest.raises(ToolError) as excinfo:
-        await mcp.call_tool("get_statistics", params)
-    assert str(excinfo.value).removeprefix("Error executing tool get_statistics: ") == error
+    with published_client(state) as client:
+        result = mcp_call(client, "get_statistics", params)
+    assert result["isError"]
+    error_text = result["content"][0]["text"]
+    assert error_text.removeprefix("Error executing tool get_statistics: ") == error
 
 
 @pytest.mark.parametrize(("params", "expected_at"), [
@@ -268,35 +269,33 @@ async def test_mcp_get_statistics_rejects_null_strings(
     ({"at": None}, "2026-09-08"),
     ({"at": "2026-09-07"}, "2026-09-07"),
 ])
-async def test_mcp_get_statistics_accepts_omitted_null_and_valid_at(
+def test_mcp_get_statistics_accepts_omitted_null_and_valid_at(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, params: dict[str, object], expected_at: str,
 ) -> None:
     _freeze_tools_clock(monkeypatch, datetime(2026, 9, 8, 0, 30, tzinfo=LONDON))
-    mcp = build_mcp(_state(tmp_path, timezone=LONDON.key))
+    state = _state(tmp_path, timezone=LONDON.key)
 
-    _content, payload = await mcp.call_tool("get_statistics", {"range": "day", **params})
+    with published_client(state) as client:
+        result = mcp_call(client, "get_statistics", {"range": "day", **params})
+    payload = result["structuredContent"]
     assert payload["at"] == expected_at
 
 
 def test_route_get_statistics_200_and_400(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     frozen = datetime(2026, 9, 8, tzinfo=LONDON)
-    _frozen_server_clock(monkeypatch, frozen)
+    _freeze_tools_clock(monkeypatch, frozen)
     state = _state(tmp_path, timezone=LONDON.key)
     slot = datetime(2026, 9, 1, 9, tzinfo=LONDON).astimezone(UTC)
     monkeypatch.setattr(EnergyLedger, "slots", AsyncMock(return_value=[priced_row(slot, 2)]))
 
-    with owner_client(state) as client:
+    with published_client(state) as client:
         ok = client.get("/agent/statistics", params={"range": "week", "at": "2026-09-01"})
+        bad_range = client.get("/agent/statistics", params={"range": "bad"})
+        bad_date = client.get("/agent/statistics", params={"range": "week", "at": "not-a-date"})
     assert ok.status_code == 200
     assert ok.json()["range_totals"]["components_kwh"]["grid_import"] == 2
-
-    with owner_client(state) as client:
-        bad_range = client.get("/agent/statistics", params={"range": "bad"})
     assert bad_range.status_code == 400
     assert bad_range.json()["detail"] == "invalid statistics range"
-
-    with owner_client(state) as client:
-        bad_date = client.get("/agent/statistics", params={"range": "week", "at": "not-a-date"})
     assert bad_date.status_code == 400
     assert bad_date.json()["detail"] == "at must be a valid YYYY-MM-DD date"
     assert "not-a-date" not in bad_date.text
@@ -304,32 +303,30 @@ def test_route_get_statistics_200_and_400(tmp_path: Path, monkeypatch: pytest.Mo
 
 def test_route_get_statistics_404_when_surface_off(tmp_path: Path) -> None:
     state = _state(tmp_path, agent_surface="off")
-    with TestClient(build_app(state)) as client:
+    with published_client(state) as client:
         assert client.get("/agent/statistics", params={"range": "week"}).status_code == 404
 
 
-async def test_statistics_response_contains_no_secrets(
+def test_statistics_response_contains_no_secrets(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     frozen = datetime(2026, 9, 8, tzinfo=LONDON)
-    _frozen_server_clock(monkeypatch, frozen)
+    _freeze_tools_clock(monkeypatch, frozen)
     state = _state(
         tmp_path,
         timezone=LONDON.key,
         octopus_api_key=CANARY,
-        agent_api_token=CANARY,
         ha_token=CANARY,
     )
     slot = datetime(2026, 9, 1, 9, tzinfo=LONDON).astimezone(UTC)
     monkeypatch.setattr(EnergyLedger, "slots", AsyncMock(return_value=[priced_row(slot, 2)]))
 
-    with owner_client(state) as client:
+    with published_client(state) as client:
         route = client.get("/agent/statistics", params={"range": "week", "at": "2026-09-01"})
+        result = mcp_call(client, "get_statistics", {"range": "week", "at": "2026-09-01"})
+    payload = result["structuredContent"]
     assert route.status_code == 200
     assert CANARY not in route.text
-
-    mcp = build_mcp(state)
-    _content, payload = await mcp.call_tool("get_statistics", {"range": "week", "at": "2026-09-01"})
     assert CANARY not in str(payload)
 
 
@@ -337,7 +334,7 @@ def test_route_fails_closed_on_unreadable_ledger(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
 ) -> None:
     frozen = datetime(2026, 9, 8, tzinfo=LONDON)
-    _frozen_server_clock(monkeypatch, frozen)
+    _freeze_tools_clock(monkeypatch, frozen)
     state = _state(tmp_path, timezone=LONDON.key)
 
     async def unreadable(*args):
@@ -345,7 +342,7 @@ def test_route_fails_closed_on_unreadable_ledger(
 
     monkeypatch.setattr(EnergyLedger, "slots", unreadable)
     caplog.set_level("WARNING")
-    with owner_client(state) as client:
+    with published_client(state) as client:
         resp = client.get("/agent/statistics", params={"range": "week", "at": "2026-09-01"})
     assert resp.status_code == 503
     assert resp.json()["detail"] == "statistics unavailable"
@@ -353,11 +350,11 @@ def test_route_fails_closed_on_unreadable_ledger(
     assert any("Statistics read failed" in rec.message for rec in caplog.records)
 
 
-async def test_mcp_fails_closed_on_unreadable_ledger(
+def test_mcp_fails_closed_on_unreadable_ledger(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
 ) -> None:
     frozen = datetime(2026, 9, 8, tzinfo=LONDON)
-    _frozen_server_clock(monkeypatch, frozen)
+    _freeze_tools_clock(monkeypatch, frozen)
     state = _state(tmp_path, timezone=LONDON.key)
 
     async def unreadable(*args):
@@ -365,11 +362,12 @@ async def test_mcp_fails_closed_on_unreadable_ledger(
 
     monkeypatch.setattr(EnergyLedger, "slots", unreadable)
     caplog.set_level("WARNING")
-    mcp = build_mcp(state)
-    with pytest.raises(ToolError) as excinfo:
-        await mcp.call_tool("get_statistics", {"range": "week", "at": "2026-09-01"})
-    assert "statistics unavailable" in str(excinfo.value)
-    assert "private-path" not in str(excinfo.value)
+    with published_client(state) as client:
+        result = mcp_call(client, "get_statistics", {"range": "week", "at": "2026-09-01"})
+    assert result["isError"]
+    error_text = result["content"][0]["text"]
+    assert "statistics unavailable" in error_text
+    assert "private-path" not in error_text
     assert any("Statistics read failed" in rec.message for rec in caplog.records)
 
 
@@ -382,7 +380,7 @@ def test_output_contract_is_version_1_and_matches_history_shape(
 ) -> None:
     """Phases 13 and 14 build on this shape: changing it needs a new version."""
     frozen = datetime(2026, 9, 8, tzinfo=LONDON)
-    _frozen_server_clock(monkeypatch, frozen)
+    _freeze_tools_clock(monkeypatch, frozen)
     state = _state(tmp_path, timezone=LONDON.key)
     slot = datetime(2026, 9, 1, 9, tzinfo=LONDON).astimezone(UTC)
     event = AxleEvent.model_validate({
@@ -392,14 +390,15 @@ def test_output_contract_is_version_1_and_matches_history_shape(
     })
     _patch_ledger_and_axle(monkeypatch, slot, (2, 1), event=event)
 
-    with owner_client(state) as client:
+    with published_client(state) as client:
         day = client.get("/agent/statistics", params={"range": "day", "at": "2026-09-01"})
+        week = client.get("/agent/statistics", params={"range": "week", "at": "2026-09-01"})
+    with owner_client(state) as client:
         history = client.get("/api/history", params={
             "resolution": "slot",
             "from": "2026-08-31T23:00:00+00:00",
             "to": "2026-09-01T23:00:00+00:00",
         })
-        week = client.get("/agent/statistics", params={"range": "week", "at": "2026-09-01"})
     assert day.status_code == history.status_code == week.status_code == 200
     body, hist = day.json(), history.json()
     assert set(body) == TOP_LEVEL_KEYS
@@ -428,9 +427,10 @@ def test_output_contract_is_version_1_and_matches_history_shape(
     assert set(week_body["buckets"][0]) == {"start", *hist["range_totals"]}
 
 
-async def test_mcp_fails_closed_on_unreadable_axle_history(
+def test_mcp_fails_closed_on_unreadable_axle_history(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
 ) -> None:
+    _freeze_tools_clock(monkeypatch, datetime(2026, 9, 8, tzinfo=LONDON))
     state = _state(tmp_path, timezone=LONDON.key)
     slot = datetime(2026, 9, 1, 9, tzinfo=LONDON).astimezone(UTC)
     monkeypatch.setattr(EnergyLedger, "slots", AsyncMock(return_value=[priced_row(slot, 2)]))
@@ -440,10 +440,11 @@ async def test_mcp_fails_closed_on_unreadable_axle_history(
 
     monkeypatch.setattr("ha_spark.agent.tools.window_evidence", unreadable)
     caplog.set_level("WARNING")
-    mcp = build_mcp(state)
-    with pytest.raises(ToolError) as excinfo:
-        await mcp.call_tool("get_statistics", {"range": "week", "at": "2026-09-01"})
-    assert str(excinfo.value).endswith(": statistics unavailable")
+    with published_client(state) as client:
+        result = mcp_call(client, "get_statistics", {"range": "week", "at": "2026-09-01"})
+    assert result["isError"]
+    error_text = result["content"][0]["text"]
+    assert error_text.endswith(": statistics unavailable")
     assert "private-path" not in caplog.text
 
 
@@ -452,6 +453,7 @@ def test_any_later_failure_fails_closed_without_detail(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
     failing: str,
 ) -> None:
+    _freeze_tools_clock(monkeypatch, datetime(2026, 9, 8, tzinfo=LONDON))
     state = _state(tmp_path, timezone=LONDON.key)
 
     def boom(*args: object, **kwargs: object) -> None:
@@ -465,7 +467,7 @@ def test_any_later_failure_fails_closed_without_detail(
     else:
         monkeypatch.setattr("ha_spark.agent.tools.summarise", boom)
     caplog.set_level("WARNING")
-    with owner_client(state) as client:
+    with published_client(state) as client:
         resp = client.get("/agent/statistics", params={"range": "all"})
     assert resp.status_code == 503
     assert resp.json() == {"detail": "statistics unavailable"}
@@ -477,14 +479,12 @@ def test_all_range_ignores_at_except_for_validation(
 ) -> None:
     """Like ``stats --range all``: first ledger slot to now, whatever ``at`` says."""
     frozen = datetime(2026, 9, 8, 12, tzinfo=LONDON)
-    _frozen_server_clock(monkeypatch, frozen)
-    monkeypatch.setattr("ha_spark.agent.tools.datetime", type(
-        "_Clock", (datetime,), {"now": classmethod(lambda cls, tz=None: frozen.astimezone(tz))}))
+    _freeze_tools_clock(monkeypatch, frozen)
     state = _state(tmp_path, timezone=LONDON.key)
     slot = datetime(2026, 9, 1, 9, tzinfo=LONDON).astimezone(UTC)
     _patch_ledger_and_axle(monkeypatch, slot, (2, 1))
     monkeypatch.setattr(EnergyLedger, "first_slot", AsyncMock(return_value=slot))
-    with owner_client(state) as client:
+    with published_client(state) as client:
         resp = client.get("/agent/statistics", params={"range": "all", "at": "2026-01-01"})
     assert resp.status_code == 200
     body = resp.json()

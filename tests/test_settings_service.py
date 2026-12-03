@@ -220,7 +220,8 @@ def test_restart_save_is_all_or_nothing_and_applies_after_restart(service):
     snapshot = service.settings
     generation = execution_context().config_generation
     result = save(service, {
-        "agent_api_token": "replacement-secret",
+        "axle_api_key": "replacement-secret",
+        "agent_expose_port": True,
         "solis_modbus_slave": 2,
         "inverter_power_switch_entity": "select.new",
     })
@@ -229,8 +230,9 @@ def test_restart_save_is_all_or_nothing_and_applies_after_restart(service):
     assert execution_context().config_generation == generation
     view = service.read_view()
     assert view["status"] == "pending_restart"
-    assert view["pending_restart_fields"] == ["agent_api_token", "solis_modbus_slave"]
-    assert view["settings"]["agent_api_token"] == {"secret": True, "set": False}
+    assert view["pending_restart_fields"] == ["agent_expose_port", "solis_modbus_slave"]
+    assert view["settings"]["axle_api_key"] == {"secret": True, "set": False}
+    assert "agent_api_token" not in view["settings"]
     assert "replacement-secret" not in json.dumps(view)
 
     assert save(service, {"min_soc": 25})["status"] == "pending_restart"
@@ -238,7 +240,9 @@ def test_restart_save_is_all_or_nothing_and_applies_after_restart(service):
     assert execution_context().config_generation == generation
     fresh = SettingsService(service.options_path, data_dir=service.data_dir)
     fresh.load(writable=True)
-    assert fresh.settings.agent_api_token == "replacement-secret"
+    assert fresh.settings.axle_api_key == "replacement-secret"
+    assert "agent_api_token" not in fresh.read_view()["settings"]
+    assert fresh.settings.agent_expose_port is True
     assert fresh.settings.solis_modbus_slave == 2
     assert fresh.settings.inverter_power_switch_entity == "select.new"
     assert fresh.settings.min_soc == 25
@@ -341,7 +345,6 @@ def test_pending_marker_write_failure_refuses_save(service, monkeypatch):
 
 
 @pytest.mark.parametrize("field,value", [
-    ("agent_api_token", "replacement-secret"),
     ("agent_expose_port", True),
     ("agent_surface", "on"),
     ("alphaess_serial", "replacement-serial"),

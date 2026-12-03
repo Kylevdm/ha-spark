@@ -7,15 +7,16 @@ from fastapi.testclient import TestClient
 
 from ha_spark.api.server import AppState, build_app
 from ha_spark.energy.carbon import CarbonRefresher
+from tests.api_helpers import outside_ingress_client
 from tests.test_carbon import NOW, envelope, row
 from tests.test_owner_mode import settings_at
 
 
-@pytest.mark.parametrize("token,peer", [(False, None), (True, None), (True, "testclient")])
-def test_carbon_absent_outside_ingress(tmp_path, token, peer):
+@pytest.mark.parametrize("published", [False, True])
+def test_carbon_absent_outside_ingress(tmp_path, published):
     state = AppState(settings_at(tmp_path), tmp_path / "options.json")
-    with TestClient(build_app(state, require_token=token, token="TOKEN", ingress_peer=peer)) as c:
-        assert c.get("/api/carbon", headers={"Authorization": "Bearer TOKEN"}).status_code == 404
+    with outside_ingress_client(state, published) as c:
+        assert c.get("/api/carbon").status_code == 404
 
 
 def test_carbon_peer_and_repair(tmp_path):

@@ -187,7 +187,7 @@ _OPTION_KEYS = frozenset(
 # Subset of _OPTION_KEYS that hold secrets. These must never appear in cleartext
 # in any response (CLAUDE.md top-priority rule): the API masks them before
 # returning options. Kept here next to _OPTION_KEYS so the two stay in sync.
-_SECRET_OPTION_KEYS = frozenset({"octopus_api_key", "axle_api_key", "agent_api_token"})
+_SECRET_OPTION_KEYS = frozenset({"octopus_api_key", "axle_api_key"})
 
 
 class ConfigError(RuntimeError):
@@ -718,13 +718,6 @@ class Settings(BaseSettings):
     agent_surface: Annotated[Literal["off", "on"], _metadata("addon", "restart")] = Field(
         default="off"
     )
-    # Exposure level gates which tools are registered: read-only, read + act
-    # (reviewable proposals), or read + write (direct actuation).
-    agent_exposure: Annotated[Literal["read", "read_act", "read_write"], _metadata("addon")] = (
-        Field(default="read_act")
-    )
-    # Bearer token for the agent surface; blank means auto-generate at runtime.
-    agent_api_token: Annotated[str, _metadata("addon", "restart", secret=True)] = Field(default="")
     # Expose the agent surface port directly (bypassing ingress); off by default.
     agent_expose_port: Annotated[bool, _metadata("addon", "restart")] = Field(default=False)
 

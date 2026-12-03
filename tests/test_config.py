@@ -189,8 +189,8 @@ def test_restart_fields_match_startup_bindings() -> None:
         "alphaess_serial",
         "agent_surface",
         "agent_expose_port",
-        "agent_api_token",
     }
+    assert "agent_api_token" not in metadata
     for name in ("timezone", "ha_timeout", "ollama_url", "inverter_power_switch_entity"):
         assert metadata[name]["reload"] == "live"
 
@@ -229,9 +229,9 @@ def test_runtime_environment_is_ignored(monkeypatch, tmp_path, standalone, sourc
 def test_agent_defaults() -> None:
     s = Settings(ha_url="http://ha.test", ha_token="x")  # type: ignore[call-arg]
     assert s.agent_surface == "off"
-    assert s.agent_exposure == "read_act"
+    assert "agent_exposure" not in Settings.model_fields
     assert s.agent_expose_port is False
-    assert s.agent_api_token == ""
+    assert "agent_api_token" not in s.model_dump()
 
 
 def test_agent_options_in_whitelist() -> None:

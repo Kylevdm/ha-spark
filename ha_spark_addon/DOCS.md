@@ -471,8 +471,9 @@ below is off and the legacy entity path is unchanged.
 
 Known limitations: native Solcast needs a household time zone whose UTC offset
 is a whole number of half-hours (otherwise native solar counts as zero); and the
-add-on's own CLI and agent previews plan with zero solar on a native site,
-because only the daemon has the forecast.
+CLI and offline previews compute with zero solar on a native site because only
+the daemon has the forecast. The API serves the daemon's plan snapshot instead
+of computing a preview.
 
 ### Entities
 
@@ -627,9 +628,9 @@ left blank. A **now** marker separates today so far from the plan.
 ### Replan
 
 **Replan** asks the daemon for a fresh plan through the same path as
-`ha-spark run` and the agent's `run_plan`, so it plans exactly as the current
-operating mode allows. It never writes more than the mode permits, and
-unchanged setpoints write nothing. Several presses close together, from you or
+`ha-spark run`, so it plans exactly as the current operating mode allows. It
+never writes more than the mode permits, and unchanged setpoints write nothing.
+Several presses close together, from you or
 another owner, combine into one replan. Each request is recorded under your Home
 Assistant user, and the plan view refreshes with the new plan when it finishes.
 
@@ -744,7 +745,7 @@ contains:
   `schema_version`, a positive `revision`, and `settings` holding explicit owner
   inputs only. Defaults and derived device definitions are not copied into it.
 - `ha_spark_secrets.json`: the separate **secrets file**, mode `0600`, containing
-  the Octopus key, Axle key and agent token inputs at the same revision.
+  the Octopus and Axle keys at the same revision.
 
 Every commit increments the revision and commits the pair together; matching
 `*.prev` files allow recovery from an interrupted pair replacement. The
@@ -757,8 +758,8 @@ the operating mode or hardware. The data directory cannot be moved by a save.
 Safe planning, tariff and fenced entity-ID changes apply live and request a
 replan under the normal operating-mode gates. Device/driver addressing (including
 `inverter`, explicit `devices`, `solis_control_hub`, `solis_modbus_slave` and
-`alphaess_serial`), listeners, the agent token and startup-bound clients require
-an add-on restart. The read view includes each field's `owner`, `secret` and
+`alphaess_serial`), listeners and startup-bound clients require an add-on
+restart. The read view includes each field's `owner`, `secret` and
 `reload` metadata. Integration-owned fields remain here for now, tagged
 `integration`; they have not yet moved to a companion integration.
 
@@ -1214,23 +1215,22 @@ devices:
 
 ### Daemon command channel
 
-`plan --apply`, `run --once`, `solis sync-clock`, the agent's `run_plan`
-(including MCP) and `POST /agent/run` submit fixed operations to the running
-ha-spark daemon. Replans use the daemon's live SoC, fallback and hold state;
-a one-shot request cannot overwrite an active fallback charging schedule.
-The site's committed operating mode and safety checks still apply. On an
-integration-owned site the daemon forwards typed commands; only the integration
-writes hardware.
+`plan --apply`, `run --once` and `solis sync-clock` submit fixed operations to
+the running ha-spark daemon. Replans use the daemon's live SoC, fallback and
+hold state; a one-shot request cannot overwrite an active fallback charging
+schedule. The site's committed operating mode and safety checks still apply.
+On an integration-owned site the daemon forwards typed commands; only the
+integration writes hardware.
 
 The CLI connects only to `ha_spark.sock` in `/data` (standalone/dev: beside the
 configured database). The Unix socket is mode `0600`, not a TCP endpoint or an
 ingress/agent port. An exclusive `ha_spark.lock` prevents a second daemon;
 only its holder removes a stale socket, and shutdown removes the socket.
-In-process agent requests use the same daemon queue directly. Requests are
-processed on the loop's next tick, normally within 60 seconds.
+Commands are processed on the loop's next tick, normally within 60 seconds.
+API clients cannot submit commands or request a replan.
 
-Without a reachable daemon, plan/run commands and standalone agent apps still
-compute and return the plan, but refuse hardware writes with a clear reason.
+Without a reachable daemon, plan/run commands still compute and return the
+plan, but refuse hardware writes with a clear reason.
 CLI plan/run exit successfully after printing that refusal; `sync-clock`
 returns 1 because no sync was verified (2 for a non-Solis install).
 
@@ -2024,8 +2024,8 @@ standalone/dev mode (`ha_url` + `ha_token`) the listener binds only to
 
 - `GET /api/health`: liveness, when the latest plan was computed, and the read-only
   integration link (state, site id, integration release and API versions, snapshot time and age)
-- `GET /api/plan`: the latest plan as sensor-style rows used by the API and agent,
-  plus the plan view's `timeline` on ingress
+- `GET /api/plan`: the latest plan as sensor-style rows, plus the plan view's
+  `timeline` on ingress
 - `GET /api/history?range=day|week|month|year|all[&at=YYYY-MM-DD]` (the
   Statistics screen): ledger buckets, totals and coverage for a household
   calendar range, counted up to now as in `### Statistics`; future, malformed,
@@ -2061,55 +2061,115 @@ no settings page is added in this phase.
 The config endpoints exist only on ingress. They aren't served on the
 published agent port, whatever the token, or on the standalone/dev listener.
 
-### Agent surface
+### API clients (read-only)
 
-The agent surface is off by default. Set `agent_surface: on` to let an
-external model (e.g. Claude, or any OpenAPI-compatible tool client) read
-ha-spark's data and, optionally, trigger a few gated actions.
+The agent surface lets other programs read ha-spark's data. It is off by
+default. To enable it, set `agent_surface: on` and `agent_expose_port: true`,
+map `8098/tcp` to host port **8098** in the add-on's **Network** settings, and
+restart the add-on. Leave the port unmapped unless you use it. Neither Home
+Assistant ingress nor the standalone/dev listener serves `/agent/*` or `/mcp`.
 
-- `agent_surface` (`off` | `on`): the master switch, off by default.
-- `agent_exposure` (`read` | `read_act` | `read_write`, default `read_act`):
-  how much is exposed. `read` is data only (states, plan, forecast,
-  predictions, health, statistics). `read_act` adds `add_context` and `run_plan`.
-  `read_write` adds `set_config`, which in this version refuses every change
-  with `unavailable`: agents can't change configuration until owner-approved
-  config proposals exist in phase 14.
-- `get_statistics(range, at)`: measured energy, cost, battery savings, Axle
-  earnings, delivery rate and event outcomes for a household calendar range
-  (`day|week|month|year|all`; `at` = `YYYY-MM-DD`, default today). The current
-  period is counted up to now. Read-only; same figures and coverage as `stats`
-  and `/api/history` (see `### Statistics`).
-- `agent_api_token`: bearer token for the published port. If you leave it
-  blank, the add-on generates one on first start and saves it to
-  `/data/agent_token` in the add-on container (read it from the add-on shell
-  with `cat /data/agent_token`). The token never appears in the add-on log.
-  Set your own token with `ha-spark config set-secret agent_api_token`;
-  config reads show only set/unset status, never the token.
-- `agent_expose_port` (`bool`, default `false`): publish the agent surface on
-  the host network for clients that can't reach add-on ingress.
+#### Manage clients
 
-The agent surface is always served through HA's ingress proxy, which already
-authenticates the user, so requests there need no token. For external clients
-(Claude Desktop, open-webui on your LAN or Tailnet) that can't use ingress, set
-`agent_expose_port: true` and map host port **8098** (the `ports:` entry in
-this add-on's configuration). Requests on that published port need the bearer
-token.
+No clients exist until you create one. Give each program its own named client.
+Run these commands as the owner from a shell in the add-on container, with the
+ha-spark daemon running. The CLI uses the owner-only Unix socket, not HTTP.
 
-- **open-webui**: add a tool server pointing at
-  `http://<host>:8098/openapi.json`, with header `Authorization: Bearer
-  <token>`.
-- **Claude (Desktop, or via your own reverse proxy)**: point an MCP
-  (Streamable HTTP) connector at `http://<host>:8098/mcp`, with the same
-  bearer token. The server 307-redirects `/mcp` to `/mcp/`, and MCP clients
-  follow the redirect.
-- **claude.ai (web)** also needs a public HTTPS endpoint in front of the
-  published port, such as a reverse proxy or Nabu Casa, because claude.ai
-  can't reach a bare LAN or Tailnet address. You set that up yourself; the
-  add-on doesn't.
+```sh
+ha-spark api-client create NAME
+ha-spark api-client list
+ha-spark api-client revoke NAME
+ha-spark api-client set-level NAME read
+```
 
-Hardware actions still go through the daemon's site operating mode gate, and the model
-never calls `call_service` directly. The deterministic planner still makes
-every hardware decision.
+Replace `NAME` with a unique name of 1–32 lowercase letters, digits, underscores
+or hyphens. `create` prints the bare token once; save it securely for that program.
+ha-spark stores only a hash of the token. `list` prints a JSON array with
+`name`, `level`, `created_at`, `last_authenticated_at` and `revoked_at` for each
+client, never its token. `revoke` permanently stops that token from working
+without affecting other clients. `revoke` and `set-level` print nothing on
+success. Every client is at the `read` level in 0.47.0.
+
+#### What clients can read
+
+| MCP tool | REST endpoint | Result |
+|---|---|---|
+| `get_plan` | `GET /agent/plan` | The last plan as sensor-style entities plus a text explanation; `actions` is always empty |
+| `get_state` | `GET /agent/state` | Snapshot inputs, devices and the confirmed operating mode (`authority_unknown` if unconfirmed) |
+| `get_forecast` | `GET /agent/forecast` | The base-load forecast used for that plan |
+| `get_predictions` | `GET /agent/predictions` | Advisory predictions |
+| `get_context` | `GET /agent/context` | Recorded household facts |
+| `get_statistics` | `GET /agent/statistics` | Measured energy, cost, battery savings, Axle earnings, delivery rate and event outcomes |
+
+Plan, state and forecast reads use the daemon's last plan snapshot, not a fresh
+computation. Each includes `generated_at`, the snapshot time. At boot, before
+the first snapshot, all three return `status: unavailable` with
+`generated_at: null`. A hot reload keeps the last snapshot and its
+`generated_at` until the next daemon tick replaces it. If a plan has no stored
+run (for example, a fallback plan), `get_plan` returns `status: ok`, while
+`get_state` and `get_forecast` return `status: unavailable`.
+
+`get_statistics(range, at)` accepts `day`, `week`, `month`, `year` or `all` for
+`range`. Omit `at` to use today on the household clock, or pass `YYYY-MM-DD`.
+The current period is counted up to now, with the same figures and coverage as
+`stats` and `/api/history` (see [Statistics](#statistics)).
+
+There is no client health endpoint. Clients cannot submit a replan, add facts,
+change settings or the operating mode, or control devices. The companion
+integration does not accept API client tokens.
+
+#### Reach the port over Tailscale
+
+- **Path A — direct over the tailnet.** Map port 8098 as above. From a device on
+  your tailnet, use the Home Assistant host's tailnet IP or MagicDNS name, for
+  example `http://100.x.y.z:8098`. Tailscale encrypts the tailnet leg.
+- **Path B — HTTPS with Tailscale Serve (optional).** Use the Home Assistant
+  [Tailscale app's documentation](https://github.com/hassio-addons/addon-tailscale/blob/main/tailscale/DOCS.md)
+  to configure its `services` option to serve HTTPS on the tailnet and forward
+  to `http://127.0.0.1:8098`. This needs `advertise_tags` and tailnet admin
+  approval. Use the app's `https://homeassistant.tailnet-name.ts.net` address
+  with the same API paths.
+
+**Warning: mapping port 8098 exposes plain HTTP on the LAN on every host
+interface, even with Path B.** A client using the mapped port over the LAN
+sends its bearer token in clear text. Restrict access to the mapped port.
+ha-spark provides no TLS or tailnet detection. Do not publish this port through
+Tailscale Funnel, Nabu Casa or a public reverse proxy.
+
+Tailscale is only a transport: it does not bypass authentication. Every
+request requires `Authorization: Bearer <token>`, including `/openapi.json`
+and requests to unknown paths. An invalid or missing token gets `401` with
+`{"detail": "unauthorized"}` and `WWW-Authenticate: Bearer`, or `429` with
+`{"detail": "too many failed attempts"}` and `Retry-After` during backoff.
+After authentication, MCP requests with an `Origin` header get `403` before
+the agent surface is checked. If the surface is off, requests get `404`,
+including the schema. Otherwise only the exact REST paths and methods listed
+above, `GET /openapi.json` and the exact MCP path `/mcp/` are admitted. The MCP
+SDK handles methods on `/mcp/`; other paths, methods or slash variants get
+`404`, with no redirects. An MCP tool outside the read set returns `Unknown tool`.
+
+Use `http://<host-tailnet-ip>:8098/agent/...` for REST and
+`http://<host-tailnet-ip>:8098/mcp/` for MCP (Streamable HTTP). For example,
+with the token loaded securely into `HA_SPARK_API_TOKEN` on the client:
+
+```sh
+curl --fail --header "Authorization: Bearer ${HA_SPARK_API_TOKEN}" \
+  'http://100.x.y.z:8098/agent/plan'
+```
+
+#### Client compatibility
+
+- **Verified:** No client-specific setups have a recorded successful trial yet.
+- **Unverified (#280):** Claude Code and open-webui have not been tried with
+  this API over Tailscale.
+- **Unsupported:** Claude's hosted apps (claude.ai, Claude Desktop custom
+  connectors and Claude mobile) connect from Anthropic's cloud and cannot
+  reach a LAN or tailnet address. Home Assistant's MCP client accepts only
+  OAuth bearers, not ha-spark's API client tokens (#281).
+
+**Upgrading to 0.47.0:** The old shared token no longer works and its file is
+removed on upgrade. Create a separate API client for each program that still
+needs access.
 
 ## Onboarding
 
@@ -2269,7 +2329,8 @@ uses bootstrap `DB_PATH` to fix the database and data directory at startup.
 data directory or database. Settings and secrets live beside it. The add-on
 also keeps the last accepted native topology in `ha_spark_topology.json`, with
 an initialisation marker (`ha_spark_topology.initialised`), beside the database.
-The daemon is its only writer; the CLI and agent previews only read it.
+The daemon is its only writer. CLI and offline previews can read it to compute
+a plan; API plan reads serve the daemon's snapshot instead.
 
 Dispatch power evidence: `ev_power_entity` reads direct car draw (W or kW).
 `dispatch_grid_power_entity` supplies an independent grid-import reading;

@@ -11,6 +11,7 @@ from ha_spark.api.server import AppState, build_app
 from ha_spark.authority import AuthorityStore
 from ha_spark.config import Settings
 from ha_spark.daemon_channel import Reply
+from tests.api_helpers import outside_ingress_client
 
 
 def settings_at(path: Path) -> Settings:
@@ -29,14 +30,12 @@ def test_confirm_observe_recovers_unknown_without_hardware(tmp_path: Path) -> No
     assert store.state.holds == ()
 
 
-@pytest.mark.parametrize("token,peer", [(False, None), (True, None), (True, "testclient")])
-def test_mode_route_absent_outside_ingress(tmp_path: Path, token: bool, peer: str | None) -> None:
-    app = build_app(AppState(settings_at(tmp_path), tmp_path / "options.json"),
-                    require_token=token, token="TOKEN", ingress_peer=peer)
-    with TestClient(app) as client:
+@pytest.mark.parametrize("published", [False, True])
+def test_mode_route_absent_outside_ingress(tmp_path: Path, published: bool) -> None:
+    state = AppState(settings_at(tmp_path), tmp_path / "options.json")
+    with outside_ingress_client(state, published) as client:
         response = client.post("/api/mode", json={"target": "protect", "expected_epoch": 1},
-                               headers={"Authorization": "Bearer TOKEN",
-                                        "X-Remote-User-Id": "owner"})
+                               headers={"X-Remote-User-Id": "owner"})
     assert response.status_code == 404
 
 

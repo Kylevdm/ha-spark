@@ -7,11 +7,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from ha_spark import cli
-from ha_spark.agent.exposure import OPERATION_TIERS
-from ha_spark.agent.mcp_server import build_mcp
+from ha_spark.agent.exposure import READ_OPERATIONS
 from ha_spark.api.server import AppState, build_app
 from ha_spark.daemon_channel import Reply, Request
-from tests.api_helpers import owner_client
+from tests.api_helpers import mcp_request, mcp_result, owner_client, published_client
 from tests.authority_helpers import seed_authority
 from tests.test_owner_mode import settings_at
 
@@ -57,7 +56,7 @@ async def test_ingress_mode_refusal_status(tmp_path, error, status):
 @pytest.mark.parametrize("path", ["/api/config", "/agent/config"])
 def test_config_cannot_grant_mode(tmp_path: Path, path: str):
     settings = settings_at(tmp_path).model_copy(update={
-        "agent_surface": "on", "agent_exposure": "read_write",
+        "agent_surface": "on",
     })
     store = seed_authority(settings, "observe")
     before = store.store_path.read_bytes()
@@ -65,21 +64,24 @@ def test_config_cannot_grant_mode(tmp_path: Path, path: str):
 
     service = seed_settings(tmp_path, settings=settings)
     state = AppState(settings, tmp_path / "options.json", settings_service=service)
-    # The owner's save rejects unknown/retired keys; the agent refuses every
-    # edit (#457). Neither touches authority.
-    with owner_client(state) as client:
+    # Unknown/retired keys and unpublished routes cannot change authority.
+    listener = owner_client(state) if path == "/api/config" else published_client(state)
+    with listener as client:
         response = client.post(path, json={"expected_revision": service.revision, "changes": {
             "operating_mode": "protect", "committed_mode": "protect",
             "mode": "protect", "proactive_mode": "on"}})
-    assert response.status_code == (400 if path == "/api/config" else 409)
+    assert response.status_code == (400 if path == "/api/config" else 404)
     assert store.store_path.read_bytes() == before
 
 
-async def test_mode_not_an_agent_operation(tmp_path):
-    state = AppState(settings_at(tmp_path), tmp_path / "options.json")
-    names = {tool.name for tool in await build_mcp(state).list_tools()}
+def test_mode_not_an_agent_operation(tmp_path):
+    settings = settings_at(tmp_path).model_copy(update={"agent_surface": "on"})
+    state = AppState(settings, tmp_path / "options.json")
+    with published_client(state) as client:
+        names = {tool["name"] for tool in mcp_result(mcp_request(client, "tools/list"))["tools"]}
+    assert names
     assert not any("mode" in name for name in names)
-    assert not any("mode" in name for name in OPERATION_TIERS)
+    assert not any("mode" in name for name in READ_OPERATIONS)
     for field in ("requester_id", "requester_kind", "ingress_user"):
         with pytest.raises(ValueError):
             Request.model_validate({"op": "mode", "target": "protect", field: "owner"})

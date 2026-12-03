@@ -882,9 +882,7 @@ async def test_dynamic_plan_parity_between_scheduler_and_agent_plan(
 
     monkeypatch.setattr(sources, "predict_home_load", fake_load)
 
-    # Pin the clock so both plan computations share the exact same ``now``.
-    # A few minutes before a half-hour boundary makes a straddle regression
-    # obvious: the two paths would then build horizons of different lengths.
+    # Pin the clock and store the daemon's run, so the agent reads that exact horizon.
     now = datetime(2026, 6, 10, 12, 25, tzinfo=UTC)
 
     class _FixedDatetime(datetime):
@@ -894,6 +892,7 @@ async def test_dynamic_plan_parity_between_scheduler_and_agent_plan(
 
     monkeypatch.setattr(sources, "datetime", _FixedDatetime)
     monkeypatch.setattr(scheduler, "datetime", _FixedDatetime)
+    monkeypatch.setattr("ha_spark.authority.datetime", _FixedDatetime)
     monkeypatch.setattr("ha_spark.energy.soc_monitor.datetime", _FixedDatetime)
 
     # One wide live-rate point spanning the whole horizon at a distinctive price,
@@ -923,7 +922,8 @@ async def test_dynamic_plan_parity_between_scheduler_and_agent_plan(
         tariff_provider="dynamic", dynamic_rates_entity="sensor.dynamic_rates",
     )
 
-    plan = (await run_once(s, source=entities_source(s))).plan
+    run = await run_once(s, source=entities_source(s))
+    plan = run.plan
     # The dynamic schedule actually flowed through the daemon's plan.
     assert plan.model == "slots"
     # The live horizon runs from the current half-hour, so its length follows the clock.
@@ -933,7 +933,8 @@ async def test_dynamic_plan_parity_between_scheduler_and_agent_plan(
     # 0.99 dynamic prices (unlike planned_cost, which costs at the representative
     # cheap/standard rates). Under the old bug get_plan would report the fixed
     # fallback's baseline here, diverging from the daemon's.
-    result = await tools.get_plan(s)
+    result = tools.get_plan(s, plan, run.plan_run, now, "observe")
+    assert result.plan is not None
     baseline_cost = next(
         e["state"] for e in result.plan if e["entity_id"] == "sensor.ha_spark_baseline_cost"
     )
@@ -1857,6 +1858,11 @@ async def test_agent_predictions_logs_proactive_decisions(
     respx.route(method="GET").mock(return_value=httpx.Response(404))
     respx.route(method="POST").mock(return_value=httpx.Response(200, json={}))
 
+    from tests.test_solar_forecasts import _frozen_clock
+
+    now = datetime(2026, 6, 10, 12, tzinfo=UTC)
+    monkeypatch.setattr("ha_spark.authority.datetime", _frozen_clock(now))
+    monkeypatch.setattr("ha_spark.energy.orchestrator.datetime", _frozen_clock(now))
     s = Settings(
         ha_url="http://ha.test", ha_token="t", authority_mode="observe",
         db_path=str(tmp_path / "ledger.db"), timezone="UTC",
@@ -1864,7 +1870,7 @@ async def test_agent_predictions_logs_proactive_decisions(
     # Seed low occupancy so a suggestion fires, and no away context.
     async with ForecastLedger(s.db_path) as ledger:
         for d in range(14, 0, -1):
-            day = datetime.now(UTC) - timedelta(days=d)
+            day = now - timedelta(days=d)
             await ledger.record_signal(
                 day.replace(hour=12, minute=0, second=0, microsecond=0),
                 "occupancy_home_frac", 0.05,

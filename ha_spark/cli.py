@@ -1182,6 +1182,15 @@ def build_parser() -> argparse.ArgumentParser:
     secret.add_argument("--clear", action="store_true")
     config_sub.add_parser("import").add_argument("file", type=Path)
 
+    api_client = sub.add_parser("api-client", help="Manage read-only API client credentials")
+    client_sub = api_client.add_subparsers(dest="client_command", required=True)
+    client_sub.add_parser("create").add_argument("name")
+    client_sub.add_parser("list")
+    client_sub.add_parser("revoke").add_argument("name")
+    set_level = client_sub.add_parser("set-level")
+    set_level.add_argument("name")
+    set_level.add_argument("level", choices=("read",))
+
     pair = sub.add_parser("pair", help="Replace pairing after re-adding the integration")
     pair.add_argument("--replace", action="store_true", required=True)
     pair.add_argument("--from", dest="from_site", required=True)
@@ -1721,6 +1730,27 @@ async def _cmd_inverter_show(settings: Settings) -> int:
     return 0
 
 
+async def _cmd_api_client(settings: Settings, args: argparse.Namespace) -> int:
+    if args.client_command == "create":
+        reply = await submit_socket(settings, "api_client_create", client_name=args.name)
+    elif args.client_command == "list":
+        reply = await submit_socket(settings, "api_client_list")
+    elif args.client_command == "revoke":
+        reply = await submit_socket(settings, "api_client_revoke", client_name=args.name)
+    else:
+        reply = await submit_socket(settings, "api_client_set_level", client_name=args.name,
+                                    client_level=args.level)
+    if reply is None:
+        print("[REFUSED] no ha-spark daemon running")
+        return 2
+    if reply.error is not None:
+        print(f"[REFUSED] {reply.error}")
+        return 1
+    if reply.text:
+        print(reply.text)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     # argparse echoes unexpected arguments; secret entry must never echo argv.
@@ -1730,7 +1760,7 @@ def main(argv: list[str] | None = None) -> int:
             print("[REFUSED] set-secret requires a secret field; value comes from stdin")
             return 2
     parser = build_parser()
-    if argv and argv[0] in {"config", "stats"}:
+    if argv and argv[0] in {"api-client", "config", "stats"}:
         # argparse errors echo the offending arguments, which can contain secrets.
         try:
             with contextlib.redirect_stderr(io.StringIO()):
@@ -1740,6 +1770,8 @@ def main(argv: list[str] | None = None) -> int:
                 raise
             if argv[0] == "stats":
                 print("Invalid stats command; see `ha-spark stats --help`", file=sys.stderr)
+            elif argv[0] == "api-client":
+                print("[REFUSED] invalid API client command; see `ha-spark api-client --help`")
             else:
                 print("[REFUSED] invalid config command; see `ha-spark config --help`")
             return 2
@@ -1751,6 +1783,13 @@ def main(argv: list[str] | None = None) -> int:
             return asyncio.run(_cmd_config(Settings(), args))
         except (ConfigError, ValueError, OSError, EOFError):
             print("[REFUSED] configuration command failed")
+            return 2
+
+    if args.command == "api-client":
+        try:
+            return asyncio.run(_cmd_api_client(Settings(), args))
+        except (ConfigError, ValueError, OSError):
+            print("[REFUSED] API client command failed")
             return 2
 
     if args.command == "stats":

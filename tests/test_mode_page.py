@@ -14,6 +14,7 @@ from ha_spark.authority import authority_view
 from ha_spark.daemon_channel import DaemonChannel, Reply
 from ha_spark.devices.execution import execution_context
 from ha_spark.transitions import PreconditionReport
+from tests.api_helpers import outside_ingress_client
 from tests.authority_helpers import seed_authority, seed_settings
 from tests.test_daemon_executor import running_daemon
 from tests.test_owner_mode import settings_at
@@ -30,13 +31,11 @@ ASSET_PATHS = [
 
 
 @pytest.mark.parametrize("path", [*ASSET_PATHS, "/api/mode"])
-@pytest.mark.parametrize("token,peer", [(False, None), (True, None), (True, "testclient")])
-def test_page_routes_absent_outside_ingress(tmp_path, path, token, peer):
-    app = build_app(AppState(settings_at(tmp_path), tmp_path / "options.json"),
-                    require_token=token, token="TOKEN", ingress_peer=peer)
-    with TestClient(app) as client:
-        response = client.get(path, headers={"Authorization": "Bearer TOKEN",
-                                             "X-Remote-User-Id": "owner"})
+@pytest.mark.parametrize("published", [False, True])
+def test_page_routes_absent_outside_ingress(tmp_path, path, published):
+    state = AppState(settings_at(tmp_path), tmp_path / "options.json")
+    with outside_ingress_client(state, published) as client:
+        response = client.get(path, headers={"X-Remote-User-Id": "owner"})
     assert response.status_code == 404
 
 

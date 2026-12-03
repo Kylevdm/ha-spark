@@ -147,6 +147,17 @@ def _read_json(path: Path) -> dict[str, Any]:
 
 
 _RETIRED_V2L_KEYS = ("v2l_budget_kwh", "v2l_preferred_rate_kw")
+_RETIRED_AGENT_KEYS = {"agent_api_token", "agent_exposure"}
+
+
+def _drop_retired_agent_keys(*documents: dict[str, Any]) -> None:
+    dropped = False
+    for document in documents:
+        for key in document.keys() & _RETIRED_AGENT_KEYS:
+            del document[key]
+            dropped = True
+    if dropped:
+        log.warning("Ignoring deprecated agent settings")
 
 
 def _drop_retired_v2l(inputs: dict[str, Any]) -> list[str]:
@@ -161,6 +172,7 @@ def normalise_legacy(
 ) -> dict[str, Any]:
     """Shared pure seed/import normalisation; reasons never include input text."""
     raw = document.copy()
+    _drop_retired_agent_keys(raw)
     if fixed_path is not None and "db_path" in raw and raw["db_path"] != fixed_path:
         raise ConfigError("db_path differs from the fixed path; move the database first")
     retired = []
@@ -407,6 +419,7 @@ class SettingsService:
         retired = _drop_retired_v2l(inputs)
         if retired:
             log.warning("Ignoring deprecated options: %s", ", ".join(retired))
+        _drop_retired_agent_keys(inputs, secret_inputs)
         unknown = len(inputs.keys() - (_KEYS - _SECRET_OPTION_KEYS)) + len(
             secret_inputs.keys() - _SECRET_OPTION_KEYS
         )
@@ -770,6 +783,8 @@ class SettingsService:
         raw = normalise_legacy(document, self.bootstrap.db_path, strict=True)
         # Omitted secrets are preserved from a secrets file that still reads cleanly.
         kept = on_disk["ha_spark_secrets.json"].get("secrets")
+        if isinstance(kept, dict):
+            _drop_retired_agent_keys(kept)
         if not isinstance(kept, dict) or not all(
             key in _SECRET_OPTION_KEYS and isinstance(value, str) for key, value in kept.items()
         ):

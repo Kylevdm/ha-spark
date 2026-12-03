@@ -15,7 +15,7 @@ from ha_spark.energy.plan_run import PlanRun, StoredPlanRun
 from ha_spark.energy.planner import compute_plan
 from ha_spark.energy.soc_integrity import SocMeasurement, SocStatus
 from ha_spark.energy.tariff import apply_import_overlay, fixed_schedule
-from tests.api_helpers import owner_client
+from tests.api_helpers import outside_ingress_client, owner_client
 from tests.test_api import _soc, _state
 from tests.test_planner import cfg
 from tests.test_planner_slots_view import LONDON, slot_inputs
@@ -92,15 +92,14 @@ def test_ingress_timeline_contract_and_household_dst(tmp_path, slots, monkeypatc
         ]
     else:
         assert timeline["soc"] is None
-    for kwargs, headers in [({}, {}),
-                            ({"require_token": True, "token": "valid"},
-                             {"Authorization": "Bearer valid"})]:
-        with TestClient(build_app(state, **kwargs)) as client:
-            response = client.get("/api/plan", headers=headers)
-        assert response.json() == body
-        # The existing response's encoding and key order also stay unchanged.
-        with TestClient(build_app(state)) as client:
-            assert response.content == client.get("/api/plan").content
+    with TestClient(build_app(state)) as client:
+        response = client.get("/api/plan")
+    assert response.json() == body
+    # The existing response's encoding and key order also stay unchanged.
+    with TestClient(build_app(state)) as client:
+        assert response.content == client.get("/api/plan").content
+    with outside_ingress_client(state, True) as client:
+        assert client.get("/api/plan").status_code == 404
     with TestClient(build_app(state, ingress_peer=INGRESS_PROXY_IP),
                     client=("192.0.2.1", 50000)) as client:
         assert client.get("/api/plan", headers={

@@ -13,6 +13,7 @@ from httpx import Response
 from ha_spark.api.server import AppState, build_app
 from ha_spark.config import Settings
 from ha_spark.daemon_channel import DaemonChannel, Reply, action_lines
+from tests.api_helpers import outside_ingress_client
 from tests.authority_helpers import seed_authority, seed_settings
 from tests.test_daemon_executor import await_result, running_daemon
 
@@ -25,12 +26,12 @@ def ingress_state(tmp_path: Path, executor: DaemonChannel | None = None) -> AppS
     return AppState(settings_at(tmp_path), tmp_path / "options.json", executor=executor)
 
 
-@pytest.mark.parametrize("token,peer", [(False, None), (True, None), (True, "testclient")])
-def test_replan_route_absent_outside_ingress(tmp_path: Path, token: bool, peer: str | None) -> None:
-    app = build_app(ingress_state(tmp_path), require_token=token, token="TOKEN", ingress_peer=peer)
-    with TestClient(app) as client:
+@pytest.mark.parametrize("published", [False, True])
+def test_replan_route_absent_outside_ingress(tmp_path: Path, published: bool) -> None:
+    state = ingress_state(tmp_path)
+    with outside_ingress_client(state, published) as client:
         response = client.post("/api/replan", json={}, headers={
-            "Authorization": "Bearer TOKEN", "X-Remote-User-Id": "owner",
+            "X-Remote-User-Id": "owner",
             "X-HA-Spark-Request": "replan",
         })
     assert response.status_code == 404
@@ -155,7 +156,7 @@ async def test_replan_through_the_route_writes_nothing_in_observe(
 ) -> None:
     settings = Settings(
         ha_url="http://ha.test", ha_token="SECRET", db_path=str(tmp_path / "t.db"),
-        agent_surface="on", agent_exposure="read_act",
+        agent_surface="on",
     )
     seed_settings(tmp_path, settings=settings)
     seed_authority(settings, "observe")

@@ -11,12 +11,14 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
+from ha_spark.agent.api_clients import ApiClientStore
 from ha_spark.api import server
 from ha_spark.api.server import AppState, build_app
 from ha_spark.authority import load_authority
 from ha_spark.config import Settings
 from ha_spark.energy.scheduler import _ingress_server
 from ha_spark.integration_discovery import IntegrationDiscovery
+from tests.api_helpers import outside_ingress_client
 
 FIXTURES = Path(__file__).parent / "fixtures" / "contract"
 CANARY = "CANARY-HEARTBEAT-SECRET"
@@ -114,17 +116,17 @@ async def test_token_cannot_open_ingress(state, discovery, method, path):
 
 def test_agent_and_standalone_separation(state, standalone, discovery):
     with pytest.raises(ValueError):
-        build_app(state, ingress_peer="proxy", integration=discovery, require_token=True)
+        build_app(state, ingress_peer="proxy", integration=discovery,
+                  api_clients=ApiClientStore(state.settings.db_path))
     with pytest.raises(ValueError):
         build_app(state, integration=discovery)
     with pytest.raises(ValueError):
         build_app(standalone, ingress_peer="proxy", integration=discovery)
-    with TestClient(build_app(state, require_token=True, token="agent")) as client:
+    with outside_ingress_client(state, True) as client:
         for path in ("/agent/health", "/mcp"):
             assert client.get(path, headers={
                 "Authorization": f"Bearer {discovery.auth_token}"}).status_code == 401
-        assert client.post("/integration/heartbeat", headers={
-            "Authorization": "Bearer agent"}, json={}).status_code == 404
+        assert client.post("/integration/heartbeat", json={}).status_code == 404
     listener = _ingress_server(standalone, discovery)
     assert listener.config.host == "127.0.0.1"
     with TestClient(listener.config.app) as client:
@@ -194,7 +196,7 @@ async def test_repair_auth_order(state, discovery, authorization, ingress_header
 async def test_agent_token_cannot_open_integration(tmp_path, discovery, caplog):
     caplog.set_level(logging.DEBUG)
     settings = Settings(supervisor_token="test", agent_surface="on",
-                        agent_api_token=CANARY, db_path=str(tmp_path / "ha_spark.db"))
+                        db_path=str(tmp_path / "ha_spark.db"))
     state = AppState(settings, tmp_path / "options.json")
     response = await request(state, discovery, headers={"Authorization": f"Bearer {CANARY}"})
     assert response.status_code == 401

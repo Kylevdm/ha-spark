@@ -12,7 +12,7 @@ from ha_spark.energy.axle_events import AxleEvent
 from ha_spark.energy.energy_ledger import ComponentFlow, EnergyLedger, LedgerSlot
 from ha_spark.energy.evening_forecast import EveningForecastStore, SolarForecastSlot
 from ha_spark.energy.models import ConsumptionInterval
-from tests.api_helpers import owner_client
+from tests.api_helpers import outside_ingress_client, owner_client
 from tests.test_api_history import _frozen_server_clock, _state
 from tests.test_stats_cost import row
 from tests.test_stats_load import forecast
@@ -224,10 +224,11 @@ def test_statistics_keeps_ingress_and_repair_gates(tmp_path, status, peer, token
     state = _state(tmp_path)
     if repair:
         state.settings_service.repair = ["invalid configuration"]
-    app = server.build_app(state, ingress_peer=peer, require_token=token, token="TOKEN")
-    with TestClient(app) as client:
+    listener = (outside_ingress_client(state, True) if token else
+                TestClient(server.build_app(state, ingress_peer=peer)))
+    with listener as client:
         response = client.get("/api/history?range=day", headers={
-            "Authorization": "Bearer TOKEN", "X-Forwarded-For": peer, "X-Remote-User-Id": "owner",
+            "X-Forwarded-For": peer, "X-Remote-User-Id": "owner",
         })
     assert response.status_code == status
 
