@@ -68,7 +68,7 @@ them.
 >   unfunded. ha-spark never switches V2L itself.
 > - Observe plan previews, readiness evidence and measured battery savings
 > - onboarding, the NL copilot, and an optional API that external agents can
->   use to read data and trigger gated actions (`agent_surface`)
+>   use to read data (`agent_surface`)
 > - a read-only companion integration (0.26.0). It shows the plan, the plan
 >   status and next change, V2L totals, whether the add-on is connected, and
 >   mirrors of the operating mode, fallback and holds. The add-on finds it
