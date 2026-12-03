@@ -13,12 +13,15 @@ The add-on and the companion integration release in lockstep: the bump commit
 sets the same version in `ha_spark_addon/config.yaml`,
 `custom_components/ha_spark/manifest.json`, `pyproject.toml` and
 `ha_spark/__init__.py` (`__version__`). `tests/test_packaging.py` fails if they
-differ.
+differ. The pinned copies in `tests/test_packaging.py`, `tests_ha/test_versions.py`
+and the contract fixtures' `release_version` move with them.
 
 The order is:
 
-1. Commit the version bump. In the same commit, fold the changelog fragments
-   (below).
+1. Run `scripts/bump-version.sh X.Y.Z`. It bumps every copy, refuses if any
+   file still holds the old version, and runs the packaging test. Fold the
+   changelog fragments (below), run the full quality gates, then commit the
+   bump and the folded changelog together.
 2. Tag it `vX.Y.Z`.
 3. Push the branch and the tag.
 4. Merge to `master`.
