@@ -28,6 +28,7 @@ import os
 import re
 import tempfile
 from collections.abc import Callable
+from contextlib import suppress
 from copy import deepcopy
 from pathlib import Path
 from threading import RLock
@@ -684,10 +685,12 @@ class SettingsService:
                     previous = self._path(name + ".prev")
                     try:
                         stored = _read_json(self._path(name))
-                        section = stored.get(member)
                     except ConfigError:
-                        stored, section = {}, None
-                    if isinstance(section, dict) and section.keys() & _RETIRED_AGENT_KEYS:
+                        raise ConfigError("Configuration file unreadable") from None
+                    section = stored.get(member)
+                    if not isinstance(section, dict):
+                        raise ConfigError("Invalid configuration envelope")
+                    if section.keys() & _RETIRED_AGENT_KEYS:
                         _drop_retired_agent_keys(section)
                         path = self._temporary(name, stored)
                         temporary.append(path)
@@ -701,7 +704,8 @@ class SettingsService:
             self._sync_directory()
         finally:
             for path in temporary:
-                path.unlink(missing_ok=True)
+                with suppress(OSError):
+                    path.unlink(missing_ok=True)
 
     def _write_marker(self, name: str = "ha_spark_config.initialised") -> None:
         path = self._temporary(name, _MARKER if name == "ha_spark_config.initialised" else {})

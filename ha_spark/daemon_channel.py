@@ -87,7 +87,7 @@ class Request(BaseModel):
     def validate_mode(self) -> Request:
         if self.op == "mode" and self.target is None:
             raise ValueError("mode requires target")
-        if self.op != "mode" and (self.target is not None or self.expected_epoch is not None):
+        if self.op != "mode" and self.model_fields_set & {"target", "expected_epoch"}:
             raise ValueError("mode fields require mode operation")
         allowed = {
             "config_save": {"expected_revision", "changes"},

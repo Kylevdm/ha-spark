@@ -171,17 +171,42 @@ async def test_private_socket_and_exclusive_daemon(tmp_path: Path) -> None:
     assert not channel.path.exists()
 
 
-@pytest.mark.parametrize("payload", [b'{"op":"mode"}\n', b'{"op":"apply","identity":"cli"}\n',
-                                     b'not json\n', b'x' * 4097 + b'\n'])
+@pytest.mark.parametrize("payload", [
+    b'{"op":"mode"}\n',
+    b'{"op":"apply","identity":"cli"}\n',
+    b'{"op":"replan","target":null}\n',
+    b'{"op":"replan","expected_epoch":null}\n',
+    b'not json\n',
+    b'x' * 4097 + b'\n',
+])
 async def test_bad_requests_never_enqueued(tmp_path: Path, payload: bytes) -> None:
     async with DaemonChannel(settings_at(tmp_path)) as channel:
         reader, writer = await asyncio.open_unix_connection(str(channel.path))
         writer.write(payload)
         await writer.drain()
-        assert b'error' in await asyncio.wait_for(reader.readline(), 1)
-        assert channel.queue.empty()
-        writer.close()
-        await writer.wait_closed()
+        try:
+            reply = Reply.model_validate_json(await asyncio.wait_for(reader.readline(), 1))
+            assert reply.error == "invalid daemon request"
+            assert channel.next_request() is None
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+
+async def test_mode_with_null_epoch_dispatches(tmp_path: Path) -> None:
+    async with DaemonChannel(settings_at(tmp_path)) as channel:
+        reader, writer = await asyncio.open_unix_connection(str(channel.path))
+        try:
+            writer.write(b'{"op":"mode","target":"observe","expected_epoch":null}\n')
+            await writer.drain()
+            pending = await asyncio.wait_for(channel.mode_queue.get(), 1)
+            assert pending.request == Request(op="mode", target="observe", expected_epoch=None)
+            pending.future.set_result(Reply(text="accepted"))
+            reply = Reply.model_validate_json(await asyncio.wait_for(reader.readline(), 1))
+            assert reply.text == "accepted"
+        finally:
+            writer.close()
+            await writer.wait_closed()
 
 
 @pytest.mark.parametrize("payload", [
