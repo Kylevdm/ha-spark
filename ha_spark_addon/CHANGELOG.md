@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.47.0
+
+- **Give each API client its own read token (#636).** Use `ha-spark api-client create NAME` to show a token once, `list` to see when each client last authenticated, and `revoke NAME` to remove one client's access without affecting the others. The old shared token is ignored and its token file is removed on upgrade.
+- **The published API is read-only and requires a per-client token (#637).** Port 8098 serves six read operations over REST and MCP, with failed authentication backed off and denials audited without credentials. The port answers exact paths only, without redirects, so MCP clients use `/mcp/`. The agent routes and MCP are no longer served on ingress or the standalone listener.
+- **The add-on docs explain how to reach the read-only API over Tailscale (#641).** They show how to create and revoke per-client tokens, warn that the mapped port remains plain HTTP on the LAN, and distinguish unverified clients from unsupported ones (#280, #281).
+- **API reads serve the daemon’s last plan snapshot (#838).** The plan, state and base-load forecast report when that snapshot was generated, or say they are unavailable before the first plan. Reading the API no longer recomputes a plan or writes planning evidence, and state reports the confirmed authority owner’s operating mode.
+- **Upgrading:** the shared agent token, its token file and the `agent_exposure` setting are retired, and the add-on's ingress and standalone listeners no longer serve `/agent/*` or `/mcp`. Create an API client for each program that reads ha-spark, and reach port 8098 over Tailscale as DOCS.md describes.
+
 ## 0.46.5
 
 - **The published API port no longer serves its schema without the token (#830).** With the agent surface published on port 8098, `GET /openapi.json` answered without the bearer token and showed the route list and the current exposure tier (no plan or household data). It now needs the token like every other route on that port, and a test checks that every route there refuses a request without it.
