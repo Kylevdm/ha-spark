@@ -157,8 +157,10 @@ security and prefer the safe default. Hard rules:
   Local IPC (the daemon's Unix socket) needs owner-only (0600) permissions in
   the data dir plus a kernel peer-uid check instead of a token, and must not
   grant write permission beyond the daemon's own gates.
-- **Dependencies:** pinned, minimal, each addition justified. The add-on
-  installs from a pinned `vX.Y.Z` tag.
+- **Dependencies:** minimal, each addition justified, with minimum versions
+  in `pyproject.toml` (plus `mcp<2`); CI pins exact versions only for the
+  integration job.
+  The add-on installs ha-spark itself from a pinned `vX.Y.Z` tag.
 
 ## Commands
 

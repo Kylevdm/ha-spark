@@ -71,7 +71,7 @@ switches V2L itself. It is unavailable when unplugged, and the planner may
 integration, so ha-spark does *not* read its SoC. Since #776 (0.43.1) the
 planner does not plan on the car's energy: ha-spark tallies each session and
 notifies the owner when the battery is forecast more than 1 kWh short, so
-whether the car is used stays the owner's decision, outside the planner.
+whether the car is used stays the owner's decision.
 (Decisions: Q6+Q9+Q11, 2026-07-12; amended by #776, 2026-11-25.)
 
 **V2L charger**:

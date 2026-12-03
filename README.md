@@ -105,8 +105,8 @@ them.
 > Axle export has run end to end on real hardware under supervision: first per
 > event on 2026-10-05
 > ([#134](https://github.com/Kylevdm/ha-spark/issues/134)), and with the
-> durable opt-in on 2026-12-02. Native export is supervised only — Optimise
-> with live owner supervision, tripwire and stop latch — so follow the
+> durable opt-in on 2026-12-02. Native export runs only in Optimise under
+> live owner supervision, with a tripwire and stop latch. Follow the
 > [supervised export runbook](docs/runbooks/supervised-axle-export.md) and
 > don't run it unattended.
 >
@@ -231,9 +231,9 @@ when Optimise is supported; it never changes the mode.
    `ha-spark stats --range day` shows measured costs and battery savings from
    the energy ledger, and the plan report can show your existing charge-needed
    template sensor next to ha-spark's figure. Protect owns only battery-to-car
-   holds and optional clock-change sync — plus, on integration-owned sites,
-   supply-guard cuts and restores and the fallback schedule written when
-   leaving Optimise; Optimise runs the full plan,
+   holds and optional clock-change sync. On integration-owned sites it also
+   writes supply-guard cuts and restores, and the fallback schedule when
+   leaving Optimise. Optimise runs the full plan,
    including the supply guard, fallback charging schedule and supervised Axle
    export. Only an owner can change modes, from the ingress mode page or with
    `ha-spark mode set protect` or `ha-spark mode set optimise`, with the daemon
