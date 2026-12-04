@@ -79,6 +79,17 @@ integration to recognise an owner: the owner-only local CLI is accepted as
 `cli`; an ingress identity must resolve to a non-system administrator. Neither
 path bypasses the export guards.
 
+## Automatic supervision (opt-in)
+
+With **Export during events** on (0.33.0, ADR-0013), the integration supervises
+every export event automatically with the same checks, Optimise-only rule,
+tripwire and stop latch; an administrator switches it with the
+`ha_spark.set_export_during_events` service after entering each inverter's
+export rating in **Options → Flexibility events**. It is off by default, and a
+manual supervision is never replaced by it. This runbook's preparation,
+watches and cleanup checks still apply; see [Export during
+events](../../ha_spark_addon/DOCS.md#export-during-events) in the add-on docs.
+
 ## Watch lifecycle notices
 
 The integration keeps an ordered durable transition log; the add-on delivers

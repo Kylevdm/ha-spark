@@ -7,7 +7,7 @@ whichever driver the device config selects. The driver turns the intent into
 real (or simulated and logged) HA service calls and entity writes.
 
 (`ha_spark/energy/chargers.py` is a deprecated re-export shim from before the
-Phase 7 refactor, kept for old importers until it is deleted. Write new
+device refactor, kept for old importers until it is deleted. Write new
 drivers against `ha_spark/devices/`, using `ha_spark.devices.get_device` /
 `inverter_device`.)
 
@@ -24,19 +24,32 @@ turn on today.
 class Device(Protocol):
     capabilities: frozenset[Capability]
 
-    async def apply(self, intent: ChargeIntent) -> list[str]: ...
-    async def reconcile_holds(self, intent: ChargeIntent, now: datetime) -> list[str]: ...
-    async def write_safe_state(self) -> list[str]: ...
-    async def set_charge_rate(self, watts: float) -> str: ...
+    async def hold_validation(self) -> HoldValidation: ...
+    async def resident_diagnostic(self) -> dict[str, object]: ...
+    async def apply(self, intent: ChargeIntent) -> list[ActionLine]: ...
+    async def reconcile_holds(self, intent: ChargeIntent, now: datetime) -> list[ActionLine]: ...
+    async def write_safe_state(self) -> list[ActionLine]: ...
+    async def write_safe_window(self) -> list[ActionLine]: ...
+    async def set_charge_rate(self, watts: float) -> ActionLine: ...
     async def read_charge_rate(self) -> float: ...
     def planned_rate_w(self, intent: ChargeIntent) -> float: ...
 ```
 
+The action lines are typed `ActionLine` values, string-compatible for display:
+ha-spark logs and shows them, and callers use each line's outcome for
+verification, never inferring hardware success from its text.
+
 - **`apply(intent)`**: carry out the intent. Write the charge window, then size
   and set the charge rate (or stop-SOC for floor drivers). It returns a list
-  of human-readable action lines (`"[APPLIED] ..."`, `"[SIMULATE] would ..."`,
+  of action lines (`"[APPLIED] ..."`, `"[SIMULATE] would ..."`,
   `"[OBSERVE] ..."`, `"[FAILED] ...: ..."`, `"[BLOCKED] ..."`). ha-spark logs
   these lines and shows them to the user; they are not debug output.
+- **`hold_validation()`**: the driver's declared hold, release, read-back and
+  evidence-freshness contract. `mode_preconditions.check_preconditions`
+  checks it before a driver may leave Observe (see below), and `ha-spark
+  inverter show` prints it.
+- **`resident_diagnostic()`**: a read-only diagnostic of the device's resident
+  state (windows, switch), shown by `ha-spark inverter show`.
 - **`reconcile_holds(intent, now)`**: bring the inverter's hold control (on
   Solis, the power switch) to the state the intent's holds require at `now`.
   Callers run it before every `apply`, and the daemon repeats it every minute,
@@ -45,6 +58,9 @@ class Device(Protocol):
 - **`write_safe_state()`**: leave the inverter managing itself when ha-spark
   stops controlling it, either past every known hold end with no trusted
   dispatch data or on a clean shutdown. A driver with no hold control returns
+  `[]`.
+- **`write_safe_window()`**: the charge window alone of that safe state, for a
+  shutdown that keeps a hold (#426). A driver with no hold control returns
   `[]`.
 - **`capabilities`**: what this driver can do, as a frozenset of
   `Capability` values: `CHARGE_WINDOW` (write window and target SOC, floor
@@ -124,8 +140,12 @@ read-back and evidence-freshness contract declared by `hold_validation()`.
 `mode_preconditions.check_preconditions` checks that contract, required evidence
 and the single-inverter restriction. Optimise also requires a validated fallback
 charging schedule and trusted SoC. AlphaESS has no validated hold surface (#196).
-The later companion integration takes over device I/O; phase 2 still uses
-add-on drivers ([ADR 0008](adr/0008-operating-mode-and-authority-lifecycle.md)).
+Add-on drivers serve legacy, add-on-owned sites. Native control lives in the
+integration (`custom_components/ha_spark/native_*.py`,
+[ADR 0012](adr/0012-native-modbus-replaces-the-overlay-hub.md)); a new native
+module needs its own identity, a write path through `NativeChargeBoundary`, and
+read-back. The mode lifecycle is
+[ADR 0008](adr/0008-operating-mode-and-authority-lifecycle.md).
 
 ## Registering a new driver
 

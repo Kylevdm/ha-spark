@@ -26,7 +26,7 @@ ingress_port: 8099
 ports:
   8098/tcp: null
 ports_description:
-  8098/tcp: ha-spark agent surface (MCP + OpenAPI) — token-protected; leave unmapped unless used
+  8098/tcp: ha-spark read-only API (REST + MCP) — per-client API tokens; leave unmapped unless used
 options:
   log_level: INFO
 schema:

@@ -124,26 +124,6 @@ dropped tariff schedule), #92 (backtest tariff contract), and #93
   entry's no-REST `capabilities` fix. Trigger: the next scheduler feature that
   needs loop tests.
 
-### Solis control provisioning (from #84, 2026-09-08)
-
-- **Zero-touch install of the `solis_control` modbus overlay — up to a
-  supporting companion integration.** #84 ships native Solis forced charge
-  driving the `solis_control` overlay hub
-  (`ha_spark/devices/inverters/solis.py`), but the overlay itself
-  (`docs/solis-control-modbus-overlay.yaml`) is a one-time **manual** HA-config
-  step: an HA add-on cannot inject a `modbus:` block into a user's
-  `configuration.yaml`. Want: make it as easy as possible to install/use so
-  users don't hand-edit YAML. Two shapes weighed in-session: (a) the add-on
-  writes a package file into the HA config dir and the user enables a
-  `packages:` include (still one manual enable + restart); (b) a **companion
-  custom-integration** doing native `pymodbus`, limited to only the registers
-  ha-spark needs — with the map's standing constraint that it **must not**
-  rebuild solax/solis_modbus. Beyond map #78's destination (deliver forced
-  charge), which #84 met with the manual overlay; adjacent to #59 (driver-aware
-  onboarding) but distinct — onboarding maps existing entities, this provisions
-  a control surface. Trigger: none yet (a user hitting the manual-install
-  friction, or a decision to invest in the companion integration).
-
 ### Axle adoption (from map #128, 2026-09-12)
 
 - **Discuss a supported ha-spark adoption path with Axle at v1.0.0.** The
@@ -234,30 +214,27 @@ one-supervised-event destination.
 ### Unattended operation (from map #78, 2026-10-05)
 
 - **The unattended cutover has no owner.** This is ADR-0003's full takeover:
-  permanently disable the four mirror automations, set `proactive_mode = on` and
-  retire the incumbent. Supervised commissioning
+  permanently disable the four mirror automations and retire the incumbent.
+  `proactive_mode` is retired: the site operating mode (Observe, Protect,
+  Optimise, ADR-0008) is the only write gate, and every install starts in
+  Observe. Supervised commissioning
   ([#131](https://github.com/Kylevdm/ha-spark/issues/131)) proved that the
-  driver's program lands and reads back, and then returned to `simulate`. It did
-  not show that ha-spark can be left running the inverter. Map
-  [#128](https://github.com/Kylevdm/ha-spark/issues/128) rules unattended
-  operation out of scope, and map
-  [#78](https://github.com/Kylevdm/ha-spark/issues/78) closed with it out of
-  scope. What it needs is the union of #128's deferred SoC-integrity work, the
-  *Axle export loose ends* and *Register write endurance* entries above, and
-  [#110](https://github.com/Kylevdm/ha-spark/issues/110)'s export residual. That
-  residual is three preconditions:
-  (1) something that bounds a resident export window while ha-spark is
-  *absent*, either inverter-side (none is known, because the clock face has no
-  date) or an HA-side watchdog or alert;
-  (2) a second off-switch, with post-event cleanup returning the timed discharge
-  current from 62.5 A to 0;
-  (3) visibility of an executing stale schedule, which only something running
-  inside HA can give while ha-spark is down.
-  Trigger: the paid-event proof
-  ([#134](https://github.com/Kylevdm/ha-spark/issues/134)) has run, and its
-  supervised evidence shows which residuals are real. When it fires, it releases
-  the *before unattended* triggers in *Axle export loose ends* and *Register
-  write endurance*.
+  driver's program lands and reads back. Native export has since shipped under
+  the owner's supervision (0.31.0; durable opt-in 0.33.0, ADR-0013) with a
+  durable export record, zero-confirmed clears, a tripwire and a stop latch,
+  and the 2026-12-02 opt-in run proved arm, export and a clean clear on a
+  real event. Map
+  [#128](https://github.com/Kylevdm/ha-spark/issues/128) still rules
+  unattended operation out of scope: a supervised run is not evidence of
+  unattended readiness. What it needs is the union of the *Axle export loose
+  ends* and *Register write endurance* entries above, and
+  [#110](https://github.com/Kylevdm/ha-spark/issues/110)'s export residual:
+  (1) something that bounds a resident export window while ha-spark is absent,
+  (2) a second off-switch with a zero-confirmed cleanup, (3) visibility of a
+  stale executing schedule. The native durable record, zero-confirmed clears
+  and integration repairs are candidates for these, but none is proven for
+  unattended use; the legacy overlay path has none of them.
+  Trigger: unattended operation gets an owner.
 
 ### Release and installation observability (2026-09-12)
 
@@ -290,8 +267,8 @@ closed and point back to this section. Multi-inverter sites, also listed in
 - **More vendor presets/drivers.** Trigger: a user with an unsupported
   inverter or charger asks for one.
 - **Two-way Telegram chat** (inbound messages into the ask/copilot pipeline).
-  Sequenced after the outbound phone digest. Trigger: the morning digest
-  (#50) ships.
+  Out of scope for 0.50.0 chat (#621), and the outbound phone digest that
+  sequenced it was dropped from the 1.0 gate on 2026-12-03. Trigger: none yet.
 
 ### BMS integration (from #112/#117, 2026-10-07)
 

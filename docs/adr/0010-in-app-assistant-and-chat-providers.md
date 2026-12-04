@@ -25,3 +25,5 @@ We rejected:
 - OpenCode Go is intended for coding-agent traffic. Using it for household chat may fall outside that, and it may stop working. That risk is the owner's. ha-spark makes no promise about it.
 - Each turn rebuilds a fresh grounding snapshot as the system prompt, so answers never rest on conversation history alone. The snapshot outranks the history. Only user text and final assistant text are stored, per HA user, for 30 days. Tool results are never replayed.
 - The Telegram phone surface stays on the one-shot router in v1.
+
+Amended in part by [#621](https://github.com/Kylevdm/ha-spark/issues/621) (2026-12-03): 0.50.0 chat is Ollama plus the offline fallback, default `read`, no Telegram and no proposals; the OpenAI-compatible provider is Post-1.0 (#630).

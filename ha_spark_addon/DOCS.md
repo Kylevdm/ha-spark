@@ -663,71 +663,6 @@ The strip is display only. Carbon never affects the plan, the operating mode,
 Protect or Optimise, or readiness. Carbon intensity data: NESO Carbon Intensity
 API, CC BY 4.0 (see <https://github.com/carbon-intensity/terms/>).
 
-## Updating to 0.26.0
-
-Update the add-on first, then the integration through HACS, then restart Home
-Assistant and accept the discovery if this is your first install. The add-on
-no longer pushes any Home Assistant states, so install the integration to keep
-your plan sensors. Standalone installs no longer get those states.
-
-Either upgrade order keeps today's entity ids: before registration the
-integration removes old pushed states that have no entity registry entry.
-If an earlier attempt left an id ending in `_2`, open **Settings → Devices &
-services → Entities**, delete or rename the old entity occupying the desired
-id, then edit the new entity's id to remove `_2`. This is a one-time fix;
-check dashboards and automations for references to the old id.
-
-### Sensor and automation cutover
-
-| Removed entity | Replacement |
-|---|---|
-| `sensor.ha_spark_soc_now` | Your inverter's SoC entity |
-| `sensor.ha_spark_soc_integrity` | **Fallback active** for fallback state; SoC status and reason in **Plan status** attributes |
-| `sensor.ha_spark_v2l_power_w` | Your V2L power source entity |
-| `sensor.ha_spark_predictions` | No replacement in this release; the ingress plan view arrives later |
-
-Replace references to these removed ids in dashboards and automations.
-`sensor.ha_spark_plan_status` now shows `hold`, `export`, `charge` or `idle`,
-not the model name. Change state triggers and conditions that match old model
-names to the appropriate action values; use the `model` attribute if the
-model itself matters. The `operating_mode` attribute is removed: use
-`sensor.ha_spark_operating_mode` instead.
-
-**V2L net saving** no longer has a state class: Home Assistant doesn't accept
-`measurement` on a monetary sensor, so it keeps no new long-term statistics.
-Its history and current value are unaffected.
-
-## Updating to 0.25.0 (cutover)
-
-1. **Switch the operating mode to Observe before updating**, using the mode
-   page or `ha-spark mode set observe`. Wait for the handover to complete.
-2. **Copy your options YAML and keep it:** open the add-on **Configuration**
-   tab, choose **Edit in YAML**, and save the contents somewhere safe before
-   the update. This legacy copy may contain secrets; do not share it.
-3. **Update.** On the first start, ha-spark seeds its store once from
-   `options.json`, or from the Supervisor's stored copy of your options. On
-   current Supervisors the expected source after an update is `supervisor`,
-   because the Supervisor strips retired keys from `options.json` but keeps
-   them in its stored copy. The log line
-   `Configuration committed ... actor=seed source=options|supervisor|defaults`
-   tells you which source was used. Options never saved in the form are absent
-   from the Supervisor's copy; ha-spark's code defaults match the 0.24.1 defaults.
-
-   If no saved options are found while the operating mode is Protect or
-   Optimise, ha-spark enters configuration repair with:
-   “No saved options found to seed from while the operating mode is not Observe; import a saved configuration”.
-   Run `ha-spark config import <file>` on the saved copy. Invalid seed values
-   also require repair, not an unchecked start. In Observe the same case seeds
-   defaults instead (`source=defaults`), so import the saved copy then.
-4. **Check `ha-spark config show`**, confirm the mappings and limits, then
-   return to your previous mode through the mode page or `ha-spark mode set`.
-   Importing settings never changes the operating mode.
-
-After updating, the Supervisor logs `Option '<key>' does not exist in the schema`
-for each retired key every 15 minutes. This is expected and harmless: those
-stored legacy options are no longer runtime settings. Keep your saved YAML
-until you have checked the new store.
-
 ## Configuration
 
 ### ha-spark's own store
@@ -1046,8 +981,10 @@ This command uses only HA REST GETs: no register writes, select/switch service
 calls, clock writes, refresh service calls, or authority-store writes. It works
 in Observe as well as Protect/Optimise and does not change any existing write gate.
 
-Add the three slow-polling input sensors from the overlay document to enable
-identity reads (`model_word`, `inverter_type_definition`, `tou_version`). Only
+On a legacy overlay site, add the three slow-polling input sensors from the
+overlay document to enable identity reads (`model_word`,
+`inverter_type_definition`, `tou_version`); native sites read identity in the
+integration instead. Only
 the two-word reference identity is validated, not Solis in general. If identity
 cannot be read, leave `solis_model_confirmed: false` unless you have independently
 confirmed that reference identity. AlphaESS declares no validated hold surface
@@ -1978,7 +1915,8 @@ time until it is cleared. The durable record survives restarts and Re-probes,
 so the integration still clears it without the add-on.
 
 Not included: Power-ups (#684), shrinking the purchase before a session (#685)
-and live trimming of the Happy Hour session allowance (#686).
+and live trimming of the Happy Hour session allowance; live trimming is not
+planned.
 
 ### Ollama (optional)
 
@@ -2010,11 +1948,12 @@ versions get a `409` version refusal, and authenticated requests in
 configuration repair get `503`. The route is not served on the agent port or
 in standalone mode. The port is not mapped to the host network.
 
-The current API version is 5. Snapshots may carry the site topology, major-load
-readings and supply guard state. Dated daytime charge intents need version 5;
-an older integration receives none. A snapshot without topology blocks means
-the legacy limits, and nothing changes until you save a topology. Both halves
-support versions 1–5, so either update order works.
+The current API version is 7. Snapshots may carry the site topology, major-load
+readings and supply guard state. Dated daytime charge intents need version 5,
+dispatch purchase handover version 6 and the integration's evidence options
+version 7; an older peer gets none of those. A snapshot without topology
+blocks means the legacy limits, and nothing changes until you save a
+topology. Both halves support versions 1–7, so either update order works.
 
 The separate `/api/*` ingress endpoints answer only connections from Home
 Assistant's ingress proxy (`172.30.32.2`); requests from any other address get
@@ -2064,9 +2003,10 @@ published agent port, whatever the token, or on the standalone/dev listener.
 ### API clients (read-only)
 
 The agent surface lets other programs read ha-spark's data. It is off by
-default. To enable it, set `agent_surface: on` and `agent_expose_port: true`,
-map `8098/tcp` to host port **8098** in the add-on's **Network** settings, and
-restart the add-on. Leave the port unmapped unless you use it. Neither Home
+default. To enable it, run `ha-spark config set agent_surface=on
+agent_expose_port=true`, map `8098/tcp` to host port **8098** in the
+add-on's **Network** settings, and restart the add-on. Leave the port
+unmapped unless you use it. Neither Home
 Assistant ingress nor the standalone/dev listener serves `/agent/*` or `/mcp`.
 
 #### Manage clients
@@ -2342,3 +2282,70 @@ both readable power signals are below those thresholds. Missing or invalid
 power evidence retains it; live dispatch, adjusted rate, charging status and
 a connected plug retain their existing precedence. Planning and the minute reconcile use the daily-average house forecast
 (the latter from the last plan). The Solis preset supplies both sensors and inversion.
+
+## Older upgrade notes
+
+### Updating to 0.26.0
+
+Update the add-on first, then the integration through HACS, then restart Home
+Assistant and accept the discovery if this is your first install. The add-on
+no longer pushes any Home Assistant states, so install the integration to keep
+your plan sensors. Standalone installs no longer get those states.
+
+Either upgrade order keeps today's entity ids: before registration the
+integration removes old pushed states that have no entity registry entry.
+If an earlier attempt left an id ending in `_2`, open **Settings → Devices &
+services → Entities**, delete or rename the old entity occupying the desired
+id, then edit the new entity's id to remove `_2`. This is a one-time fix;
+check dashboards and automations for references to the old id.
+
+#### Sensor and automation cutover
+
+| Removed entity | Replacement |
+|---|---|
+| `sensor.ha_spark_soc_now` | Your inverter's SoC entity |
+| `sensor.ha_spark_soc_integrity` | **Fallback active** for fallback state; SoC status and reason in **Plan status** attributes |
+| `sensor.ha_spark_v2l_power_w` | Your V2L power source entity |
+| `sensor.ha_spark_predictions` | No replacement in this release; the ingress plan view arrives later |
+
+Replace references to these removed ids in dashboards and automations.
+`sensor.ha_spark_plan_status` now shows `hold`, `export`, `charge` or `idle`,
+not the model name. Change state triggers and conditions that match old model
+names to the appropriate action values; use the `model` attribute if the
+model itself matters. The `operating_mode` attribute is removed: use
+`sensor.ha_spark_operating_mode` instead.
+
+**V2L net saving** no longer has a state class: Home Assistant doesn't accept
+`measurement` on a monetary sensor, so it keeps no new long-term statistics.
+Its history and current value are unaffected.
+
+### Updating to 0.25.0 (cutover)
+
+1. **Switch the operating mode to Observe before updating**, using the mode
+   page or `ha-spark mode set observe`. Wait for the handover to complete.
+2. **Copy your options YAML and keep it:** open the add-on **Configuration**
+   tab, choose **Edit in YAML**, and save the contents somewhere safe before
+   the update. This legacy copy may contain secrets; do not share it.
+3. **Update.** On the first start, ha-spark seeds its store once from
+   `options.json`, or from the Supervisor's stored copy of your options. On
+   current Supervisors the expected source after an update is `supervisor`,
+   because the Supervisor strips retired keys from `options.json` but keeps
+   them in its stored copy. The log line
+   `Configuration committed ... actor=seed source=options|supervisor|defaults`
+   tells you which source was used. Options never saved in the form are absent
+   from the Supervisor's copy; ha-spark's code defaults match the 0.24.1 defaults.
+
+   If no saved options are found while the operating mode is Protect or
+   Optimise, ha-spark enters configuration repair with:
+   “No saved options found to seed from while the operating mode is not Observe; import a saved configuration”.
+   Run `ha-spark config import <file>` on the saved copy. Invalid seed values
+   also require repair, not an unchecked start. In Observe the same case seeds
+   defaults instead (`source=defaults`), so import the saved copy then.
+4. **Check `ha-spark config show`**, confirm the mappings and limits, then
+   return to your previous mode through the mode page or `ha-spark mode set`.
+   Importing settings never changes the operating mode.
+
+After updating, the Supervisor logs `Option '<key>' does not exist in the schema`
+for each retired key every 15 minutes. This is expected and harmless: those
+stored legacy options are no longer runtime settings. Keep your saved YAML
+until you have checked the new store.
