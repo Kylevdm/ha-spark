@@ -1,0 +1,10 @@
+{
+  "revision": 0,
+  "status": "live",
+  "pending_restart_fields": [],
+  "settings": {
+    "carbon_region": 10
+  },
+  "inputs": [],
+  "metadata": {}
+}
