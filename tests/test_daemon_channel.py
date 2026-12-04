@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from pydantic import ValidationError
 
 from ha_spark import daemon_channel
 from ha_spark.config import Settings
@@ -170,17 +171,106 @@ async def test_private_socket_and_exclusive_daemon(tmp_path: Path) -> None:
     assert not channel.path.exists()
 
 
-@pytest.mark.parametrize("payload", [b'{"op":"mode"}\n', b'{"op":"apply","identity":"cli"}\n',
-                                     b'not json\n', b'x' * 4097 + b'\n'])
+@pytest.mark.parametrize("payload", [
+    b'{"op":"mode"}\n',
+    b'{"op":"apply","identity":"cli"}\n',
+    b'{"op":"replan","target":null}\n',
+    b'{"op":"replan","expected_epoch":null}\n',
+    b'not json\n',
+    b'x' * 4097 + b'\n',
+])
 async def test_bad_requests_never_enqueued(tmp_path: Path, payload: bytes) -> None:
     async with DaemonChannel(settings_at(tmp_path)) as channel:
         reader, writer = await asyncio.open_unix_connection(str(channel.path))
         writer.write(payload)
         await writer.drain()
-        assert b'error' in await asyncio.wait_for(reader.readline(), 1)
-        assert channel.queue.empty()
-        writer.close()
-        await writer.wait_closed()
+        try:
+            reply = Reply.model_validate_json(await asyncio.wait_for(reader.readline(), 1))
+            assert reply.error == "invalid daemon request"
+            assert channel.next_request() is None
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+
+async def test_mode_with_null_epoch_dispatches(tmp_path: Path) -> None:
+    async with DaemonChannel(settings_at(tmp_path)) as channel:
+        reader, writer = await asyncio.open_unix_connection(str(channel.path))
+        try:
+            writer.write(b'{"op":"mode","target":"observe","expected_epoch":null}\n')
+            await writer.drain()
+            pending = await asyncio.wait_for(channel.mode_queue.get(), 1)
+            assert pending.request == Request(op="mode", target="observe", expected_epoch=None)
+            pending.future.set_result(Reply(text="accepted"))
+            reply = Reply.model_validate_json(await asyncio.wait_for(reader.readline(), 1))
+            assert reply.text == "accepted"
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+
+@pytest.mark.parametrize("payload", [
+    '{"op":"supervise_export","ratings_w":{"inv":3000.0},"from_site":"old"}',
+    '{"op":"supervise_export","ratings_w":{"inv":3000.0},"client_name":"dashboard"}',
+    '{"op":"supervise_export"}',
+    '{"op":"supervise_export","event":"e"}',
+    '{"op":"supervise_export","ratings_w":null}',
+    '{"op":"replan","from_site":null}',
+    '{"op":"authority_status","client_name":null}',
+    '{"op":"pair_replace","from_site":"a","to_site":"b","event":null}',
+    '{"op":"config_save","expected_revision":1,"changes":{},"document":null}',
+    '{"op":"config_import","expected_revision":1,"document":{},"repair_token":null}',
+    '{"op":"config_import","repair_token":"x","document":{},"expected_revision":null}',
+    '{"op":"config_save","expected_revision":null,"changes":{}}',
+    '{"op":"config_save","changes":{}}',
+])
+def test_request_rejects_fields_the_op_does_not_take(payload: str) -> None:
+    with pytest.raises(ValidationError, match="invalid config operation fields"):
+        Request.model_validate_json(payload)
+
+
+@pytest.mark.parametrize("payload", [
+    '{"op":"supervise_export","ratings_w":{"inv":3000.0}}',
+    '{"op":"supervise_export","ratings_w":{"inv":3000.0},"event":null}',
+    '{"op":"supervise_export","ratings_w":{"inv":3000.0},"event":"export|example"}',
+    '{"op":"config_import","repair_token":"x","document":{}}',
+    '{"op":"replan"}',
+    '{"op":"pair_replace","from_site":"a","to_site":"b"}',
+])
+def test_request_accepts_what_the_op_takes(payload: str) -> None:
+    Request.model_validate_json(payload)
+
+
+async def test_invalid_supervise_export_never_dispatches(tmp_path: Path) -> None:
+    callback = AsyncMock(return_value=Reply())
+    async with DaemonChannel(settings_at(tmp_path)) as channel:
+        channel.native_request = callback
+        reader, writer = await asyncio.open_unix_connection(str(channel.path))
+        try:
+            writer.write(
+                b'{"op":"supervise_export","ratings_w":{"inv":3000.0},"client_name":"dashboard"}\n'
+            )
+            await writer.drain()
+            reply = Reply.model_validate_json(await asyncio.wait_for(reader.readline(), 1))
+            assert reply.error == "invalid daemon request"
+            callback.assert_not_awaited()
+            assert channel.next_request() is None
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+
+async def test_submit_socket_omits_unset_fields(tmp_path: Path) -> None:
+    settings = settings_at(tmp_path)
+    expected = Reply(text="supervised")
+    callback = AsyncMock(return_value=expected)
+    async with DaemonChannel(settings) as channel:
+        channel.native_request = callback
+        reply = await submit_socket(settings, "supervise_export", ratings_w={"inv": 3000.0})
+        assert reply == expected
+        callback.assert_awaited_once_with(
+            Request(op="supervise_export", ratings_w={"inv": 3000.0}), None
+        )
 
 
 async def test_stale_socket_replaced_and_shutdown_drains_queue(tmp_path: Path) -> None:
