@@ -22,9 +22,9 @@ Unchecked gates require evidence; this change implements no runtime behavior.
 | Half-hourly replan, day-of events/plug-in, unchanged setpoints zero writes | Retained: deterministic planner behavior remains required. |
 | Sentence-shaped reservation reasons | Retained for explainable plans and UI. |
 | Real Solis Axle event, limits, funded house, malformed payload fallback | Retained; #128 remains a scoped supervised prototype, not proof of unattended readiness. #241 supplies shared effective limits. |
-| V2L only for cheaper reservation refill, plugged-in gating, notice | Retained; native integration does not replace planner economics or availability rules. |
+| V2L only for cheaper reservation refill, plugged-in gating, notice | Replaced by #776 (0.43.1): no V2L planning; the V2L-needed notice is the gate item (see releasing.md, MVP). Actuation is 1.0.x (#49). |
 | Readiness measures simulate history; never flips mode | Retained; readiness cannot grant authority. |
-| Phone digest in old release definition | Retained as a compatible feature requirement; ingress statistics/chat do not explicitly supersede delivery. #247 must sequence it. |
+| Phone digest in old release definition | Dropped 2026-12-03 by the owner; not a 1.0 gate item. |
 | config version on master, changelog/docs/schema | Retained, with bootstrap-only schema and UI config contract per #253. |
 | Matching pushed tag | Retained and extended to HACS GitHub Release, lockstep versions and API handshake (#252). |
 | Clean Supervisor build from pinned tag | Retained; companion integration install/compatibility also requires #252 validation. |
@@ -39,5 +39,6 @@ Unchecked gates require evidence; this change implements no runtime behavior.
 - #241 is a required input to the complete map spec: bank/inverter/site limits,
   shared-bank allocation, major-load headroom and stale-reading policy.
 - Config design (#253), integration ownership (#248), manual override (#255),
-  full Solis parity and phase/version sequencing (#247) remain with their owners.
+  full Solis parity and the release sequencing (the 2026-12-03 table in
+  [releasing.md](releasing.md)) remain with their owners.
   No implementation slices, hardware validation or release are created here.
