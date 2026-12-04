@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.47.1
+
+- **The first settings save after upgrading no longer copies the retired agent token into the settings rollback copy (#843).** A pre-0.47 pair still holding `agent_api_token` or `agent_exposure` used to be hard-linked into `ha_spark_config.json.prev` and `ha_spark_secrets.json.prev` unchanged. The rollback copies are now written without those keys, keeping every other setting, secret and the previous revision, so crash recovery from them still works.
+- **The API's state and plan report `authority_unknown` when the ownership handover record can't be verified (#844).** On an integration-owned site with a fresh heartbeat, a retirement marker that is missing, unreadable or doesn't match the add-on's store no longer lets `/agent/state`, `/agent/plan` and the matching MCP reads report the integration's operating mode; the mode page, health and CLI views are unchanged.
+
 ## 0.47.0
 
 - **Give each API client its own read token (#636).** Use `ha-spark api-client create NAME` to show a token once, `list` to see when each client last authenticated, and `revoke NAME` to remove one client's access without affecting the others. The old shared token is ignored and its token file is removed on upgrade.
