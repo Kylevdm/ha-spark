@@ -38,6 +38,11 @@ dev = [
     "mypy>=1.10",
     "types-PyYAML>=6.0",
 ]
+# Ingress UI screenshot tests (`pytest -m ui`, #834). Dev-only: never in the add-on image.
+# Needs `playwright install chromium` once after installing.
+ui = [
+    "playwright==1.65.2",
+]
 
 [project.scripts]
 ha-spark = "ha_spark.cli:main"
@@ -67,3 +72,5 @@ ignore_missing_imports = true
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+addopts = "-m 'not ui'"
+markers = ["ui: render fixture-backed ingress screens with Playwright Chromium"]

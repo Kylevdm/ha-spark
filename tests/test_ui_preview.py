@@ -1,0 +1,269 @@
+"""Contract, isolation and fixture checks that do not require a browser."""
+
+import json
+import re
+from dataclasses import replace
+from datetime import datetime, timedelta, tzinfo
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlencode
+
+import pytest
+import respx
+from fastapi.testclient import TestClient
+
+from ha_spark.api.server import _PAGE_HEADERS, AppState
+from ha_spark.api.snapshot_v4 import Authority, BankSoc, Device, Fallback
+from ha_spark.api.static_assets import packaged_assets
+from ha_spark.authority import AuthorityStore
+from ha_spark.daemon_channel import DaemonChannel
+from tests.api_helpers import owner_client
+from tests.native_helpers import native_link
+from tests.test_plan_timeline import stored_run
+from tests.ui_preview import (
+    FIXED_TIME,
+    FIXTURE_ROOT,
+    HOST,
+    PREVIOUS_WEEK,
+    build_preview,
+    preview_server,
+    preview_settings,
+    scenarios,
+)
+
+ROOT = FIXTURE_ROOT.parents[2]
+ROUTES = {
+    "/api/health": "health",
+    "/api/plan": "plan",
+    "/api/mode": "mode",
+    "/api/carbon": "carbon",
+    "/api/config": "configuration",
+    "/api/statistics/repair": "statistics-repair",
+    "/api/history?" + urlencode({"resolution": "slot", "to": FIXED_TIME.isoformat()}):
+        "history-slot",
+    "/api/history?range=day&resolution=hour": "history-day",
+    "/api/history?range=week": "history-week",
+    f"/api/history?range=week&at={PREVIOUS_WEEK}": "history-previous-week",
+}
+
+
+def fixture_payload(scenario: str, name: str) -> dict[str, Any]:
+    file = FIXTURE_ROOT / scenario / f"{name}.json"
+    if not file.exists():
+        file = FIXTURE_ROOT / "base" / file.name
+    return json.loads(file.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("scenario", scenarios())
+def test_preview_gets(tmp_path: Path, scenario: str) -> None:
+    with TestClient(build_preview(tmp_path, scenario), client=(HOST, 50000)) as client:
+        for route, name in ROUTES.items():
+            response = client.get(route)
+            assert response.status_code == 200, route
+            assert response.headers["Cache-Control"] == "no-store"
+            assert response.json() == fixture_payload(scenario, name), route
+        assert client.get("/api/history?resolution=slot").json() == fixture_payload(
+            scenario, "history-slot",
+        )
+        for query in ("", "?range=month", "?range=week&at=2020-01-01", "?resolution=slot&to=no",
+                      "?range=week&range=week"):
+            response = client.get(f"/api/history{query}")
+            assert response.status_code == 404
+            assert response.json() == {"error": "preview fixture not found"}
+            assert response.headers["Cache-Control"] == "no-store"
+
+
+def test_base_plan_and_history_use_the_same_clock() -> None:
+    plan = fixture_payload("base", "plan")
+    timeline = plan["timeline"]
+    assert plan["generated_at"] == timeline["now"] == FIXED_TIME.isoformat()
+    assert len(timeline["slots"]) == 48
+    assert {"charge", "hold"} <= {line["kind"] for line in timeline["lines"]}
+    assert fixture_payload("base", "history-slot")["resolution"] == "slot"
+    assert fixture_payload("base", "history-day")["resolution"] == "hour"
+    week = fixture_payload("base", "history-previous-week")
+    assert week["resolution"] == "day"
+    assert week["range"]["at"] == PREVIOUS_WEEK
+    assert len(week["buckets"]) == 7
+    assert all(bucket["components_kwh"]["grid_import"] > 0 for bucket in week["buckets"])
+    assert all(bucket["components_kwh"]["solar_generation"] > 0 for bucket in week["buckets"])
+
+
+def test_preview_refuses_without_touching_disk(tmp_path: Path) -> None:
+    paths = ["mode", "export/supervise", "export/end", "replan", "statistics/repair",
+             "config", "config/import", "unknown"]
+    # Sentinels catch both mutation and replacement. Construction should not create files either.
+    expected = {"options.json": b"{}\n", "preview.db": b"test database sentinel"}
+    for name, contents in expected.items():
+        (tmp_path / name).write_bytes(contents)
+    before = {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in tmp_path.iterdir()}
+    with TestClient(build_preview(tmp_path), client=(HOST, 50000)) as client:
+        requests = [("POST", f"/api/{path}") for path in paths]
+        requests += [(verb, "/api/config") for verb in
+                     ("PUT", "PATCH", "DELETE", "OPTIONS", "HEAD", "TRACE")]
+        for verb, path in requests:
+            response = client.request(verb, path, json={})
+            assert response.status_code == 405, (verb, path)
+            assert response.headers["Cache-Control"] == "no-store"
+            if verb != "HEAD":  # HTTP suppresses the response body for HEAD.
+                assert response.json() == {"error": "preview is read-only"}
+        response = client.get("/api/unknown")
+        assert response.status_code == 404
+        assert response.json() == {"error": "preview fixture not found"}
+    assert {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in tmp_path.iterdir()} == before
+
+
+def test_preview_assets_and_openapi(tmp_path: Path) -> None:
+    assets = packaged_assets()
+    with TestClient(build_preview(tmp_path), client=(HOST, 50000)) as client:
+        paths = {"/": assets["index.html"], **{f"/static/{n}": b for n, b in assets.items()}}
+        for path, content in paths.items():
+            response = client.get(path)
+            assert response.status_code == 200, path
+            assert response.content == content, path
+            for header, value in _PAGE_HEADERS.items():
+                assert response.headers[header] == value
+        spec = client.get("/openapi.json")
+        assert spec.status_code == 200
+        assert spec.json()["info"]["title"] == "ha-spark"
+        assert not any(p.startswith("/integration/") for p in spec.json()["paths"])
+
+
+def test_preview_gate_checks_socket_peer(tmp_path: Path) -> None:
+    with TestClient(build_preview(tmp_path), client=("192.0.2.1", 50000)) as client:
+        for path in ("/", "/api/health"):
+            response = client.get(path, headers={"X-Forwarded-For": HOST})
+            assert response.status_code == 403
+            assert response.json() == {"error": "forbidden"}
+
+
+def test_preview_bind_and_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_text("HA_TOKEN=dotenv-canary\nSUPERVISOR_TOKEN=dotenv-canary\n")
+    monkeypatch.setenv("HA_TOKEN", "environment-canary")
+    monkeypatch.setenv("SUPERVISOR_TOKEN", "environment-canary")
+    monkeypatch.setenv("DB_PATH", "/data/ignored.db")
+    settings = preview_settings(tmp_path)
+    assert settings.ha_token == "preview-dummy"
+    assert settings.supervisor_token == ""
+    assert Path(settings.db_path).parent == tmp_path
+    server = preview_server(tmp_path, "base", 0)
+    assert server.config.host == "127.0.0.1"
+    assert not server.config.proxy_headers
+    assert {p.name for p in tmp_path.iterdir()} == {".env"}
+    with pytest.raises(ValueError, match="unknown preview scenario"):
+        build_preview(tmp_path, "../ui/base")
+
+
+def test_preview_is_not_in_production_package() -> None:
+    for path in (ROOT / "ha_spark").rglob("*"):
+        if path.is_file() and "__pycache__" not in path.parts:
+            content = path.read_bytes()
+            assert b"playwright" not in content and b"ui_preview" not in content, path
+    dockerfile = (ROOT / "ha_spark_addon" / "Dockerfile").read_text(encoding="utf-8")
+    requirements = re.findall(r"ha-spark\[([^\]]+)\]", dockerfile)
+    assert requirements and all("ui" not in extras.replace(" ", "").split(",")
+                                for extras in requirements)
+    assert not re.search(r"\bplaywright\b", dockerfile, re.I)
+
+
+@pytest.mark.parametrize(
+    "file", sorted(FIXTURE_ROOT.rglob("*.json")), ids=lambda p: str(p.relative_to(FIXTURE_ROOT)),
+)
+def test_fixtures_are_sanitised(file: Path) -> None:
+    text = file.read_text(encoding="utf-8")
+    for entity in re.finditer(r"\b[a-z_][a-z0-9_]*\.([a-z0-9_]+)\b", text):
+        assert entity[1].startswith("example_"), (file, entity[0])
+    without_timestamps = re.sub(
+        r"\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)\b", "", text,
+    )
+    forbidden = (
+        r"\b(?:\d{1,3}\.){3}\d{1,3}\b",  # IPv4
+        r"\b(?:(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}|(?:[0-9a-f]{4}\.){2}[0-9a-f]{4})\b",  # MAC
+        r"[\w.+-]+@[\w.-]+\.[a-z]{2,}\b",  # email
+        r"\b(?:GIR\s*0AA|[a-z]{1,2}\d[a-z\d]?\s*\d[a-z]{2})\b",  # UK postcode
+        r"\d{8,}",
+    )
+    for pattern in forbidden:
+        assert not re.search(pattern, without_timestamps, re.I), (file, pattern)
+
+
+def freeze_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> datetime:
+            return FIXED_TIME.astimezone(tz) if tz else FIXED_TIME.replace(tzinfo=None)
+
+    for module in ("api.server", "energy.publish", "energy.soc_monitor", "authority"):
+        monkeypatch.setattr(f"ha_spark.{module}.datetime", Clock)
+    monkeypatch.setattr("ha_spark.api.server._heartbeat_now", lambda: FIXED_TIME)
+
+
+def mock_ha(router: respx.MockRouter) -> None:
+    router.get("http://ha.test/api/states/sensor.example_soc").respond(
+        json={"entity_id": "sensor.example_soc", "state": "30",
+              "last_reported": FIXED_TIME.isoformat()},
+    )
+
+
+def contract_state(directory: Path, scenario: str) -> AppState:
+    settings = preview_settings(directory).model_copy(update={
+        "carbon_region": 10, "soc_entity": "sensor.example_soc",
+    })
+    executor = DaemonChannel(settings)  # Not started: no daemon socket or device I/O.
+    store = AuthorityStore(settings)
+    store.initialise()
+    executor.authority = store
+    state = AppState(settings, directory / "options.json", executor=executor)
+    if scenario == "native":
+        link = native_link(settings)
+        assert link.snapshot is not None and link.v4 is not None
+        reading = link.v4.banks[0].soc
+        assert reading is not None
+        received = FIXED_TIME - timedelta(seconds=12)
+        state.integration_link = replace(
+            link, received_at=received,
+            snapshot=link.snapshot.model_copy(update={
+                "sent_at": received, "site_id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+            }),
+            v4=replace(
+                link.v4,
+                banks=(BankSoc(id=link.v4.banks[0].id, soc=reading.model_copy(update={
+                    "value": 30.0, "read_at": received,
+                })),),
+                devices=(Device(id="inverter_a", transport="native", validation="validated",
+                                capabilities=()),),
+                authority=Authority(
+                    mode="observe", epoch=7, store_identity="example_store", transition=None,
+                    manual_session=None, fallback=Fallback(active=False, causes=()),
+                    store_state="ok",
+                ),
+            ),
+        )
+    return state
+
+
+@pytest.mark.parametrize("scenario", scenarios())
+@pytest.mark.respx(assert_all_called=False)
+def test_fixture_keys_match_real_routes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: str, respx_mock: respx.MockRouter,
+) -> None:
+    freeze_clock(monkeypatch)
+    state = contract_state(tmp_path, scenario)
+    run = stored_run()
+    state.set_plan(run.run.plan, run)
+    # Run the real add-on precondition builder; no request can reach a live HA endpoint.
+    mock_ha(respx_mock)
+    with owner_client(state) as client:
+        for route, name in ROUTES.items():
+            response = client.get(route)
+            assert response.status_code == 200, route
+            real = response.json()
+            fixture = fixture_payload(scenario, name)
+            assert fixture.keys() == real.keys(), route
+            if name == "plan":
+                assert fixture["timeline"].keys() == real["timeline"].keys()
+            if name == "health":
+                for key in ("authority", "integration_link"):
+                    assert fixture[key].keys() == real[key].keys()
+    assert respx_mock.calls.call_count == (1 if scenario == "base" else 0)
