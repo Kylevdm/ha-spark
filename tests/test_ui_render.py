@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
+from tests.test_ui_guard import assert_no_dumps
 from tests.ui_preview import FIXED_TIME, HOST, PREVIOUS_WEEK, TIMEZONE, preview_server, scenarios
 
 pytestmark = pytest.mark.ui
@@ -20,7 +21,52 @@ LANDMARKS = {
     "mode": "Holds and causes",
     "statistics": "Hourly history",
     "statistics-week": "Daily history",
+    "statistics-half-hour": "Half-hour history",
 }
+SCREENS = ("plan", "mode", "statistics", "settings")
+
+
+def assert_navigation(page: pw.Page, width: int) -> None:
+    nav = page.get_by_role("navigation", name="Main navigation")
+    links = nav.get_by_role("link")
+    # Any new screen must also get a render case (and thus go through the guard).
+    assert set(links.evaluate_all("links => links.map(link => link.hash)")) == {
+        f"#/{screen}" for screen in SCREENS
+    }
+    box = nav.bounding_box()
+    workspace = page.locator(".workspace").bounding_box()
+    assert box is not None and workspace is not None
+    if width < 768:
+        assert box["x"] == workspace["x"] == 0 and box["width"] == width
+        assert workspace["y"] == box["y"] + box["height"]
+        assert links.evaluate_all("""links => links.every(link => {
+            const range = document.createRange();
+            range.selectNodeContents(link);
+            return range.getClientRects().length === 1;
+        })""")
+    else:
+        assert box["y"] == workspace["y"] == 0 and box["width"] == 160
+        assert workspace["x"] == box["x"] + box["width"]
+
+
+def assert_header(page: pw.Page, scenario: str) -> None:
+    header = page.get_by_role("banner")
+    mode = {"header-fallback": "Optimise", "header-unknown": "Unknown"}.get(scenario, "Observe")
+    assert header.locator(".header-bar strong").inner_text() == mode
+    notice = header.locator(".header-notice p").all_inner_texts()
+    if scenario in {"header-fallback", "header-unknown"}:
+        assert "Fallback off" not in header.inner_text()
+    else:
+        assert "Fallback off" in header.inner_text()
+    if scenario == "header-fallback":
+        assert notice == ["Fallback charging is active: SoC reading not trusted; other cause."]
+    else:
+        assert notice == {
+            "header-transition": ["A change to Optimise is in progress."],
+            "header-unknown": ["No changes are applied until the operating mode is known.",
+                               "The authority store could not be saved, so writes are blocked."],
+        }.get(scenario, [])
+    assert "canary" not in header.text_content()
 
 
 @pytest.fixture(scope="module")
@@ -63,7 +109,7 @@ def preview_origin(
             assert not thread.is_alive(), "Fixture preview did not shut down"
 
 
-@pytest.mark.parametrize("screen", ["plan", "mode", "statistics", "statistics-week", "settings"])
+@pytest.mark.parametrize("screen", [*SCREENS, "statistics-week", "statistics-half-hour"])
 @pytest.mark.parametrize("width", [390, 1024, 1280])
 def test_render(
     browser: pw.Browser, preview_origin: tuple[str, str], screen: str, width: int,
@@ -107,7 +153,7 @@ def test_render(
         page.on("console", check_console)
         page.on("pageerror", lambda e: errors.append(f"Page exception: {e}"))
         page.clock.set_fixed_time(FIXED_TIME)
-        hash_route = "statistics" if screen == "statistics-week" else screen
+        hash_route = "statistics" if screen.startswith("statistics-") else screen
         page.goto(f"{origin}/#/{hash_route}", wait_until="networkidle")
         if screen == "statistics-week":
             page.get_by_role("heading", name="Hourly history", exact=True).wait_for()
@@ -117,6 +163,9 @@ def test_render(
             # Capture the previous complete week so all seven days have data.
             with page.expect_response(f"{origin}/api/history?range=week&at={PREVIOUS_WEEK}"):
                 page.get_by_role("button", name="Previous", exact=True).click()
+        if screen == "statistics-half-hour":
+            page.get_by_role("heading", name="Hourly history", exact=True).wait_for()
+            page.get_by_role("button", name="Half-hourly", exact=True).click()
         if screen == "plan":
             page.get_by_text("Measured solar so far:", exact=False).wait_for()
             page.locator(".carbon-legend").wait_for()
@@ -125,9 +174,64 @@ def test_render(
         else:
             page.get_by_role("heading", name=LANDMARKS[screen], exact=True).wait_for()
         page.wait_for_load_state("networkidle")
+        assert_no_dumps(page, hash_route)
+        assert_navigation(page, width)
+        if scenario in {"base", "native", "header-fallback", "header-transition", "header-unknown"}:
+            assert_header(page, scenario)
+        if screen == "plan":
+            labels = page.locator(".lane-label").all_text_contents()
+            assert {"charge", "hold", "export", "skip"} <= set(labels)
+            assert "v2l" not in [label.lower() for label in labels]
+        if screen == "statistics-half-hour":
+            key = page.locator(".stats-chart-key")
+            assert key.is_visible()
+            assert all(words in key.inner_text() for words in (
+                "G = Gap", "F = Statistics fill", "D = Distributed across missed boundaries",
+                "H = Lower resolution (hourly)", "U = Unpriced half-hour",
+            ))
         shot = SHOTS / scenario / f"{screen}-{width}.png"
         shot.parent.mkdir(parents=True, exist_ok=True)
         page.screenshot(path=shot, full_page=True)
+        if (scenario, screen, width) == ("base", "plan", 1024):
+            for boundary in (767, 768):
+                page.set_viewport_size({"width": boundary, "height": 900})
+                assert_navigation(page, boundary)
     finally:
         context.close()
         assert not errors, "\n".join(errors)
+
+
+@pytest.mark.parametrize("preview_origin", ["base"], indirect=True)
+def test_failed_health_read_hides_previous_authority(
+    browser: pw.Browser, preview_origin: tuple[str, str],
+) -> None:
+    _, origin = preview_origin
+    page = browser.new_page(service_workers="block")
+    try:
+        page.route("**/*", lambda route: (
+            route.continue_() if route.request.url.startswith(f"{origin}/") else route.abort()
+        ))
+        page.clock.set_fixed_time(FIXED_TIME)
+        page.goto(f"{origin}/#/plan")
+        page.get_by_text("Measured solar so far:", exact=False).wait_for()
+        header = page.get_by_role("banner")
+        assert header.locator(".header-bar strong").inner_text() == "Observe"
+
+        health = f"{origin}/api/health"
+        page.route(health, lambda route: route.fulfill(status=503, json={"error": "unavailable"}))
+        page.get_by_role("link", name="Settings").click()
+        refresh = header.get_by_role("button", name="Refresh status")
+        refresh.wait_for()
+        assert "Could not load current authority" in header.inner_text()
+        assert "Observe" not in header.text_content()
+        assert not page.locator("main").text_content().strip()
+        assert page.locator("main > *").count() == 0
+        assert_no_dumps(page, "settings")
+
+        page.unroute(health)
+        refresh.click()
+        page.get_by_text("Last run ", exact=False).wait_for()
+        assert header.locator(".header-bar strong").inner_text() == "Observe"
+        assert not refresh.count()
+    finally:
+        page.close()

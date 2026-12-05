@@ -1,6 +1,7 @@
 import {html} from "../vendor/htm-3.1.1-preact-standalone.module.js";
 
-const actions = ["charge", "hold", "export", "skip", "v2l"];
+// This list mirrors plan_view.Action.
+export const actions = ["charge", "hold", "export", "skip"];
 
 // Step geometry only. Gaps break paths; horizon slot 0 starts at "now".
 export function steps(slots, field, x, slotWidth, y, now) {

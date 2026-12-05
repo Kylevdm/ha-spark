@@ -1,5 +1,6 @@
 import {html, render, useState, useEffect, useRef, useCallback}
     from "./vendor/htm-3.1.1-preact-standalone.module.js";
+import {HeaderStatus} from "./header.js";
 import {mountMode} from "./mode.js";
 import {Controls} from "./plan/controls.js";
 import {PlanParts} from "./plan/registry.js";
@@ -64,7 +65,6 @@ function Plan({health}) {
         <h1>Plan</h1>
         <${Controls} health=${health} reload=${() => setReloadCount(reloadCount + 1)}/>
         <p>Computed at <time datetime=${payload.generated_at}>${payload.generated_at}</time></p>
-        <p>Model: ${timeline.model} · Strategy: ${timeline.strategy}</p>
         <dl class="plan-headline">
             <div><dt>Battery SoC</dt><dd>${number(headline.soc_now, 0)} %</dd></div>
             <div><dt>Target SoC</dt><dd>${number(headline.target_soc, 0)} %</dd></div>
@@ -106,7 +106,6 @@ function App() {
         void refresh();
         return () => removeEventListener("hashchange", navigate);
     }, []);
-    const authority = health?.authority;
     return html`<div class="shell">
         <nav aria-label="Main navigation">
             <strong>ha-spark</strong>
@@ -118,15 +117,9 @@ function App() {
         <div class="workspace">
             <header aria-live="polite">
                 ${failed ? html`<p>Could not load current authority. Refresh before requesting a change.
-                    <button onClick=${refresh}>Refresh status</button></p>` : health ? html`
-                    <p>Operating mode: <strong>${health.operating_mode}</strong></p>
-                    <p>Authority: ${health.operating_mode === "authority_unknown" ? "unknown" : "known"}
-                        ${authority.save_failed ? " — save_failed; writes are blocked" : ""}</p>
-                    <p>Fallback: ${JSON.stringify(authority.fallback)}</p>
-                    ${health.configuration?.status === "configuration_repair"
-                        ? html`<p>Stored authority suspended — configuration repair</p>` : null}
-                    ${health.daemon === "unavailable" ? html`<p>daemon not running</p>` : null}
-                ` : html`<p>Loading status…</p>`}
+                    <button onClick=${refresh}>Refresh status</button></p>`
+                    : health ? html`<${HeaderStatus} health=${health}/>`
+                        : html`<p>Loading status…</p>`}
             </header>
             <main>${!failed && health ? screen === "mode"
                 ? html`<${Mode} health=${health} refresh=${refresh}/>`
