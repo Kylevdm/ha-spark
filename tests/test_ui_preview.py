@@ -38,6 +38,7 @@ ROOT = FIXTURE_ROOT.parents[2]
 ROUTES = {
     "/api/health": "health",
     "/api/status": "status",
+    "/api/savings": "savings",
     "/api/plan": "plan",
     "/api/mode": "mode",
     "/api/carbon": "carbon",
@@ -298,6 +299,12 @@ def test_fixture_keys_match_real_routes(
             if name == "health":
                 for key in ("authority", "integration_link"):
                     assert fixture[key].keys() == real[key].keys()
+            if name == "savings":
+                for payload in (fixture, real):
+                    codes = [entry["range"] for entry in payload["ranges"]]
+                    assert codes == ["week", "month", "all"]
+                for sample, actual in zip(fixture["ranges"], real["ranges"], strict=True):
+                    assert sample.keys() == actual.keys(), route
             if name == "status":
                 for key in ("soc", "link", "mode"):
                     assert fixture[key].keys() == real[key].keys(), route
