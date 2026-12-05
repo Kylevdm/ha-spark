@@ -1,27 +1,18 @@
 import {html, useState, useRef, useLayoutEffect}
     from "../vendor/htm-3.1.1-preact-standalone.module.js";
+import {formatDate, relativeDateTime} from "../dates.js";
 import {ActionLanes, SolarLane} from "./lanes.js";
 import {bandClass} from "./carbon.js";
 import {SocLane} from "./soc.js";
 
 // The API has already resolved the household clock, including repeated hours.
-export function clock(instant) {
-    return instant.slice(0, 10) + " " + instant.slice(11, 16) + " " + instant.slice(19);
+const timeLabel = instant => `${instant.slice(11, 16)} ${instant.slice(19)}`;
+
+export function clock(instant, {format, now}) {
+    return `${formatDate(instant, format, now)} ${timeLabel(instant)}`;
 }
 
-export function relativeClock(instant, now) {
-    const time = instant.slice(11, 16);
-    // Use UTC midnights only for calendar arithmetic on the written dates.
-    const day = Date.parse(instant.slice(0, 10));
-    const today = Date.parse(now.slice(0, 10));
-    if (day === today) return `${time} today`;
-    if (day === today + 86400000) return `${time} tomorrow`;
-    const date = new Date(day);
-    const weekday = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][date.getUTCDay()];
-    const month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
-        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][date.getUTCMonth()];
-    return `${weekday} ${date.getUTCDate()} ${month} at ${time}`;
-}
+export const relativeClock = relativeDateTime;
 
 export function number(value, digits = 2) {
     return value == null ? "—" : Number(value).toFixed(digits);
@@ -39,15 +30,16 @@ export function slotGrid(start, end, duration) {
     return {width, left, right, xMs, x, slotWidth, cells};
 }
 
-export function SlotGridLines({grid, labels, top, bottom, labelY}) {
+export function SlotGridLines({grid, labels, top, bottom, labelY, dates}) {
+    const interval = dates.format === "long" ? 12 : 6;
     return grid.cells.map((at, i) => {
         const label = labels.get(at);
         const x = grid.xMs(at);
         return html`<g key=${at}>
             <line class="slot-grid" x1=${x} x2=${x} y1=${top} y2=${bottom}/>
-            ${i % 6 === 0 && label ? html`<text class="axis-label" x=${x} y=${labelY}>
-                <tspan x=${x}>${label.slice(11, 16)} ${label.slice(19)}</tspan>
-                <tspan x=${x} dy="16">${label.slice(0, 10)}</tspan>
+            ${i % interval === 0 && label ? html`<text class="axis-label" x=${x} y=${labelY}>
+                <tspan x=${x}>${timeLabel(label)}</tspan>
+                <tspan x=${x} dy="16">${formatDate(label, dates.format, dates.now)}</tspan>
             </text>` : null}
         </g>`;
     });
@@ -86,7 +78,7 @@ function WhyMarkers({markers, grid, start, end}) {
     });
 }
 
-export function Axis({timeline, selectedLine, history, carbon, markers, anchorView}) {
+export function Axis({timeline, selectedLine, history, carbon, markers, anchorView, dates}) {
     const [selected, setSelected] = useState(null);
     const scroll = useRef(null);
     const slots = timeline.slots;
@@ -132,12 +124,13 @@ export function Axis({timeline, selectedLine, history, carbon, markers, anchorVi
         <div ref=${scroll} class="chart-scroll" tabindex="0" aria-label="Scrollable plan chart">
             <svg viewBox=${`0 0 ${width} 730`} width=${width} height="730"
                  role="group" aria-label="Half-hour plan forecast">
-                <${SlotGridLines} grid=${grid} labels=${labels} top=${35} bottom=${675} labelY=${695}/>
+                <${SlotGridLines} grid=${grid} labels=${labels} top=${35} bottom=${675}
+                    labelY=${695} dates=${dates}/>
                 ${selectedLine ? html`<rect class="line-span"
                     x=${Math.max(xMs(horizon), x(selectedLine.start))} y="35"
                     width=${Math.max(0, Math.min(right, x(selectedLine.end))
                         - Math.max(xMs(horizon), x(selectedLine.start)))} height="640"/>` : null}
-                <${SocLane} timeline=${timeline} x=${x} left=${xMs(horizon)} right=${right}/>
+                <${SocLane} timeline=${timeline} x=${x} left=${xMs(horizon)} right=${right} dates=${dates}/>
                 <${SolarLane} timeline=${timeline} history=${history} x=${x}
                     slotWidth=${slotWidth} left=${left} right=${right}/>
                 <g aria-label="Grid carbon intensity by half-hour">
@@ -148,7 +141,7 @@ export function Axis({timeline, selectedLine, history, carbon, markers, anchorVi
                         return html`<rect key=${at}
                             class=${`carbon-cell ${bandClass(row.index)} ${row.estimated ? "carbon-estimated" : ""}`}
                             x=${xMs(at)} y="270" width=${slotWidth} height="40">
-                            <title>${clock(row.start)}–${clock(row.end)} ·
+                            <title>${clock(row.start, dates)}–${clock(row.end, dates)} ·
                                 ${number(row.gco2, 0)} gCO2/kWh · ${row.index}
                                 ${row.estimated ? " · estimated" : ""}</title>
                         </rect>`;
@@ -166,7 +159,7 @@ export function Axis({timeline, selectedLine, history, carbon, markers, anchorVi
                 ${slots.map((slot, i) => html`<rect key=${slot.start}
                     class=${selected === i ? "slot-hit selected" : "slot-hit"}
                     x=${x(slot.start)} y="35" width=${slotWidth} height="640"
-                    tabindex="0" role="button" aria-label=${clock(slot.start)}
+                    tabindex="0" role="button" aria-label=${clock(slot.start, dates)}
                     aria-pressed=${selected === i}
                     onClick=${() => setSelected(i)}
                     onKeyDown=${event => {
@@ -174,13 +167,13 @@ export function Axis({timeline, selectedLine, history, carbon, markers, anchorVi
                             event.preventDefault();
                             setSelected(i);
                         }
-                    }}><title>${clock(slot.start)}</title></rect>`)}
+                    }}><title>${clock(slot.start, dates)}</title></rect>`)}
                 ${markers && html`<${WhyMarkers} markers=${markers} grid=${grid}
                     start=${start} end=${end}/>`}
             </svg>
         </div>
         ${detail ? html`<section class="slot-details" aria-live="polite">
-            <h2><time datetime=${detail.start}>${clock(detail.start)}</time></h2>
+            <h2><time datetime=${detail.start}>${clock(detail.start, dates)}</time></h2>
             <p>Slot totals cover only the time still to come.</p>
             <dl>
                 <div><dt>Import price</dt><dd>£ ${number(detail.import_price, 4)}/kWh</dd></div>

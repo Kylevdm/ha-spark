@@ -1,5 +1,6 @@
 // Read-only Statistics view. The server owns household dates, pricing and coverage.
 import {html, useEffect, useState} from "./vendor/htm-3.1.1-preact-standalone.module.js";
+import {formatDate} from "./dates.js";
 import {clock, number, slotGrid, SlotGridLines} from "./plan/axis.js";
 import {steps} from "./plan/lanes.js";
 
@@ -126,7 +127,7 @@ function usageRow(bucket, soFar = false) {
     ].filter(Boolean);
 }
 
-function HistoryChart({payload, field, selected, select}) {
+function HistoryChart({payload, field, selected, select, dates}) {
     const {buckets, resolution, range} = payload;
     if (!buckets.length) return html`<p>No half-hours in this period yet.</p>`;
     const day = resolution === "slot";
@@ -150,7 +151,7 @@ function HistoryChart({payload, field, selected, select}) {
              role="group" aria-label=${series[field]}>
             ${grid ? html`<${SlotGridLines} grid=${grid}
                 labels=${new Map(data.map(({start}) => [Date.parse(start), start]))}
-                top=${24} bottom=${222} labelY=${234}/>` : null}
+                top=${24} bottom=${222} labelY=${234} dates=${dates}/>` : null}
             <text x="4" y="18" class="axis-label">${Object.hasOwn(costs, field) ? "GBP" : "kWh"}</text>
             <text x="4" y="30" class="axis-label">${number(max)}</text>
             <text x="4" y="146" class="axis-label">${number(min)}</text>
@@ -158,8 +159,9 @@ function HistoryChart({payload, field, selected, select}) {
             ${day ? html`<path class="series stats-series"
                 d=${steps(data, "value", grid.x, slotWidth, y)}/>` : null}
             ${data.map(({start, value}, i) => {
-                const label = day || resolution === "hour" ? clock(start)
-                    : start.slice(0, resolution === "month" ? 7 : 10);
+                const label = day || resolution === "hour" ? clock(start, dates)
+                    : resolution === "month" ? start.slice(0, 7)
+                    : formatDate(start, dates.format, dates.now);
                 const bucket = buckets[i];
                 const at = x(start, i);
                 const marks = day ? slotMarks(bucket)
@@ -175,7 +177,8 @@ function HistoryChart({payload, field, selected, select}) {
                         x=${at + slotWidth * .18} width=${slotWidth * .64}
                         y=${Math.min(y(value), y(0))} height=${Math.max(1, Math.abs(y(value) - y(0)))}/>`
                         : null}
-                    ${!day && i % Math.max(1, Math.ceil(78 / slotWidth)) === 0
+                    ${!day && i % Math.max(1, Math.ceil(
+                        (dates.format === "long" ? 215 : 135) / slotWidth)) === 0
                         ? html`<text class="axis-label" x=${at} y="180">${label}</text>` : null}
                     ${marks.map((mark, j) => html`<text class="axis-label"
                         x=${at + 5 + (day ? 0 : j * 10)}
@@ -220,11 +223,11 @@ function SlotInputs({bucket, solar}) {
         ]}/>` : null}`;
 }
 
-function DaySlots({buckets, solar}) {
+function DaySlots({buckets, solar, dates}) {
     return html`<details>
         <summary>Half-hour audit: flows, pricing and forecast inputs</summary>
         ${buckets.map((bucket, i) => html`<details key=${bucket.start}>
-            <summary>${clock(bucket.start)} · ${money(bucket.actual_cost)}
+            <summary>${clock(bucket.start, dates)} · ${money(bucket.actual_cost)}
                 ${session(bucket) ? ` · ${session(bucket)}` : ""}
                 ${bucket.covered_slots ? "" : " · Gap"}
                 ${bucket.actual_cost == null ? " · Unpriced" : ""}</summary>
@@ -233,12 +236,12 @@ function DaySlots({buckets, solar}) {
     </details>`;
 }
 
-function DailyList({buckets, today}) {
+function DailyList({buckets, today, dates}) {
     return html`<details>
         <summary>Daily usage: house load with import, export, solar and cost</summary>
         <ul>${buckets.map(bucket => html`<li key=${bucket.start}>
-            ${[bucket.start.slice(0, 10), ...usageRow(bucket, bucket.start.slice(0, 10) === today)]
-                .join(" · ")}
+            ${[formatDate(bucket.start, dates.format, dates.now),
+                ...usageRow(bucket, bucket.start.slice(0, 10) === today)].join(" · ")}
         </li>`)}</ul>
     </details>`;
 }
@@ -282,7 +285,7 @@ export function shownEarnings(axle) {
     return axle.earnings_by_day.filter(day => day.earnings_gbp !== 0 || priced.has(day.date));
 }
 
-function Axle({axle}) {
+function Axle({axle, dates}) {
     const earnings = axle ? shownEarnings(axle) : [];
     return html`<section>
         <h2>Axle</h2>
@@ -291,17 +294,17 @@ function Axle({axle}) {
             <h3>Axle earnings (estimated)</h3>
             ${earnings.length ? html`<ul>
                 ${earnings.map(({date, earnings_gbp}) => html`
-                    <li key=${date}>${date}: ${earnings_gbp == null ? "No estimate" : money(earnings_gbp)}</li>`)}
+                    <li key=${date}>${formatDate(date, dates.format, dates.now)}: ${earnings_gbp == null ? "No estimate" : money(earnings_gbp)}</li>`)}
             </ul>` : html`<p>No recorded earnings in this range.</p>`}
             ${axle.events.length ? html`<details><summary>Event outcomes</summary><ul>
-                ${axle.events.map(event => html`<li>${clock(event.start)} to ${clock(event.end)} ·
+                ${axle.events.map(event => html`<li>${clock(event.start, dates)} to ${clock(event.end, dates)} ·
                     ${event.outcome} · Delivered ${energy(event.delivered_kwh)} ·
                     ${event.earnings_gbp == null ? "No estimate" : money(event.earnings_gbp)}</li>`)}
             </ul></details>` : null}`}
     </section>`;
 }
 
-function Accuracy({solar, load, meter}) {
+function Accuracy({solar, load, meter, dates}) {
     return html`<section>
         <h2>Forecast accuracy</h2>
         <h3>Evening-plan solar accuracy</h3>
@@ -316,7 +319,7 @@ function Accuracy({solar, load, meter}) {
                 Daily MAE ${energy(model.daily_mae_kwh)} (${model.days} days) ·
                 Shape MAE ${energy(model.shape_mae_kwh)} (${model.shape_slots} slots)</li>`)}</ul>
             <details><summary>Daily error: active model and median</summary><ul>
-                ${load.days.map(day => html`<li key=${day.day}>${day.day} · ${day.model}:
+                ${load.days.map(day => html`<li key=${day.day}>${formatDate(day.day, dates.format, dates.now)} · ${day.model}:
                     ${energy(day.error_kwh)} · median:
                     ${energy(day.model === "median" ? day.error_kwh : day.median_error_kwh)}
                     (${day.covered_slots}/${day.total_slots} slots)</li>`)}
@@ -326,12 +329,12 @@ function Accuracy({solar, load, meter}) {
             (${meter.covered_days}/${Object.keys(meter.by_day).length} days covered)</p>
             <details><summary>Daily reconciliation</summary><ul>
                 ${Object.entries(meter.by_day).map(([date, fraction]) => html`
-                    <li key=${date}>${date}: ${percent(fraction)}</li>`)}
+                    <li key=${date}>${formatDate(date, dates.format, dates.now)}: ${percent(fraction)}</li>`)}
             </ul></details>` : html`<p>Meter history unavailable.</p>`}
     </section>`;
 }
 
-function Results({payload, changeRange}) {
+function Results({payload, changeRange, dates}) {
     const {range, resolution, range_totals: totals, buckets, provenance_counts: counts,
         rejected_slots: rejected} = payload;
     const [field, setField] = useState(
@@ -339,8 +342,9 @@ function Results({payload, changeRange}) {
     const [selected, select] = useState(null);
     const day = resolution === "slot";
     const bucket = buckets[selected];
+    const today = {...dates, now: range.today};
     return html`
-        <p>Household clock · ${clock(range.from)} to ${clock(range.to)}</p>
+        <p>Household clock · ${clock(range.from, today)} to ${clock(range.to, today)}</p>
         <${Coverage} totals=${totals} soFar=${range.kind === "all" || stepDate(range, 1) > range.today}/>
         ${payload.unavailable.statistics ? html`<p>Energy ledger statistics unavailable.</p>` : null}
         ${counts ? html`<p>Grid import provenance · Statistics fill: ${counts.statistics_fill ?? 0} ·
@@ -365,23 +369,26 @@ function Results({payload, changeRange}) {
             ${Object.entries(day ? slotKey : dayKey).map(([mark, words]) => `${mark} = ${words}`)
                 .join(" · ")}</p>` : null}
         ${resolution === "day" ? html`<p>Today's bar shows usage so far.</p>` : null}
-        <${HistoryChart} payload=${payload} field=${field} selected=${selected} select=${select}/>
+        <${HistoryChart} payload=${payload} field=${field} selected=${selected} select=${select}
+            dates=${today}/>
         ${bucket ? html`<section aria-live="polite">
-            <h3>${day || resolution === "hour" ? clock(bucket.start)
-                : bucket.start.slice(0, resolution === "month" ? 7 : 10)}</h3>
+            <h3>${day || resolution === "hour" ? clock(bucket.start, today)
+                : resolution === "month" ? bucket.start.slice(0, 7)
+                : formatDate(bucket.start, today.format, today.now)}</h3>
             <${BucketDetails} bucket=${bucket} day=${day} solar=${payload.solar_accuracy?.slots?.[selected]}
                 drill=${resolution === "hour" ? null  // it would reopen the same day
                     : () => changeRange(resolution === "month" ? "month" : "day",
                         bucket.start.slice(0, 10))}/>
         </section>` : null}
-        ${day ? html`<${DaySlots} buckets=${buckets} solar=${payload.solar_accuracy}/>` : null}
-        ${resolution === "day" ? html`<${DailyList} buckets=${buckets} today=${range.today}/>` : null}
-        <${Axle} axle=${payload.axle}/>
+        ${day ? html`<${DaySlots} buckets=${buckets} solar=${payload.solar_accuracy} dates=${today}/>` : null}
+        ${resolution === "day" ? html`<${DailyList} buckets=${buckets} today=${range.today}
+            dates=${today}/>` : null}
+        <${Axle} axle=${payload.axle} dates=${today}/>
         <${Accuracy} solar=${payload.solar_accuracy} load=${payload.load_accuracy}
-            meter=${payload.meter_reconciliation}/>`;
+            meter=${payload.meter_reconciliation} dates=${today}/>`;
 }
 
-export function Statistics({repair}) {
+export function Statistics({repair, dates}) {
     const [query, setQuery] = useState({kind: "day", at: null});
     const [dayResolution, setDayResolution] = useState(storedDayResolution);
     const [result, setResult] = useState(null);
@@ -443,7 +450,7 @@ export function Statistics({repair}) {
                 onClick=${() => changeRange(query.kind, next)}>Next</button>
         </div>`}
         ${payload ? html`<${Results} key=${`${query.kind}:${query.at}:${dayResolution}:${retry}`}
-            payload=${payload} changeRange=${changeRange}/>`
+            payload=${payload} changeRange=${changeRange} dates=${dates}/>`
             : failed?.query === query && failed.dayResolution === dayResolution
             && failed.retry === retry ? html`<p role="status">
                 Statistics unavailable. <button onClick=${() => setRetry(retry + 1)}>Try again</button></p>`

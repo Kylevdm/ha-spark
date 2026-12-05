@@ -75,7 +75,7 @@ export function PlanForecast({costs, why}) {
     </section>`;
 }
 
-export function WhyTimeline({annotations, now, selected, select}) {
+export function WhyTimeline({annotations, now, selected, select, dates}) {
     return html`<section class="why-timeline" aria-label="Timeline annotations">
         <ol class="why-annotations" role="list">
             ${annotations.map((annotation, i) => html`<li key=${i}>
@@ -83,7 +83,8 @@ export function WhyTimeline({annotations, now, selected, select}) {
                         aria-pressed=${selected === i} onClick=${() => select(i)}>
                     <span class="why-badge">${i + 1}</span>
                     <strong>${reasonWords(annotation.code)}</strong>
-                    <time datetime=${annotation.at}>${relativeClock(annotation.at, now)}</time>
+                    <time datetime=${annotation.at}>${relativeClock(
+                        annotation.at, now, dates.format, dates.now)}</time>
                     <span class="why-annotation-sentence">${annotation.sentence}</span>
                 </button>
             </li>`)}

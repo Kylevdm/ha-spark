@@ -408,6 +408,10 @@ class Settings(BaseSettings):
             }
         return init_settings, env_settings, dotenv_settings
 
+    date_format: Annotated[
+        Literal["dmy_dash", "dmy_slash", "iso", "long"], _metadata("addon"),
+    ] = "dmy_dash"
+
     # Display-only grid carbon; never an actuation input.
     carbon_region: Annotated[
         Annotated[int, Field(strict=True, ge=1, le=17)] | None,

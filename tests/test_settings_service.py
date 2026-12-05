@@ -60,6 +60,17 @@ def test_load_overlays_options_and_can_skip_validation(service, monkeypatch):
     assert fresh.settings is settings
 
 
+def test_date_format_save_and_reload(service):
+    assert service.settings.date_format == "dmy_dash"
+    revision = service.revision + 1
+    result = save(service, {"date_format": "long"})
+    assert result == {"revision": revision, "changed": ["date_format"], "status": "live"}
+    assert service.settings.date_format == "long"
+    fresh = SettingsService(service.options_path, data_dir=service.data_dir)
+    assert fresh.load().date_format == "long"
+    assert fresh.read_view()["settings"]["date_format"] == "long"
+
+
 @pytest.mark.parametrize("region", [*range(1, 18), None])
 def test_carbon_region_save_and_export_import(service, region):
     save(service, {"carbon_region": region})

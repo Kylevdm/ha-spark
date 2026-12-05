@@ -48,7 +48,7 @@ def test_free_session_sentence_and_ledger_note():
         "Free sessions: worth £0.72 this week and £15.02 since the ledger began, "
         f"at your normal rate. This month: value unavailable. {overlap}",
         f"Free sessions: value unavailable. {overlap}",
-        "Since the ledger began: from 14 March 2025, when the energy ledger began, "
+        "Since the ledger began: from 14-03-2025, when the energy ledger began, "
         "not install day.",
         "Since the ledger began counts from when the energy ledger began, not install day.",
     ]

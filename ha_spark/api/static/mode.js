@@ -1,4 +1,5 @@
 import {html, useEffect, useRef, useState} from "./vendor/htm-3.1.1-preact-standalone.module.js";
+import {formatDateTime} from "./dates.js";
 import {fallbackSentence, headerStatus, modeWord, transitionSentence} from "./header.js";
 
 const TARGETS = ["observe", "protect", "optimise"];
@@ -26,18 +27,16 @@ const TRANSITION_STATES = new Map([
 ]);
 const word = (table, code) => table.get(code) ?? table.get("other");
 const list = value => Array.isArray(value) ? value : [];
-const dateTime = new Intl.DateTimeFormat("en-GB", {
-    day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit",
-    timeZoneName: "short",
-});
-function when(instant) {
-    const date = new Date(instant);
-    return instant && Number.isFinite(date.getTime()) ? dateTime.format(date) : "time not recorded";
+function when(instant, {format, now} = {}) {
+    const label = formatDateTime(instant, format, now);
+    if (!label || !Number.isFinite(Date.parse(instant))) return "time not recorded";
+    const offset = instant.match(/(?:Z|[+-]\d\d:\d\d)$/)?.[0];
+    return `${label}${offset === "Z" || offset === "+00:00" ? " UTC" : offset ? ` ${offset}` : ""}`;
 }
 
-function windowWords(start, end) {
-    const from = new Date(start), to = new Date(end);
-    return start && end && from <= to ? dateTime.formatRange(from, to) : "window not recorded";
+function windowWords(start, end, dates) {
+    return Date.parse(start) <= Date.parse(end) ? `${when(start, dates)} – ${when(end, dates)}`
+        : "window not recorded";
 }
 
 // Legacy failures are action lines, not validated codes. Don't echo an unfamiliar
@@ -53,7 +52,7 @@ const FIXED_FAILURES = new Set([
     "[FAILED] fresh plan apply not verified", "[FAILED] fresh plan run failed",
 ]);
 
-export function modeDeck(view) {
+export function modeDeck(view, dates) {
     const mode = modeWord(view.mode);
     const unknown = mode === "Unknown";
     const native = view.authority_owner === "integration";
@@ -73,7 +72,7 @@ export function modeDeck(view) {
             ? "Fallback state is unknown." : fallbackSentence(view.fallback) ?? "Fallback off",
         holds: unknown || !Array.isArray(view.holds) ? null : holds.map(hold => ({
             cause: word(HOLD_CAUSES, hold.cause),
-            end: hold.trusted_end ? `Trusted end: ${when(hold.trusted_end)}.` : "No timed end recorded.",
+            end: hold.trusted_end ? `Trusted end: ${when(hold.trusted_end, dates)}.` : "No timed end recorded.",
             confirmation: hold.confirmed === true ? "Confirmed." : "Not confirmed.",
         })),
         requester: view.requester_kind == null ? "unknown" : word(REQUESTERS, view.requester_kind),
@@ -124,8 +123,8 @@ function ArmExport({event, disabled, onArm}) {
     </section>`;
 }
 
-function StatusDeck({view, readOnly, disabled, arm, end}) {
-    const deck = modeDeck(view);
+function StatusDeck({view, readOnly, disabled, arm, end, dates}) {
+    const deck = modeDeck(view, dates);
     const native = view.authority_owner === "integration";
     const manual = view.manual_session;
     const planned = view.planned_export;
@@ -141,7 +140,7 @@ function StatusDeck({view, readOnly, disabled, arm, end}) {
             ${deck.failures.length ? html`<p>Some actions could not be verified. See Details.</p>` : null}
             <p class="mode-note">Authority owner: ${native ? "Home Assistant integration" : "ha-spark add-on"}.</p>
             <p class="mode-note">${view.last_changed_at && !native
-                ? `Last change: ${when(view.last_changed_at)} · Requester: ${deck.requester}.`
+                ? `Last change: ${when(view.last_changed_at, dates)} · Requester: ${deck.requester}.`
                 : `Requester: ${deck.requester}.`}</p>
         </section>
         <section class="mode-card">
@@ -153,7 +152,7 @@ function StatusDeck({view, readOnly, disabled, arm, end}) {
         </section>
         <section class="mode-card">
             <h2>Planned export</h2>
-            ${planned ? html`<p>${windowWords(planned.start, planned.end)}${
+            ${planned ? html`<p>${windowWords(planned.start, planned.end, dates)}${
                 list(planned.inverters).length ? ` · ${planned.inverters.join(", ")}` : ""}</p>`
                 : html`<p>No export event is planned.</p>`}
         </section>
@@ -162,8 +161,8 @@ function StatusDeck({view, readOnly, disabled, arm, end}) {
             ${supervisions.length ? html`<ul role="list" class="mode-supervisions">${supervisions.map(item => html`
                 <li key=${item.inverter_id}>
                     <h3>${item.inverter_id}</h3>
-                    <p>Export event: ${windowWords(item.event?.start, item.event?.end)}.</p>
-                    <p>Supervision ends at ${when(item.ends_at)}.</p>
+                    <p>Export event: ${windowWords(item.event?.start, item.event?.end, dates)}.</p>
+                    <p>Supervision ends at ${when(item.ends_at, dates)}.</p>
                     <button type="button" disabled=${disabled} onClick=${() => end(item)}>
                         End supervision</button>
                 </li>`)}</ul>` : html`<p>${deck.mode === "Unknown"
@@ -171,7 +170,7 @@ function StatusDeck({view, readOnly, disabled, arm, end}) {
         </section>` : null}
         ${manual ? html`<section class="mode-card">
             <h2>Manual control</h2>
-            <p>Manual control is active ${manual.deadline ? `until ${when(manual.deadline)}`
+            <p>Manual control is active ${manual.deadline ? `until ${when(manual.deadline, dates)}`
                 : "until you resume automatic control"}. Return mode: ${modeWord(manual.return_to)}.</p>
             <p>Battery-to-car protection ${manual.keep_protection ? "stays on" : "is off"} during the session.</p>
             ${manual.override_soc_trust ? html`<p>Charge edits are allowed while SoC is untrusted.</p>` : null}
@@ -225,14 +224,14 @@ function modeReply(response, body) {
     return {text: "Request accepted. Hardware state is shown by the transition and failures below."};
 }
 
-export function Mode({health, refresh}) {
+export function Mode({health, refresh, dates}) {
     const daemonRunning = health.daemon === "running";
     const repair = health.configuration?.status === REPAIR;
     // Drop the old read and any pending confirmation when these gates change.
-    return html`<${ModePanel} key=${`${daemonRunning}:${repair}`} ...${{health, refresh, daemonRunning, repair}}/>`;
+    return html`<${ModePanel} key=${`${daemonRunning}:${repair}`} ...${{health, refresh, daemonRunning, repair, dates}}/>`;
 }
 
-function ModePanel({health, refresh, daemonRunning, repair}) {
+function ModePanel({health, refresh, daemonRunning, repair, dates}) {
     const [view, setView] = useState(null);
     const [busy, setBusy] = useState(false);
     const [pending, setPending] = useState(null);
@@ -367,7 +366,7 @@ function ModePanel({health, refresh, daemonRunning, repair}) {
         ${readOnly ? html`<p>Configuration needs repair: protection and optimisation are
             suspended until a valid configuration is imported.</p>` : null}
         ${displayed ? html`<div class="mode-layout">
-            <${StatusDeck} view=${displayed} readOnly=${readOnly} disabled=${disabled} arm=${arm} end=${end}/>
+            <${StatusDeck} view=${displayed} readOnly=${readOnly} disabled=${disabled} arm=${arm} end=${end} dates=${dates}/>
             ${!readOnly && displayed.preconditions ? html`<${EntryChecks}
                 view=${displayed} disabled=${disabled} choose=${choose}/>` : null}
         </div>` : null}

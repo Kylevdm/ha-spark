@@ -37,6 +37,22 @@ def test_free_electricity_enabled_by_default() -> None:
     assert "free_electricity_enabled" not in _OPTION_KEYS
 
 
+def test_date_format_defaults_to_day_month_year() -> None:
+    assert Settings().date_format == "dmy_dash"
+    assert "date_format" not in _OPTION_KEYS
+
+
+@pytest.mark.parametrize("choice", ["dmy_dash", "dmy_slash", "iso", "long"])
+def test_date_format_accepts_fixed_choices(choice: str) -> None:
+    assert Settings.model_validate({"date_format": choice}).date_format == choice
+
+
+@pytest.mark.parametrize("choice", ["unknown-pattern", "", None, 42])
+def test_date_format_rejects_unknown_choices(choice: object) -> None:
+    with pytest.raises(ValidationError, match="date_format"):
+        Settings.model_validate({"date_format": choice})
+
+
 def test_addon_mode_uses_supervisor_endpoints() -> None:
     s = Settings(supervisor_token="sup-token")
     assert s.is_standalone is False
