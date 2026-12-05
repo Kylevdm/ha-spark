@@ -1,15 +1,20 @@
 """Savings route through the real ingress app and a temporary SQLite ledger."""
 
+import asyncio
 import sqlite3
 from contextlib import closing
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from unittest.mock import patch
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from ha_spark.api import server
 from ha_spark.api.server import AppState, build_app
 from ha_spark.energy.axle_events import AxleEvent, AxleEventStore
 from ha_spark.energy.energy_ledger import ComponentFlow, EnergyLedger
+from ha_spark.energy.ledger_repair import _finish_repair, claim_repair
 from ha_spark.energy.readiness_measurements import HALF_HOUR
 from tests.test_owner_mode import settings_at
 from tests.test_savings_view import priced_passes as priced_passes
@@ -179,3 +184,95 @@ def test_repair_gate_blocks_savings_before_reading(state, monkeypatch):
         response = client.get("/api/savings")
     assert response.status_code == 503
     assert response.json() == {"error": "configuration_repair"}
+
+
+@pytest.fixture
+def first_slot_reads():
+    # The all-time aggregation reads first_slot once, even for an empty ledger.
+    with patch.object(EnergyLedger, "first_slot", autospec=True,
+                      side_effect=EnergyLedger.first_slot) as spy:
+        yield spy
+
+
+def test_savings_cache_expires_at_utc_half_hour(state, monkeypatch, first_slot_reads):
+    make_ledger(state.settings.db_path)
+    state.settings = state.settings.model_copy(update={"timezone": "Asia/Kathmandu"})
+    boundary = NOW + HALF_HOUR
+    with client_for(state) as client:
+        first = check_shape(client.get("/api/savings"), "ok")
+        monkeypatch.setitem(globals(), "NOW", boundary - timedelta(seconds=1))
+        assert check_shape(client.get("/api/savings"), "ok") == first
+        assert first_slot_reads.call_count == 1
+        monkeypatch.setitem(globals(), "NOW", boundary)
+        assert check_shape(client.get("/api/savings"), "ok") != first
+        assert first_slot_reads.call_count == 2
+
+
+async def test_concurrent_savings_requests_share_one_pass(state, monkeypatch, first_slot_reads):
+    make_ledger(state.settings.db_path)
+    barrier = asyncio.Barrier(2)
+    read_repair = server.last_repair
+
+    async def simultaneous_lookup(db_path):
+        repair = await read_repair(db_path)
+        await asyncio.wait_for(barrier.wait(), timeout=5)
+        return repair
+
+    monkeypatch.setattr(server, "last_repair", simultaneous_lookup)
+    app = build_app(state, ingress_peer="testclient")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=("testclient", 1)),
+        base_url="http://local",
+    ) as client:
+        first, second = await asyncio.gather(client.get("/api/savings"), client.get("/api/savings"))
+    assert check_shape(first, "ok") == check_shape(second, "ok")
+    assert first_slot_reads.call_count == 1
+
+
+async def test_savings_cache_invalidated_on_repair_claim_and_finish(state, first_slot_reads):
+    path = state.settings.db_path
+    make_ledger(path)
+    with client_for(state) as client:
+        check_shape(client.get("/api/savings"), "ok")
+        assert first_slot_reads.call_count == 1
+        repair_id = await claim_repair(path, NOW)
+        assert repair_id is not None
+        check_shape(client.get("/api/savings"), "ok")
+        assert first_slot_reads.call_count == 2
+        assert await _finish_repair(path, repair_id, "done", NOW, 1, 0, 0)
+        check_shape(client.get("/api/savings"), "ok")
+        assert first_slot_reads.call_count == 3
+
+
+def test_savings_unavailable_is_not_cached(state):
+    with client_for(state) as client:
+        check_shape(client.get("/api/savings"), "unavailable")
+        make_ledger(state.settings.db_path)
+        check_shape(client.get("/api/savings"), "ok")
+
+
+@pytest.mark.parametrize("setting", ["db_path", "timezone"])
+def test_savings_cache_invalidated_by_settings(state, tmp_path, first_slot_reads, setting):
+    make_ledger(state.settings.db_path)
+    other_db = str(tmp_path / "other.sqlite")
+    make_ledger(other_db)
+    value = other_db if setting == "db_path" else "UTC"
+    with client_for(state) as client:
+        check_shape(client.get("/api/savings"), "ok")
+        state.settings = state.settings.model_copy(update={setting: value})
+        check_shape(client.get("/api/savings"), "ok")
+    assert first_slot_reads.call_count == 2
+
+
+def test_savings_failure_preserves_cached_entry_for_another_key(state, tmp_path, first_slot_reads):
+    settings = state.settings
+    make_ledger(settings.db_path)
+    broken_db = tmp_path / "broken.sqlite"
+    broken_db.write_text("not a database")
+    with client_for(state) as client:
+        first = check_shape(client.get("/api/savings"), "ok")
+        state.settings = settings.model_copy(update={"db_path": str(broken_db)})
+        check_shape(client.get("/api/savings"), "unavailable")
+        state.settings = settings
+        assert check_shape(client.get("/api/savings"), "ok") == first
+    assert first_slot_reads.call_count == 1
