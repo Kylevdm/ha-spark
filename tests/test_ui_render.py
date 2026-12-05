@@ -213,6 +213,8 @@ def test_render(
                 )
             page.screenshot(path=shot.with_name(f"plan-reasons-{width}.png"), full_page=True)
         if (scenario, screen, width) == ("base", "plan", 1024):
+            # Opening Reasons above scrolls the page; the layout check measures from the top.
+            page.evaluate("window.scrollTo(0, 0)")
             for boundary in (767, 768):
                 page.set_viewport_size({"width": boundary, "height": 900})
                 assert_navigation(page, boundary)
