@@ -5,7 +5,7 @@ import {LinesList} from "./lines.js";
 import {CarbonStrip} from "./carbon.js";
 
 // Fetch display data once, then share it between the chart and its text keys.
-export function PlanParts({health, timeline, markers, chartAside}) {
+export function PlanParts({health, timeline, markers, anchorView, chartAside}) {
     const [selectedLine, selectLine] = useState(null);
     const [history, setHistory] = useState(null);
     const [historyFailed, setHistoryFailed] = useState(false);
@@ -55,7 +55,8 @@ export function PlanParts({health, timeline, markers, chartAside}) {
     }, [available, config?.settings.carbon_region, config?.revision, timeline?.now]);
     return html`
         ${timeline ? html`<${Axis} timeline=${timeline} selectedLine=${selectedLine}
-            history=${hasToday ? history : null} carbon=${carbon} markers=${markers}/>` : null}
+            history=${hasToday ? history : null} carbon=${carbon} markers=${markers}
+            anchorView=${anchorView}/>` : null}
         ${chartAside}
         <${TodaySpan} payload=${history} failed=${historyFailed} hasToday=${hasToday}/>
         <${CarbonStrip} health=${health} carbon=${carbon} onConfig=${setConfig}/>

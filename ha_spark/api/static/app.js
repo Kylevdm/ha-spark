@@ -86,12 +86,12 @@ function Plan({health}) {
             <h2 id="why-heading">Why this plan</h2>
             <${WhyToggle} view=${whyView} selectView=${selectView}/>
             ${whyView === "Answer" && why && html`<${WhyAnswer} headline=${headline} why=${why}/>`}
-            ${annotated && html`<${WhyTimeline} annotations=${annotations}
+            ${annotated && html`<${WhyTimeline} annotations=${annotations} now=${timeline.now}
                 selected=${selectedAnnotation} select=${selectAnnotation}/>`}
         </section>
         <p>Computed at <time datetime=${payload.generated_at}>${payload.generated_at}</time></p>
         <${PlanParts} health=${health} timeline=${timeline} markers=${markers}
-            chartAside=${ledger ? html`<${WhyLedger} why=${why}/>` : null}/>
+            anchorView=${annotated || ledger ? whyView : null} chartAside=${ledger ? html`<${WhyLedger} why=${why}/>` : null}/>
         ${why && html`<${PlanForecast} costs=${costs} why=${why}/>`}
     </section>`;
 }

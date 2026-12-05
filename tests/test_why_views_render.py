@@ -30,17 +30,16 @@ def text_nodes(locator):
     })"""))
 
 
-def assert_payload_text(page, selector, why, facts, *, static=(), numbered=False):
+def assert_payload_text(page, selector, why, facts, *, static=(), annotation_times=()):
     labels = page.evaluate("""async codes => {
         const {reasonWords} = await import('/static/plan/why.js');
         return codes.map(reasonWords);
     }""", [fact["code"] for fact in facts])
     allowed = {"Why this plan", "Answer", "Timeline", "Ledger", *static, *labels}
     allowed.update(fact["sentence"] for fact in facts)
-    if numbered:
-        for i, fact in enumerate(facts, 1):
-            at = fact["at"]
-            allowed.update((str(i), f"{at[:10]} {at[11:16]} {at[19:]}"))
+    if annotation_times:
+        allowed.update(annotation_times)
+        allowed.update(str(i) for i in range(1, len(facts) + 1))
     shown = text_nodes(page.locator(selector))
     assert shown <= allowed
     assert_no_dumps(page, "plan")
@@ -112,8 +111,15 @@ def test_why_views(browser, preview_origin, width):
         assert rows.locator(".why-annotation-sentence").all_text_contents() == [
             fact["sentence"] for fact in why["annotations"]
         ]
+        instants = [fact["at"] for fact in why["annotations"]]
+        times = page.evaluate("""async ([instants, now]) => {
+            const {relativeClock} = await import('/static/plan/axis.js');
+            return instants.map(at => relativeClock(at, now));
+        }""", [instants, timeline["now"]])
+        assert rows.locator("time").all_text_contents() == times
+        assert rows.locator("time").evaluate_all("els => els.map(el => el.dateTime)") == instants
         assert_payload_text(page, ".why-view, .why-chart-marker", why, why["annotations"],
-                            numbered=True)
+                            annotation_times=times)
         # The chart itself has not moved relative to midnight on desktop. On a phone
         # the fixed clock's 12:00 grid line is the first visible time coordinate.
         current_x = float(chart.locator(".slot-grid").nth(24).get_attribute("x1"))
@@ -172,7 +178,11 @@ def test_why_views(browser, preview_origin, width):
             assert ledger.get_by_text(why["limits_preview"]["note"], exact=True).count() == 1
         assert not page.get_by_text("Reasons behind this plan", exact=True).count()
         assert chart.count() == 1 and chart.inner_html() == original_chart
-        assert chart.evaluate("el => el.scrollLeft") == original_scroll
+        if width == 390:
+            assert chart.evaluate("el => el.scrollLeft") == pytest.approx(current_x, abs=1)
+            page.screenshot(path=SHOTS / scenario / "plan-ledger-390.png", full_page=True)
+        else:
+            assert chart.evaluate("el => el.scrollLeft") == original_scroll
         chart_box = chart.bounding_box()
         ledger_box = ledger.bounding_box()
         assert chart_box and ledger_box

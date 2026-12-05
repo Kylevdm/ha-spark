@@ -9,6 +9,20 @@ export function clock(instant) {
     return instant.slice(0, 10) + " " + instant.slice(11, 16) + " " + instant.slice(19);
 }
 
+export function relativeClock(instant, now) {
+    const time = instant.slice(11, 16);
+    // Use UTC midnights only for calendar arithmetic on the written dates.
+    const day = Date.parse(instant.slice(0, 10));
+    const today = Date.parse(now.slice(0, 10));
+    if (day === today) return `${time} today`;
+    if (day === today + 86400000) return `${time} tomorrow`;
+    const date = new Date(day);
+    const weekday = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][date.getUTCDay()];
+    const month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
+        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][date.getUTCMonth()];
+    return `${weekday} ${date.getUTCDate()} ${month} at ${time}`;
+}
+
 export function number(value, digits = 2) {
     return value == null ? "—" : Number(value).toFixed(digits);
 }
@@ -72,7 +86,7 @@ function WhyMarkers({markers, grid, start, end}) {
     });
 }
 
-export function Axis({timeline, selectedLine, history, carbon, markers}) {
+export function Axis({timeline, selectedLine, history, carbon, markers, anchorView}) {
     const [selected, setSelected] = useState(null);
     const scroll = useRef(null);
     const slots = timeline.slots;
@@ -81,7 +95,7 @@ export function Axis({timeline, selectedLine, history, carbon, markers}) {
     const start = today < horizon ? today : horizon;
     const duration = timeline.slot_minutes * 60000;
     const end = Date.parse(slots?.at(-1)?.start) + duration;
-    const anchor = markers ? floorSlot(Date.parse(timeline.now), start, duration) : null;
+    const anchor = anchorView ? floorSlot(Date.parse(timeline.now), start, duration) : null;
     useLayoutEffect(() => {
         const scroller = scroll.current;
         if (!scroller || anchor == null || !(anchor >= start && anchor < end)) return;
@@ -102,7 +116,7 @@ export function Axis({timeline, selectedLine, history, carbon, markers}) {
             phone.removeEventListener("change", updatePosition);
             if (previous != null) scroller.scrollLeft = previous;
         };
-    }, [anchor, start, end, duration]);
+    }, [anchorView, anchor, start, end, duration]);
     if (!slots?.length) return null;
     const grid = slotGrid(start, end, duration);
     const {width, left, right, xMs, x, slotWidth, cells} = grid;

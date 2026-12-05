@@ -48,6 +48,27 @@ def test_every_builder_code_has_a_label_and_unknown_codes_are_not_echoed():
     assert labels[-len(unknown):] == ["Other reason"] * len(unknown)
 
 
+def test_relative_clock_uses_the_written_household_date_and_time(monkeypatch):
+    monkeypatch.setenv("TZ", "America/Los_Angeles")
+    cases = [
+        ("2026-01-16T18:00:00+00:00", "2026-01-16T12:00:00+00:00", "18:00 today"),
+        ("2026-01-16T23:30:00+14:00", "2026-01-16T00:15:00+14:00", "23:30 today"),
+        ("2026-01-17T12:00:00+14:00", "2026-01-16T23:30:00+14:00", "12:00 tomorrow"),
+        ("2026-04-18T12:00:00+14:00", "2026-04-16T12:00:00+14:00", "Sat 18 Apr at 12:00"),
+        ("2027-01-01T00:30:00+05:45", "2026-12-31T23:30:00+05:45", "00:30 tomorrow"),
+        ("2026-10-25T01:30:00+01:00", "2026-10-25T01:00:00+01:00", "01:30 today"),
+        ("2026-10-25T01:30:00+00:00", "2026-10-25T01:00:00+01:00", "01:30 today"),
+        ("2026-10-25T23:30:00+00:00", "2026-10-24T23:30:00+01:00", "23:30 tomorrow"),
+        ("2026-01-15T23:30:00Z", "2026-01-16T12:00:00Z", "Thu 15 Jan at 23:30"),
+    ]
+    instants = [case[:2] for case in cases]
+    labels = run_node(
+        SCREEN.with_name("axis.js"), "relativeClock",
+        f"{json.dumps(instants)}.map(([at, now]) => relativeClock(at, now))",
+    )
+    assert labels == [case[2] for case in cases]
+
+
 def test_slot_floor_including_repeated_household_hours():
     cases = [
         ["2026-01-16T12:00:00+00:00", "2026-01-16T00:00:00+00:00", "2026-01-16T12:00:00.000Z"],
