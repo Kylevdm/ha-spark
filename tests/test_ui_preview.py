@@ -232,7 +232,7 @@ def contract_state(directory: Path, scenario: str) -> AppState:
         reading = link.v4.banks[0].soc
         assert reading is not None
         received = FIXED_TIME - timedelta(
-            seconds=12 if scenario == "native" else 132,
+            seconds=132 if scenario == "home-unreachable" else 12,
         )
         devices = (Device(id="inverter_a", transport="native", validation="validated",
                            capabilities=()),)

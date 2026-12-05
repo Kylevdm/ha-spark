@@ -87,7 +87,8 @@
       },
       "planned_export": null,
       "mode": "authority_unknown",
-      "epoch": null
+      "epoch": null,
+      "supervisions": []
     }
   }
 }
