@@ -139,3 +139,39 @@ dialog { max-width: min(36rem, 95vw); background: var(--surface); color: var(--t
     }
     header, main { padding: .75rem; }
 }
+
+/* #639: the typed replan outcome card on the Plan control. */
+.plan-controls { display: flex; flex-wrap: wrap; align-items: flex-start; gap: .4rem 1rem; }
+.plan-controls > button { margin: 0; }
+.plan-outcome-card {
+    flex: 1 1 100%;
+    max-width: 44rem;
+    display: grid;
+    gap: .25rem;
+    margin: .2rem 0 .8rem;
+    padding: .7rem .9rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-inline-start: .3rem solid var(--muted);
+    border-radius: .35rem;
+    font-size: .92rem;
+}
+.plan-outcome-card.is-applied { border-inline-start-color: var(--accent); }
+.plan-outcome-card.is-computed { border-inline-start-color: #ca8a04; }
+.plan-outcome-card.is-refused, .plan-outcome-card.is-unavailable { border-inline-start-color: #dc2626; }
+.plan-outcome-card.is-combined { border-inline-start-color: #a879df; }
+.plan-outcome-card.is-pending, .plan-outcome-card.is-muted { border-inline-start-color: var(--muted); }
+.plan-outcome-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; }
+.plan-outcome-dismiss {
+    margin: 0;
+    padding: .15rem .45rem;
+    font-size: .8rem;
+    color: var(--muted);
+    background: transparent;
+    border: 1px solid var(--border);
+    border-radius: .3rem;
+}
+.plan-outcome-time { color: var(--muted); font-size: .85rem; white-space: nowrap; }
+@media (max-width: 40rem) {
+    .plan-outcome-card { max-width: none; }
+}

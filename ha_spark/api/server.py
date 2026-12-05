@@ -133,6 +133,11 @@ STATE_ATTR = "ha_spark_state"
 
 # Above one 60 s daemon tick, below HA's ingress proxy timeout.
 _MODE_REPLY_TIMEOUT_S = 90
+# Typed replan outcome (#639): a closed set of fixed reason constants. The
+# route never copies reply text, line text or exception text into a reason.
+_REPLAN_REFUSED_REASON = "a device action was refused"
+_REPLAN_OBSERVE_REASON = "the run executed in observe"
+_REPLAN_NOT_APPLIED_REASON = "not every plan line was read back as applied"
 _PAGE_HEADERS = {
     "Content-Security-Policy": (
         "default-src 'self'; script-src 'self'; connect-src 'self'; "
@@ -478,6 +483,26 @@ def _iso(dt: datetime | None) -> str | None:
     return dt.isoformat() if dt is not None else None
 
 
+def _replan_outcome(reply: Reply) -> tuple[str, str | None]:
+    """Steps 5-8 of the typed replan outcome (#639); error replies were answered above.
+
+    Never "applied" without at least one line, every line verified, and the run
+    not in Observe; never on a joined request (that is "combined").
+    """
+    if reply.operating_mode == "observe":
+        # Whatever the lines say: Observe computes and writes nothing.
+        return "computed_only", _REPLAN_OBSERVE_REASON
+    verified = (ActionOutcome.VERIFIED, ActionOutcome.UNCHANGED_VERIFIED)
+    applied = bool(reply.lines) and all(line.outcome in verified for line in reply.lines)
+    if reply.joined:
+        # One run, one shared reply, never a resubmit: the shared verdict is
+        # the detail, carried as a fixed reason code.
+        return "combined", "applied" if applied else "not_applied"
+    if applied:
+        return "applied", None
+    return "not_applied", _REPLAN_NOT_APPLIED_REASON
+
+
 def _state_of(request: Request) -> AppState:
     state: AppState = getattr(request.app.state, STATE_ATTR)
     return state
@@ -749,7 +774,8 @@ def build_app(
                 )
             except TimeoutError:
                 return JSONResponse(
-                    {"error": "pending", "detail": "request queued; reload the plan"},
+                    {"error": "pending", "detail": "request queued; reload the plan",
+                     "outcome": "pending"},
                     status_code=504,
                 )
             except Exception:  # noqa: BLE001 - fixed text; never the exception's own
@@ -759,11 +785,20 @@ def build_app(
                 if reply.error in ("daemon stopped", "daemon request queue full",
                                    CONFIGURATION_REPAIR):
                     return JSONResponse({"error": reply.error}, status_code=503)
+                if reply.error == "device action refused":
+                    # A refused line is never "applied"; fixed text only.
+                    return JSONResponse({
+                        "error": "replan failed", "outcome": "not_applied",
+                        "reason": _REPLAN_REFUSED_REASON,
+                    }, status_code=500)
                 # Fixed text only: never the reply's own wording or reasons.
                 return JSONResponse({"error": "replan failed"}, status_code=500)
+            outcome, reason = _replan_outcome(reply)
             return JSONResponse({
                 "generated_at": _iso(st.plan_at),
                 "lines": [line.text for line in reply.lines],
+                "outcome": outcome,
+                "reason": reason,
             })
 
         @app.get("/api/statistics/repair")

@@ -2,7 +2,7 @@ import {html, render, useState, useEffect, useRef, useCallback}
     from "./vendor/htm-3.1.1-preact-standalone.module.js";
 import {HeaderStatus} from "./header.js";
 import {mountMode} from "./mode.js";
-import {Controls} from "./plan/controls.js";
+import {Controls, OutcomeCard} from "./plan/controls.js";
 import {PlanParts} from "./plan/registry.js";
 import {number} from "./plan/axis.js";
 import {SettingsScreen} from "./settings.js";
@@ -26,6 +26,9 @@ function Plan({health}) {
     const [payload, setPayload] = useState(null);
     const [failed, setFailed] = useState(false);
     const [reloadCount, setReloadCount] = useState(0);
+    // #639: the replan outcome lives here, not in Controls, so the plan
+    // reload after a replan (which unmounts Controls) never loses it.
+    const [outcome, setOutcome] = useState(null);
     const repair = health.configuration?.status === "configuration_repair";
     useEffect(() => {
         if (repair || health.daemon !== "running") return;
@@ -51,19 +54,27 @@ function Plan({health}) {
     }
     if (health.daemon !== "running") {
         return html`<section><h1>Plan</h1><p>daemon not running</p>
-            <${Controls} health=${health} reload=${() => setReloadCount(reloadCount + 1)}/>
+            <${Controls} health=${health} reload=${() => setReloadCount(reloadCount + 1)}
+                outcome=${outcome} onOutcome=${setOutcome}/>
         </section>`;
     }
-    if (failed) return html`<section><h1>Plan</h1><p>Plan unavailable. Reload to try again.</p></section>`;
-    if (!payload) return html`<section><h1>Plan</h1><p>Loading plan…</p></section>`;
+    // The card stays visible while the plan reloads and in the failed branch:
+    // it is the only record of what the last replan did.
+    const outcomeCard = outcome ? html`<${OutcomeCard} outcome=${outcome}
+        dismiss=${() => setOutcome(null)}/>` : null;
+    if (failed) return html`<section><h1>Plan</h1>${outcomeCard}
+        <p>Plan unavailable. Reload to try again.</p></section>`;
+    if (!payload) return html`<section><h1>Plan</h1>${outcomeCard}<p>Loading plan…</p></section>`;
     const timeline = payload.timeline;
     if (!timeline) return html`<section><h1>Plan</h1><p>no plan yet</p>
-        <${Controls} health=${health} reload=${() => setReloadCount(reloadCount + 1)}/>
+        <${Controls} health=${health} reload=${() => setReloadCount(reloadCount + 1)}
+            outcome=${outcome} onOutcome=${setOutcome}/>
         <${PlanParts} health=${health} timeline=${null}/></section>`;
     const {headline, costs} = timeline;
     return html`<section>
         <h1>Plan</h1>
-        <${Controls} health=${health} reload=${() => setReloadCount(reloadCount + 1)}/>
+        <${Controls} health=${health} reload=${() => setReloadCount(reloadCount + 1)}
+            outcome=${outcome} onOutcome=${setOutcome}/>
         <p>Computed at <time datetime=${payload.generated_at}>${payload.generated_at}</time></p>
         <dl class="plan-headline">
             <div><dt>Battery SoC</dt><dd>${number(headline.soc_now, 0)} %</dd></div>

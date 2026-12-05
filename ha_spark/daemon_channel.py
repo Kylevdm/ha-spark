@@ -142,6 +142,13 @@ class Reply(BaseModel):
     config: dict[str, Any] | None = None
     error: str | None = None
     reasons: list[str] = Field(default_factory=list)
+    # #639: the operating mode the run executed under, set by the scheduler
+    # (never inferred from line text); None means it was not captured, which
+    # the replan route treats as not Observe.
+    operating_mode: str | None = None
+    # #639: True only on the copy handed to a caller that joined a queued
+    # replan. The shared reply object never carries it, and it holds no user id.
+    joined: bool = False
 
 
 def _peer_uid(writer: asyncio.StreamWriter) -> int | None:
@@ -404,7 +411,10 @@ class DaemonChannel:
             # Close-together replans join the queued one: one run, one shared reply.
             shared = self._pending_replan
             self._join_pending_replan(ingress_user or "cli")
-            return await asyncio.shield(shared.future)
+            reply = await asyncio.shield(shared.future)
+            # Only this caller's copy says it joined (#639); the shared reply,
+            # and so every other caller, never does. The work is never resubmitted.
+            return reply.model_copy(update={"joined": True})
         pending = Pending(request, future, ingress_user)
         try:
             queue = self.mode_queue if request.op == "mode" else self.queue
