@@ -74,6 +74,8 @@ async def test_cli_native_preview_explains_daemon_only_soc(
     output = capsys.readouterr().out
     assert "native SoC is only available inside the daemon" in output
     assert "SoC now            unavailable in this preview" in output
+    assert "Why this plan:" in output
+    assert "SoC is not trusted, so the plan's figures are hidden." in output
     assert "SoC measurement failed integrity check" not in caplog.text
     assert all(call.request.url.path != "/api/states/sensor.battery_soc" for call in states.calls)
     if kind == "native":
@@ -110,7 +112,9 @@ async def test_cli_addon_owned_preview_checks_rest_soc(
     output = capsys.readouterr().out
     assert "native SoC is only available inside the daemon" not in output
     if state == "unavailable":
-        assert "SoC now            0%  (untrusted:" in output
+        assert "SoC now            SoC sensor unavailable" in output
+        assert "SoC now            0%" not in output
+        assert "SoC is not trusted, so the plan's figures are hidden." in output
         assert "SoC measurement failed integrity check" in caplog.text
     else:
         assert "SoC now            42%\n" in output

@@ -267,6 +267,7 @@ def test_fixture_keys_match_real_routes(
             assert fixture.keys() == real.keys(), route
             if name == "plan":
                 assert fixture["timeline"].keys() == real["timeline"].keys()
+                assert fixture["timeline"]["why"].keys() == real["timeline"]["why"].keys()
             if name == "health":
                 for key in ("authority", "integration_link"):
                     assert fixture[key].keys() == real[key].keys()

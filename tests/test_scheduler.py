@@ -39,6 +39,7 @@ from ha_spark.energy.models import (
 )
 from ha_spark.energy.octopus import HappyHourBooking, HappyHourReading
 from ha_spark.energy.plan_run import PlanRun, StoredPlanRun, current_plan
+from ha_spark.energy.plan_view import build_plan_why
 from ha_spark.energy.scheduler import (
     SIGNAL_SAMPLE_INTERVAL,
     charge_current_changed,
@@ -438,7 +439,7 @@ def _patch_run_once_io(
         if isinstance(plan, Exception):
             raise plan
         return SimpleNamespace(
-            plan=plan,
+            plan=plan, why=build_plan_why(plan),
             inputs=SimpleNamespace(
                 ev_hold_charging=None, solar_slots=None, solar_slots_known=None,
                 geometry=None, now=None,
@@ -772,7 +773,7 @@ async def test_run_once_skips_unchanged_command_after_fresh_soc(
 
     async def fake_current_plan(_s: Settings, _rest: object, **_kw: object) -> object:
         return SimpleNamespace(
-            plan=current,
+            plan=current, why=build_plan_why(current),
             inputs=SimpleNamespace(
                 ev_hold_charging=None, solar_slots=None, solar_slots_known=None,
                 geometry=None, now=None,
@@ -826,7 +827,7 @@ async def test_run_once_retries_after_untrusted_previous_plan(
 
     async def fake_current_plan(_s: Settings, _rest: object, **_kw: object) -> object:
         return SimpleNamespace(
-            plan=current,
+            plan=current, why=build_plan_why(current),
             inputs=SimpleNamespace(
                 ev_hold_charging=None, solar_slots=None, solar_slots_known=None,
                 geometry=None, now=None,
@@ -3486,7 +3487,7 @@ async def test_run_once_reconciles_an_untrusted_plan_against_the_trusted_holds(
 
     async def fake_current_plan(_s: Settings, _rest: object, **_kw: object) -> object:
         return SimpleNamespace(
-            plan=current,
+            plan=current, why=build_plan_why(current),
             inputs=SimpleNamespace(
                 ev_hold_charging=None, solar_slots=None, solar_slots_known=None,
                 geometry=None, now=None,
@@ -4328,7 +4329,7 @@ async def test_run_once_applies_the_ev_hold_on_a_replan_tick(
 
     async def fake_current_plan(_s: Settings, _rest: object, **_kw: object) -> object:
         return SimpleNamespace(
-            plan=plan,
+            plan=plan, why=build_plan_why(plan),
             inputs=SimpleNamespace(
                 ev_hold_charging=True,
                 evidence_freshness={"ev_status": _fresh(datetime(2026, 6, 10, 12, 0, tzinfo=UTC))},
@@ -5251,7 +5252,7 @@ async def test_invalid_soc_never_blocks_the_ev_hold_switch_write(
 
     async def fake_current_plan(_s: Settings, _rest: object, **_kw: object) -> object:
         return SimpleNamespace(
-            plan=plan,
+            plan=plan, why=build_plan_why(plan),
             inputs=SimpleNamespace(
                 ev_hold_charging=True,
                 evidence_freshness={"ev_status": _fresh(at)},

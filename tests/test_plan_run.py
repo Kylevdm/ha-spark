@@ -92,15 +92,22 @@ async def test_multi_bank_plan_keeps_supported_limits_and_reports_preview(
     bank, = preview.effective_limits.banks
     assert bank.id == "bank" and bank.charge_a == 50
 
-    report = format_plan(plan, run.load_source, tz=run.tz)
+    assert run.why.limits_source == "native"
+    assert run.why.effective_limits is not None
+    assert run.why.effective_limits.charge_kw == pytest.approx(2.08)
+    why_preview = run.why.limits_preview
+    assert why_preview is not None
+    assert why_preview.limits_source == "preview"
+    assert why_preview.target_soc == preview.target_soc
+    assert why_preview.reason == reason
+    report = format_plan(plan, run.load_source, tz=run.tz, why=run.why)
     assert (
-        "  Preview limits     native (preview only): charge 2.60 kW DC; "
-        "discharge 3.25 kW; import 19.20 kW; site export 3.68 kW"
+        "    Preview limits: Native preview; charge 2.60 kW DC; "
+        "discharge 3.25 kW; import 19.20 kW; site export 3.68 kW."
     ) in report.splitlines()
-    assert f"  Preview target     {preview.target_soc:.0f}% (display only, not applied)" in (
-        report.splitlines()
-    )
-    assert f"  Limits             {reason}" in report.splitlines()
+    assert f"    Preview target: {preview.target_soc:.0f}% SoC." in report.splitlines()
+    assert "    The native preview is for display only; it is not applied." in report.splitlines()
+    assert f"    {reason}" in report.splitlines()
 
     # The single-bank preview is a projection, not permission to plan the whole topology.
     refused = compute_plan(run.inputs, run.cfg, run.schedule, topology=topology)

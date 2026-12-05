@@ -169,6 +169,15 @@ def test_render(
         if screen == "plan":
             page.get_by_text("Measured solar so far:", exact=False).wait_for()
             page.locator(".carbon-legend").wait_for()
+            page.get_by_role("heading", name="Why this plan", exact=True).wait_for()
+            page.get_by_role("heading", name="Forecast for this plan", exact=True).wait_for()
+            assert "saving" not in page.locator("main").inner_text().casefold()
+            if scenario == "why-untrusted":
+                assert page.locator(".why-answer-summary").inner_text() == (
+                    "SoC is not trusted, so the plan's figures are hidden."
+                )
+                assert "Target SoC" not in page.locator(".why-answer").inner_text()
+                assert "£" not in page.locator(".why-forecast").inner_text()
         elif screen == "settings":
             page.get_by_text("Last run ", exact=False).wait_for()
         else:
@@ -192,6 +201,17 @@ def test_render(
         shot = SHOTS / scenario / f"{screen}-{width}.png"
         shot.parent.mkdir(parents=True, exist_ok=True)
         page.screenshot(path=shot, full_page=True)
+        if screen == "plan":
+            page.get_by_text("Reasons behind this plan", exact=True).click()
+            reasons = page.locator(".why-reasons[open]")
+            reasons.wait_for()
+            if scenario == "why-export":
+                assert "post-event reserve" in reasons.inner_text()
+            if scenario == "native":
+                assert "The native preview is for display only; it is not applied." in (
+                    reasons.inner_text()
+                )
+            page.screenshot(path=shot.with_name(f"plan-reasons-{width}.png"), full_page=True)
         if (scenario, screen, width) == ("base", "plan", 1024):
             for boundary in (767, 768):
                 page.set_viewport_size({"width": boundary, "height": 900})

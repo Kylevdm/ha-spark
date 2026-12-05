@@ -43,7 +43,7 @@ async def build_grounding(settings: Settings, rest: HomeAssistantRest) -> str | 
         run = await current_plan(settings, rest, source=source)
         text = format_plan(
             run.plan, run.load_source, forecast_date=run.forecast.target_date,
-            tz=run.tz,
+            tz=run.tz, why=run.why,
         )
         if source.kind == "native":
             text += "\n" + NATIVE_PREVIEW_NOTE

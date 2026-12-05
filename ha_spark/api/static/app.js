@@ -4,7 +4,7 @@ import {HeaderStatus} from "./header.js";
 import {mountMode} from "./mode.js";
 import {Controls, OutcomeCard} from "./plan/controls.js";
 import {PlanParts} from "./plan/registry.js";
-import {number} from "./plan/axis.js";
+import {PlanForecast, WhyAnswer, WhyReasons} from "./plan/why.js";
 import {SettingsScreen} from "./settings.js";
 import {Statistics} from "./statistics.js";
 
@@ -70,26 +70,16 @@ function Plan({health}) {
         <${Controls} health=${health} reload=${() => setReloadCount(reloadCount + 1)}
             outcome=${outcome} onOutcome=${setOutcome}/>
         <${PlanParts} health=${health} timeline=${null}/></section>`;
-    const {headline, costs} = timeline;
+    const {headline, costs, why} = timeline;
     return html`<section>
         <h1>Plan</h1>
         <${Controls} health=${health} reload=${() => setReloadCount(reloadCount + 1)}
             outcome=${outcome} onOutcome=${setOutcome}/>
+        <${WhyAnswer} headline=${headline} why=${why}/>
         <p>Computed at <time datetime=${payload.generated_at}>${payload.generated_at}</time></p>
-        <dl class="plan-headline">
-            <div><dt>Battery SoC</dt><dd>${number(headline.soc_now, 0)} %</dd></div>
-            <div><dt>Target SoC</dt><dd>${number(headline.target_soc, 0)} %</dd></div>
-            <div><dt>Charge needed</dt><dd>${number(headline.required_kwh, 2)} kWh</dd></div>
-            <div><dt>Minimum SoC</dt><dd>${number(headline.min_soc, 0)} %</dd></div>
-            <div><dt>Battery capacity</dt><dd>${number(headline.capacity_kwh, 1)} kWh</dd></div>
-        </dl>
-        <dl class="plan-costs">
-            <div><dt>Planned cost</dt><dd>£ ${number(costs.planned, 2)}</dd></div>
-            <div><dt>Without battery</dt><dd>£ ${number(costs.baseline, 2)}</dd></div>
-            ${costs.export_revenue != null && costs.export_revenue !== 0 ? html`
-                <div><dt>Export revenue</dt><dd>£ ${number(costs.export_revenue, 2)}</dd></div>` : null}
-        </dl>
         <${PlanParts} health=${health} timeline=${timeline}/>
+        <${PlanForecast} costs=${costs} why=${why}/>
+        <${WhyReasons} why=${why}/>
     </section>`;
 }
 
