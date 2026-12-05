@@ -1,0 +1,1167 @@
+{
+  "plan": [],
+  "generated_at": "2026-01-16T12:00:00+00:00",
+  "timeline": {
+    "model": "slots",
+    "operating_mode": "observe",
+    "strategy": "deficit",
+    "headline": {
+      "soc_now": 30,
+      "target_soc": 38.0,
+      "required_kwh": 18.0,
+      "min_soc": 20.0,
+      "capacity_kwh": 100
+    },
+    "costs": {
+      "planned": 2.106,
+      "baseline": 9.264,
+      "export_revenue": null
+    },
+    "why": {
+      "summary": "The forecast shows a shortfall before the charge window.",
+      "soc_trusted": true,
+      "soc_reason": null,
+      "limits_source": "legacy",
+      "effective_limits": {
+        "charge_kw": 3.25,
+        "discharge_kw": 3.2,
+        "import_kw": 18.0,
+        "site_export_kw": 3.68
+      },
+      "inverter_allocations": [],
+      "limits_preview": {
+        "limits_source": "preview",
+        "effective_limits": {
+          "charge_kw": 2.6,
+          "discharge_kw": 3.25,
+          "import_kw": 19.2,
+          "site_export_kw": 3.68
+        },
+        "inverter_allocations": [
+          {
+            "inverter_id": "inv",
+            "charge_a": 50.0
+          }
+        ],
+        "target_soc": 35.6,
+        "reason": "planning across several banks or connections arrives with per-bank SoC",
+        "note": "The native preview is for display only; it is not applied."
+      },
+      "export_soc_needed_pct": null,
+      "export_soc_needed_at": null,
+      "export_skips": [],
+      "pre_window_drain_kwh": 11.5,
+      "dispatch_ev_kwh": null,
+      "shortfall_before_window_kwh": 1.5,
+      "shortfall_after_window_kwh": null,
+      "run_out_before_window_at": "2026-01-16T22:00:00+00:00",
+      "run_out_after_window_at": null,
+      "forecast_note": "These figures are forecasts for the plan horizon, not measured costs.",
+      "forecast_sentence": "Forecast for this plan: £2.11 (£9.26 without battery).",
+      "reasons": [
+        {
+          "code": "effective_limits",
+          "sentence": "Effective limits: Legacy settings; charge 3.25 kW DC; discharge 3.20 kW; import 18.00 kW; site export 3.68 kW."
+        },
+        {
+          "code": "limits_preview",
+          "sentence": "The native preview is for display only; it is not applied."
+        },
+        {
+          "code": "preview_limits",
+          "sentence": "Preview limits: Native preview; charge 2.60 kW DC; discharge 3.25 kW; import 19.20 kW; site export 3.68 kW."
+        },
+        {
+          "code": "preview_allocation",
+          "sentence": "Preview charge allocation: inv 50 A."
+        },
+        {
+          "code": "preview_target",
+          "sentence": "Preview target: 36% SoC."
+        },
+        {
+          "code": "preview_reason",
+          "sentence": "planning across several banks or connections arrives with per-bank SoC"
+        },
+        {
+          "code": "charge_target",
+          "sentence": "Charge the house battery with 18.00 kWh to reach 38% SoC."
+        },
+        {
+          "code": "pre_window_drain_kwh",
+          "sentence": "Expected drain before charging: 11.50 kWh; net usable energy at the window start: -1.50 kWh."
+        },
+        {
+          "code": "shortfall_before_window",
+          "sentence": "The battery is forecast to reach minimum SoC at 22:00 before the charge window. Forecast shortfall before the charge window: 1.50 kWh."
+        }
+      ],
+      "annotations": [
+        {
+          "at": "2026-01-16T22:00:00+00:00",
+          "code": "shortfall_before_window",
+          "sentence": "The battery is forecast to reach minimum SoC at 22:00 before the charge window. Forecast shortfall before the charge window: 1.50 kWh."
+        },
+        {
+          "at": "2026-01-16T23:30:00+00:00",
+          "code": "charge_target",
+          "sentence": "Charge the house battery with 18.00 kWh to reach 38% SoC."
+        },
+        {
+          "at": "2026-01-16T23:30:00+00:00",
+          "code": "pre_window_drain_kwh",
+          "sentence": "Expected drain before charging: 11.50 kWh; net usable energy at the window start: -1.50 kWh."
+        }
+      ]
+    },
+    "lines": [
+      {
+        "kind": "reserve",
+        "start": "2026-01-16T12:00:00+00:00",
+        "end": "2026-01-16T23:30:00+00:00",
+        "text": "Reserving 11.50 kWh to cover forecast house load until the 23:30 charge window. A 1.50 kWh shortfall will be imported before the charge window.",
+        "kwh": 11.5
+      },
+      {
+        "kind": "reserve",
+        "start": "2026-01-16T12:00:00+00:00",
+        "end": "2026-01-17T23:30:00+00:00",
+        "text": "Reserving 18.00 kWh to cover forecast house load through the planning horizon because no later cheap slot appears in the horizon.",
+        "kwh": 18.0
+      },
+      {
+        "kind": "charge",
+        "start": "2026-01-16T23:30:00+00:00",
+        "end": "2026-01-17T05:30:00+00:00",
+        "text": "Charge the house battery with 18.00 kWh to reach 38% SoC.",
+        "kwh": 18.0
+      }
+    ],
+    "horizon_start": "2026-01-16T12:00:00+00:00",
+    "today_start": "2026-01-16T00:00:00+00:00",
+    "slot_minutes": 30,
+    "now": "2026-01-16T12:00:00+00:00",
+    "slots": [
+      {
+        "start": "2026-01-16T12:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-16T12:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-16T13:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-16T13:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-16T14:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-16T14:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-16T15:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-16T15:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-16T16:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-16T16:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-16T17:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-16T17:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-16T18:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-16T18:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-16T19:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-16T19:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-16T20:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-16T20:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-16T21:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-16T21:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-16T22:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-16T22:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-16T23:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-16T23:30:00+00:00",
+        "import_price": 0.069,
+        "export_price": 0.0,
+        "cheap_frac": 1.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": [
+          "charge"
+        ]
+      },
+      {
+        "start": "2026-01-17T00:00:00+00:00",
+        "import_price": 0.069,
+        "export_price": 0.0,
+        "cheap_frac": 1.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": [
+          "charge"
+        ]
+      },
+      {
+        "start": "2026-01-17T00:30:00+00:00",
+        "import_price": 0.069,
+        "export_price": 0.0,
+        "cheap_frac": 1.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": [
+          "charge"
+        ]
+      },
+      {
+        "start": "2026-01-17T01:00:00+00:00",
+        "import_price": 0.069,
+        "export_price": 0.0,
+        "cheap_frac": 1.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": [
+          "charge"
+        ]
+      },
+      {
+        "start": "2026-01-17T01:30:00+00:00",
+        "import_price": 0.069,
+        "export_price": 0.0,
+        "cheap_frac": 1.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": [
+          "charge"
+        ]
+      },
+      {
+        "start": "2026-01-17T02:00:00+00:00",
+        "import_price": 0.069,
+        "export_price": 0.0,
+        "cheap_frac": 1.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": [
+          "charge"
+        ]
+      },
+      {
+        "start": "2026-01-17T02:30:00+00:00",
+        "import_price": 0.069,
+        "export_price": 0.0,
+        "cheap_frac": 1.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": [
+          "charge"
+        ]
+      },
+      {
+        "start": "2026-01-17T03:00:00+00:00",
+        "import_price": 0.069,
+        "export_price": 0.0,
+        "cheap_frac": 1.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": [
+          "charge"
+        ]
+      },
+      {
+        "start": "2026-01-17T03:30:00+00:00",
+        "import_price": 0.069,
+        "export_price": 0.0,
+        "cheap_frac": 1.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": [
+          "charge"
+        ]
+      },
+      {
+        "start": "2026-01-17T04:00:00+00:00",
+        "import_price": 0.069,
+        "export_price": 0.0,
+        "cheap_frac": 1.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": [
+          "charge"
+        ]
+      },
+      {
+        "start": "2026-01-17T04:30:00+00:00",
+        "import_price": 0.069,
+        "export_price": 0.0,
+        "cheap_frac": 1.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": [
+          "charge"
+        ]
+      },
+      {
+        "start": "2026-01-17T05:00:00+00:00",
+        "import_price": 0.069,
+        "export_price": 0.0,
+        "cheap_frac": 1.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": [
+          "charge"
+        ]
+      },
+      {
+        "start": "2026-01-17T05:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-17T06:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-17T06:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-17T07:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-17T07:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-17T08:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-17T08:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-17T09:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-17T09:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-17T10:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-17T10:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-17T11:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-17T11:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-17T12:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-17T12:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-17T13:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-17T13:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-17T14:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-17T14:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-17T15:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-17T15:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-17T16:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-17T16:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-17T17:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-17T17:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-17T18:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-17T18:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-17T19:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-17T19:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-17T20:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-17T20:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-17T21:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-17T21:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-17T22:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-17T22:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2026-01-17T23:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.5,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      }
+    ],
+    "soc": [
+      {
+        "at": "2026-01-16T12:00:00+00:00",
+        "soc_pct": 30
+      },
+      {
+        "at": "2026-01-16T12:30:00+00:00",
+        "soc_pct": 29.5
+      },
+      {
+        "at": "2026-01-16T13:00:00+00:00",
+        "soc_pct": 29.0
+      },
+      {
+        "at": "2026-01-16T13:30:00+00:00",
+        "soc_pct": 28.5
+      },
+      {
+        "at": "2026-01-16T14:00:00+00:00",
+        "soc_pct": 28.0
+      },
+      {
+        "at": "2026-01-16T14:30:00+00:00",
+        "soc_pct": 27.5
+      },
+      {
+        "at": "2026-01-16T15:00:00+00:00",
+        "soc_pct": 27.0
+      },
+      {
+        "at": "2026-01-16T15:30:00+00:00",
+        "soc_pct": 26.5
+      },
+      {
+        "at": "2026-01-16T16:00:00+00:00",
+        "soc_pct": 26.0
+      },
+      {
+        "at": "2026-01-16T16:30:00+00:00",
+        "soc_pct": 25.5
+      },
+      {
+        "at": "2026-01-16T17:00:00+00:00",
+        "soc_pct": 25.0
+      },
+      {
+        "at": "2026-01-16T17:30:00+00:00",
+        "soc_pct": 24.5
+      },
+      {
+        "at": "2026-01-16T18:00:00+00:00",
+        "soc_pct": 24.0
+      },
+      {
+        "at": "2026-01-16T18:30:00+00:00",
+        "soc_pct": 23.5
+      },
+      {
+        "at": "2026-01-16T19:00:00+00:00",
+        "soc_pct": 23.0
+      },
+      {
+        "at": "2026-01-16T19:30:00+00:00",
+        "soc_pct": 22.5
+      },
+      {
+        "at": "2026-01-16T20:00:00+00:00",
+        "soc_pct": 22.0
+      },
+      {
+        "at": "2026-01-16T20:30:00+00:00",
+        "soc_pct": 21.5
+      },
+      {
+        "at": "2026-01-16T21:00:00+00:00",
+        "soc_pct": 21.0
+      },
+      {
+        "at": "2026-01-16T21:30:00+00:00",
+        "soc_pct": 20.5
+      },
+      {
+        "at": "2026-01-16T22:00:00+00:00",
+        "soc_pct": 20.0
+      },
+      {
+        "at": "2026-01-16T22:30:00+00:00",
+        "soc_pct": 20.0
+      },
+      {
+        "at": "2026-01-16T23:00:00+00:00",
+        "soc_pct": 20.0
+      },
+      {
+        "at": "2026-01-16T23:30:00+00:00",
+        "soc_pct": 20.0
+      },
+      {
+        "at": "2026-01-17T00:00:00+00:00",
+        "soc_pct": 21.5
+      },
+      {
+        "at": "2026-01-17T00:30:00+00:00",
+        "soc_pct": 23.0
+      },
+      {
+        "at": "2026-01-17T01:00:00+00:00",
+        "soc_pct": 24.5
+      },
+      {
+        "at": "2026-01-17T01:30:00+00:00",
+        "soc_pct": 26.0
+      },
+      {
+        "at": "2026-01-17T02:00:00+00:00",
+        "soc_pct": 27.5
+      },
+      {
+        "at": "2026-01-17T02:30:00+00:00",
+        "soc_pct": 29.0
+      },
+      {
+        "at": "2026-01-17T03:00:00+00:00",
+        "soc_pct": 30.5
+      },
+      {
+        "at": "2026-01-17T03:30:00+00:00",
+        "soc_pct": 32.0
+      },
+      {
+        "at": "2026-01-17T04:00:00+00:00",
+        "soc_pct": 33.5
+      },
+      {
+        "at": "2026-01-17T04:30:00+00:00",
+        "soc_pct": 35.0
+      },
+      {
+        "at": "2026-01-17T05:00:00+00:00",
+        "soc_pct": 36.5
+      },
+      {
+        "at": "2026-01-17T05:30:00+00:00",
+        "soc_pct": 38.0
+      },
+      {
+        "at": "2026-01-17T06:00:00+00:00",
+        "soc_pct": 37.5
+      },
+      {
+        "at": "2026-01-17T06:30:00+00:00",
+        "soc_pct": 37.0
+      },
+      {
+        "at": "2026-01-17T07:00:00+00:00",
+        "soc_pct": 36.5
+      },
+      {
+        "at": "2026-01-17T07:30:00+00:00",
+        "soc_pct": 36.0
+      },
+      {
+        "at": "2026-01-17T08:00:00+00:00",
+        "soc_pct": 35.5
+      },
+      {
+        "at": "2026-01-17T08:30:00+00:00",
+        "soc_pct": 35.0
+      },
+      {
+        "at": "2026-01-17T09:00:00+00:00",
+        "soc_pct": 34.5
+      },
+      {
+        "at": "2026-01-17T09:30:00+00:00",
+        "soc_pct": 34.0
+      },
+      {
+        "at": "2026-01-17T10:00:00+00:00",
+        "soc_pct": 33.5
+      },
+      {
+        "at": "2026-01-17T10:30:00+00:00",
+        "soc_pct": 33.0
+      },
+      {
+        "at": "2026-01-17T11:00:00+00:00",
+        "soc_pct": 32.5
+      },
+      {
+        "at": "2026-01-17T11:30:00+00:00",
+        "soc_pct": 32.0
+      },
+      {
+        "at": "2026-01-17T12:00:00+00:00",
+        "soc_pct": 31.5
+      },
+      {
+        "at": "2026-01-17T12:30:00+00:00",
+        "soc_pct": 31.0
+      },
+      {
+        "at": "2026-01-17T13:00:00+00:00",
+        "soc_pct": 30.5
+      },
+      {
+        "at": "2026-01-17T13:30:00+00:00",
+        "soc_pct": 30.0
+      },
+      {
+        "at": "2026-01-17T14:00:00+00:00",
+        "soc_pct": 29.5
+      },
+      {
+        "at": "2026-01-17T14:30:00+00:00",
+        "soc_pct": 29.0
+      },
+      {
+        "at": "2026-01-17T15:00:00+00:00",
+        "soc_pct": 28.5
+      },
+      {
+        "at": "2026-01-17T15:30:00+00:00",
+        "soc_pct": 28.0
+      },
+      {
+        "at": "2026-01-17T16:00:00+00:00",
+        "soc_pct": 27.5
+      },
+      {
+        "at": "2026-01-17T16:30:00+00:00",
+        "soc_pct": 27.0
+      },
+      {
+        "at": "2026-01-17T17:00:00+00:00",
+        "soc_pct": 26.5
+      },
+      {
+        "at": "2026-01-17T17:30:00+00:00",
+        "soc_pct": 26.0
+      },
+      {
+        "at": "2026-01-17T18:00:00+00:00",
+        "soc_pct": 25.5
+      },
+      {
+        "at": "2026-01-17T18:30:00+00:00",
+        "soc_pct": 25.0
+      },
+      {
+        "at": "2026-01-17T19:00:00+00:00",
+        "soc_pct": 24.5
+      },
+      {
+        "at": "2026-01-17T19:30:00+00:00",
+        "soc_pct": 24.0
+      },
+      {
+        "at": "2026-01-17T20:00:00+00:00",
+        "soc_pct": 23.5
+      },
+      {
+        "at": "2026-01-17T20:30:00+00:00",
+        "soc_pct": 23.0
+      },
+      {
+        "at": "2026-01-17T21:00:00+00:00",
+        "soc_pct": 22.5
+      },
+      {
+        "at": "2026-01-17T21:30:00+00:00",
+        "soc_pct": 22.0
+      },
+      {
+        "at": "2026-01-17T22:00:00+00:00",
+        "soc_pct": 21.5
+      },
+      {
+        "at": "2026-01-17T22:30:00+00:00",
+        "soc_pct": 21.0
+      },
+      {
+        "at": "2026-01-17T23:00:00+00:00",
+        "soc_pct": 20.5
+      }
+    ]
+  }
+}

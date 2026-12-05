@@ -202,18 +202,18 @@ def test_render(
         shot.parent.mkdir(parents=True, exist_ok=True)
         page.screenshot(path=shot, full_page=True)
         if screen == "plan":
-            page.get_by_text("Reasons behind this plan", exact=True).click()
-            reasons = page.locator(".why-reasons[open]")
-            reasons.wait_for()
+            page.get_by_role("button", name="Ledger", exact=True).click()
+            ledger = page.locator(".why-ledger")
+            ledger.wait_for()
             if scenario == "why-export":
-                assert "post-event reserve" in reasons.inner_text()
-            if scenario == "native":
+                assert "post-event reserve" in ledger.inner_text()
+            if scenario in {"native", "why-preview"}:
                 assert "The native preview is for display only; it is not applied." in (
-                    reasons.inner_text()
+                    ledger.inner_text()
                 )
-            page.screenshot(path=shot.with_name(f"plan-reasons-{width}.png"), full_page=True)
+            page.screenshot(path=shot.with_name(f"plan-ledger-{width}.png"), full_page=True)
         if (scenario, screen, width) == ("base", "plan", 1024):
-            # Opening Reasons above scrolls the page; the layout check measures from the top.
+            # Switching views can scroll the page; the layout check measures from the top.
             page.evaluate("window.scrollTo(0, 0)")
             for boundary in (767, 768):
                 page.set_viewport_size({"width": boundary, "height": 900})

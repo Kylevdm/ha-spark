@@ -1,4 +1,5 @@
-import {html, useState} from "../vendor/htm-3.1.1-preact-standalone.module.js";
+import {html, useState, useRef, useLayoutEffect}
+    from "../vendor/htm-3.1.1-preact-standalone.module.js";
 import {ActionLanes, SolarLane} from "./lanes.js";
 import {bandClass} from "./carbon.js";
 import {SocLane} from "./soc.js";
@@ -38,15 +39,71 @@ export function SlotGridLines({grid, labels, top, bottom, labelY}) {
     });
 }
 
-export function Axis({timeline, selectedLine, history, carbon}) {
+// Floor on the chart's household slot grid, not on the browser's wall clock.
+export function floorSlot(now, start, duration) {
+    return start + Math.floor((now - start) / duration) * duration;
+}
+
+function WhyMarkers({markers, grid, start, end}) {
+    const {annotations, selectedAnnotation, selectAnnotation} = markers;
+    const rowEnds = [];
+    return annotations.map((annotation, i) => {
+        const at = Date.parse(annotation.at);
+        if (!(at >= start && at <= end)) return null;
+        const x = grid.xMs(at);
+        // Stagger overlapping badges without moving their time anchors.
+        const freeRow = rowEnds.findIndex(last => x - last >= 22);
+        const row = freeRow < 0 ? rowEnds.length : freeRow;
+        rowEnds[row] = x;
+        const y = 36 + row * 24;
+        const select = () => selectAnnotation(i);
+        return html`<g key=${i} class="why-chart-marker" data-annotation=${i}
+            role="button" tabindex="0" aria-pressed=${selectedAnnotation === i}
+            aria-labelledby=${`why-annotation-${i}`} onClick=${select} onKeyDown=${event => {
+                if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    select();
+                }
+            }}>
+            <line x1=${x} x2=${x} y1=${y} y2="675"/>
+            <circle cx=${x + 10} cy=${y} r="10"/>
+            <text x=${x + 10} y=${y} text-anchor="middle" dominant-baseline="central">${i + 1}</text>
+        </g>`;
+    });
+}
+
+export function Axis({timeline, selectedLine, history, carbon, markers}) {
     const [selected, setSelected] = useState(null);
+    const scroll = useRef(null);
     const slots = timeline.slots;
-    if (!slots?.length) return null;
     const horizon = Date.parse(timeline.horizon_start);
     const today = Date.parse(timeline.today_start);
     const start = today < horizon ? today : horizon;
     const duration = timeline.slot_minutes * 60000;
-    const end = Date.parse(slots[slots.length - 1].start) + duration;
+    const end = Date.parse(slots?.at(-1)?.start) + duration;
+    const anchor = markers ? floorSlot(Date.parse(timeline.now), start, duration) : null;
+    useLayoutEffect(() => {
+        const scroller = scroll.current;
+        if (!scroller || anchor == null || !(anchor >= start && anchor < end)) return;
+        const phone = window.matchMedia("(width < 48rem)");
+        let previous = null;
+        function updatePosition() {
+            if (phone.matches) {
+                previous = scroller.scrollLeft;
+                scroller.scrollLeft = slotGrid(start, end, duration).xMs(anchor);
+            } else if (previous != null) {
+                scroller.scrollLeft = previous;
+                previous = null;
+            }
+        }
+        updatePosition();
+        phone.addEventListener("change", updatePosition);
+        return () => {
+            phone.removeEventListener("change", updatePosition);
+            if (previous != null) scroller.scrollLeft = previous;
+        };
+    }, [anchor, start, end, duration]);
+    if (!slots?.length) return null;
     const grid = slotGrid(start, end, duration);
     const {width, left, right, xMs, x, slotWidth, cells} = grid;
     const labels = new Map([...(history?.buckets ?? []), ...slots]
@@ -58,7 +115,7 @@ export function Axis({timeline, selectedLine, history, carbon}) {
         Date.parse(point.at) === Date.parse(detail.start))?.soc_pct : null;
     return html`<section aria-label="Plan timeline">
         <p>Household clock · select a half-hour for its numbers</p>
-        <div class="chart-scroll" tabindex="0" aria-label="Scrollable plan chart">
+        <div ref=${scroll} class="chart-scroll" tabindex="0" aria-label="Scrollable plan chart">
             <svg viewBox=${`0 0 ${width} 730`} width=${width} height="730"
                  role="group" aria-label="Half-hour plan forecast">
                 <${SlotGridLines} grid=${grid} labels=${labels} top=${35} bottom=${675} labelY=${695}/>
@@ -104,6 +161,8 @@ export function Axis({timeline, selectedLine, history, carbon}) {
                             setSelected(i);
                         }
                     }}><title>${clock(slot.start)}</title></rect>`)}
+                ${markers && html`<${WhyMarkers} markers=${markers} grid=${grid}
+                    start=${start} end=${end}/>`}
             </svg>
         </div>
         ${detail ? html`<section class="slot-details" aria-live="polite">

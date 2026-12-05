@@ -4,7 +4,7 @@ import {HeaderStatus} from "./header.js";
 import {Mode} from "./mode.js";
 import {Controls, OutcomeCard} from "./plan/controls.js";
 import {PlanParts} from "./plan/registry.js";
-import {PlanForecast, WhyAnswer, WhyReasons} from "./plan/why.js";
+import {PlanForecast, WhyAnswer, WhyLedger, WhyTimeline, WhyToggle} from "./plan/why.js";
 import {SettingsScreen} from "./settings.js";
 import {Statistics} from "./statistics.js";
 
@@ -19,6 +19,8 @@ function Plan({health}) {
     const [payload, setPayload] = useState(null);
     const [failed, setFailed] = useState(false);
     const [reloadCount, setReloadCount] = useState(0);
+    const [whyView, setWhyView] = useState("Answer");
+    const [selectedAnnotation, selectAnnotation] = useState(null);
     // #639: the replan outcome lives here, not in Controls, so the plan
     // reload after a replan (which unmounts Controls) never loses it.
     const [outcome, setOutcome] = useState(null);
@@ -28,6 +30,7 @@ function Plan({health}) {
         let active = true;
         setPayload(null);
         setFailed(false);
+        selectAnnotation(null);
         async function load() {
             try {
                 const response = await fetch("api/plan", {cache: "no-store"});
@@ -64,15 +67,31 @@ function Plan({health}) {
             outcome=${outcome} onOutcome=${setOutcome}/>
         <${PlanParts} health=${health} timeline=${null}/></section>`;
     const {headline, costs, why} = timeline;
-    return html`<section>
+    const annotations = why?.annotations ?? [];
+    const annotated = whyView === "Timeline";
+    const ledger = whyView === "Ledger";
+    const markers = annotated ? {annotations, selectedAnnotation, selectAnnotation} : null;
+    function selectView(view) {
+        if (view === whyView) return;
+        setWhyView(view);
+        selectAnnotation(null);
+    }
+    return html`<section class=${ledger ? "plan-with-ledger" : null}>
         <h1>Plan</h1>
         <${Controls} health=${health} reload=${() => setReloadCount(reloadCount + 1)}
             outcome=${outcome} onOutcome=${setOutcome}/>
-        <${WhyAnswer} headline=${headline} why=${why}/>
+        <section class=${whyView === "Answer" ? "why-answer" : "why-view"}
+                 aria-labelledby="why-heading">
+            <h2 id="why-heading">Why this plan</h2>
+            <${WhyToggle} view=${whyView} selectView=${selectView}/>
+            ${whyView === "Answer" && why && html`<${WhyAnswer} headline=${headline} why=${why}/>`}
+            ${annotated && html`<${WhyTimeline} annotations=${annotations}
+                selected=${selectedAnnotation} select=${selectAnnotation}/>`}
+        </section>
         <p>Computed at <time datetime=${payload.generated_at}>${payload.generated_at}</time></p>
-        <${PlanParts} health=${health} timeline=${timeline}/>
-        <${PlanForecast} costs=${costs} why=${why}/>
-        <${WhyReasons} why=${why}/>
+        <${PlanParts} health=${health} timeline=${timeline} markers=${markers}
+            chartAside=${ledger ? html`<${WhyLedger} why=${why}/>` : null}/>
+        ${why && html`<${PlanForecast} costs=${costs} why=${why}/>`}
     </section>`;
 }
 

@@ -1,6 +1,6 @@
-// Answer view. The plan supplies every explanatory sentence.
+// Why views. The plan supplies every explanatory sentence.
 import {html} from "../vendor/htm-3.1.1-preact-standalone.module.js";
-import {number} from "./axis.js";
+import {clock, number} from "./axis.js";
 
 const LIMITS_SOURCE_WORDS = {
     legacy: "Legacy settings",
@@ -14,11 +14,45 @@ export function limitsSourceWords(code) {
         ? LIMITS_SOURCE_WORDS[code] : LIMITS_SOURCE_WORDS.other;
 }
 
+const REASON_WORDS = {
+    effective_limits: "Effective limits",
+    inverter_allocations: "Charging allocation",
+    limits_reason: "Charging limit",
+    hardware_limit_reason: "Hardware limit",
+    reserve_limit_reason: "Reserve limit",
+    reserve_advisory: "Reserve advisory",
+    limits_preview: "Native preview",
+    preview_limits: "Preview limits",
+    preview_allocation: "Preview allocation",
+    preview_target: "Preview target",
+    preview_reason: "Preview reason",
+    charge_target: "Charge target",
+    export_funding: "Export funding",
+    export_soc_needed: "Export SoC needed",
+    export_skips: "Skipped export",
+    pre_window_drain_kwh: "Drain before charging",
+    shortfall_before_window: "Shortfall before charging",
+    shortfall_after_window: "Shortfall after charging",
+    soc_masked: "SoC not trusted",
+    dispatch_ev_kwh: "EV dispatch energy",
+    other: "Other reason",
+};
+
+export function reasonWords(code) {
+    return Object.hasOwn(REASON_WORDS, code) ? REASON_WORDS[code] : REASON_WORDS.other;
+}
+
+export function WhyToggle({view, selectView}) {
+    return html`<div class="why-toggle" role="group" aria-label="Why this plan views">
+        ${["Answer", "Timeline", "Ledger"].map(label => html`<button type="button" key=${label}
+            aria-pressed=${view === label} onClick=${() => selectView(label)}>${label}</button>`)}
+    </div>`;
+}
+
 const gbp = value => `£${number(value, 2)}`;
 
 export function WhyAnswer({headline, why}) {
-    return html`<section class="why-answer" aria-labelledby="why-heading">
-        <h2 id="why-heading">Why this plan</h2>
+    return html`
         <p class="why-answer-summary">${why.summary}</p>
         ${why.soc_reason && html`<p class="why-note">${why.soc_reason}</p>`}
         <dl class="why-vitals">
@@ -28,8 +62,7 @@ export function WhyAnswer({headline, why}) {
                 <div><dt>Target SoC</dt><dd>${number(headline.target_soc, 0)} %</dd></div>`}
             <div><dt>Minimum SoC</dt><dd>${number(headline.min_soc, 0)} %</dd></div>
             <div><dt>Capacity</dt><dd>${number(headline.capacity_kwh, 1)} kWh</dd></div>
-        </dl>
-    </section>`;
+        </dl>`;
 }
 
 export function PlanForecast({costs, why}) {
@@ -42,14 +75,30 @@ export function PlanForecast({costs, why}) {
     </section>`;
 }
 
-export function WhyReasons({why}) {
-    return html`<details class="why-reasons">
-        <summary>Reasons behind this plan</summary>
-        <div>
-            <p><strong>Limits used:</strong> ${limitsSourceWords(why.limits_source)}</p>
-            ${why.reasons.length > 0 && html`<ul>
-                ${why.reasons.map(reason => html`<li>${reason.sentence}</li>`)}
-            </ul>`}
-        </div>
-    </details>`;
+export function WhyTimeline({annotations, selected, select}) {
+    return html`<section class="why-timeline" aria-label="Timeline annotations">
+        <ol class="why-annotations" role="list">
+            ${annotations.map((annotation, i) => html`<li key=${i}>
+                <button id=${`why-annotation-${i}`} type="button"
+                        aria-pressed=${selected === i} onClick=${() => select(i)}>
+                    <span class="why-badge">${i + 1}</span>
+                    <strong>${reasonWords(annotation.code)}</strong>
+                    <time datetime=${annotation.at}>${clock(annotation.at)}</time>
+                    <span class="why-annotation-sentence">${annotation.sentence}</span>
+                </button>
+            </li>`)}
+        </ol>
+    </section>`;
+}
+
+export function WhyLedger({why}) {
+    return html`<section class="why-ledger" aria-labelledby="why-ledger-heading">
+        <h2 id="why-ledger-heading">Decision ledger</h2>
+        <p><strong>Limits used:</strong> ${limitsSourceWords(why?.limits_source)}</p>
+        ${why?.limits_preview && html`<p><strong>Limits preview:</strong> ${
+            limitsSourceWords(why.limits_preview.limits_source)}</p>`}
+        <ul>${(why?.reasons ?? []).map((reason, i) => html`<li key=${i}>
+            <strong>${reasonWords(reason.code)}</strong><p>${reason.sentence}</p>
+        </li>`)}</ul>
+    </section>`;
 }
