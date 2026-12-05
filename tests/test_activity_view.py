@@ -53,8 +53,10 @@ def axle(at: datetime = START - timedelta(minutes=30)) -> AxleEvent:
 
 @pytest.mark.parametrize(("export_kw", "fraction", "current", "held", "ask"), [
     (3, 1, 24, True, "export"), (0, 0.5, 24, True, "charge"), (0, 1, 24, False, "charge"),
-    (0, 1, None, True, "hold"), (0, 0, 24, True, "hold"), (0, 0, 24, False, "none"),
-    (0, 1, None, False, "none"), (0, 1, 0, False, "none"), (0, 1, -1, False, "none"),
+    (0, 1, None, True, "charge_unrecorded"), (0, 0, 24, True, "hold"), (0, 0, 24, False, "none"),
+    (0, 1, None, False, "charge_unrecorded"), (0, 1, 0, False, "none"), (0, 1, -1, False, "none"),
+    (3, 1, None, True, "export"), (0, 0, None, False, "none"), (0, 0, None, True, "hold"),
+    (0, 1, 0, True, "hold"), (0, 1, -1, True, "hold"),
 ])
 def test_slot_allowlist_and_ask(export_kw, fraction, current, held, ask):
     view = slot_payload(slot(export_kw=export_kw, charge_window_fraction=fraction,

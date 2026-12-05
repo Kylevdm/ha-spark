@@ -27,6 +27,9 @@ def assert_plan_asks(scope, payload):
         assert mode in words
         assert ("Nothing was written" in words) == (mode == "Observe")
         assert ("Hold not recorded" in words) == (slot["hold_state"] == "unknown")
+        assert ("Charge rate not recorded" in words) == (slot["ask"] == "charge_unrecorded")
+        if slot["ask"] == "charge_unrecorded":
+            assert " A" not in words and "No change" not in words
 
 
 @pytest.mark.parametrize("preview_origin", [
@@ -66,6 +69,16 @@ def test_activity_glance_spine_and_filters(browser, preview_origin, width):
             scenario in {"activity-noaxle", "activity-fresh"}
         )
         assert ("Nothing recorded this day." in summary) == (scenario == "activity-empty")
+        unrecorded = int(scenario == "base")
+        assert ("1 half-hour with charge rate not recorded" in summary) == bool(unrecorded)
+        assert "0 half-hours with charge rate not recorded" not in summary
+        ribbon = glance.locator(".activity-ribbon")
+        assert ribbon.locator(".is-charge-unrecorded").count() == unrecorded
+        if unrecorded:
+            background = "cell => getComputedStyle(cell).backgroundColor"
+            tone = ribbon.locator(".is-charge-unrecorded").evaluate(background)
+            assert tone != ribbon.locator(".is-charge").first.evaluate(background)
+            assert tone != ribbon.locator(".is-none").first.evaluate(background)
         assert glance.locator('[data-kind="plan"]').count() == 0
         if width > 1024:
             assert spine.is_visible() and not toggle.is_visible()

@@ -35,8 +35,14 @@ def _aware(instant: datetime) -> datetime:
 
 
 def slot_payload(row: SlotRecord, tz: ZoneInfo) -> dict[str, JsonValue]:
+    """Project a slot's ask: export, charge, charge_unrecorded, hold, or none.
+
+    An in-window ask with no recorded current is charge_unrecorded, not a zero rate.
+    """
     if row.export_kw > 0:
         ask = "export"
+    elif row.charge_window_fraction > 0 and row.charge_current_a is None:
+        ask = "charge_unrecorded"
     elif (row.charge_window_fraction > 0 and row.charge_current_a is not None
           and row.charge_current_a > 0):
         ask = "charge"
