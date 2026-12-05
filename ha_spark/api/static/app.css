@@ -177,7 +177,7 @@ dialog { max-width: min(36rem, 95vw); background: var(--surface); color: var(--t
 }
 
 /* Plan: Why this plan (Answer view) */
-.why-answer, .why-forecast, .why-reasons {
+.why-answer, .why-forecast {
     margin: 1rem 0;
     border: 1px solid var(--border);
     border-radius: .65rem;
@@ -193,7 +193,83 @@ dialog { max-width: min(36rem, 95vw); background: var(--surface); color: var(--t
 .why-vitals dd { margin: .2rem 0 0; font-weight: 600; }
 .why-forecast p, .why-note { margin: .35rem 0 0; }
 .why-forecast-amount { font-size: 1.9rem; font-weight: 700; }
-.why-reasons summary { padding: .85rem 1rem; cursor: pointer; font-weight: 600; }
-.why-reasons summary::marker { color: var(--accent); }
-.why-reasons > div { padding: 0 1rem .85rem; overflow-wrap: anywhere; }
-.why-reasons li + li { margin-top: .35rem; }
+
+/* #855: Why views */
+.why-view, .why-ledger {
+    margin: 1rem 0;
+    padding: clamp(.75rem, 2vw, 1.25rem);
+    border: 1px solid var(--border);
+    border-radius: .65rem;
+    background: var(--surface);
+    overflow-wrap: anywhere;
+}
+.why-view h2, .why-ledger h2 { margin: 0 0 .45rem; font-size: 1rem; }
+.why-toggle { display: flex; flex-wrap: wrap; gap: .4rem; margin: 0 0 .65rem; }
+.why-view .why-toggle:last-child { margin-bottom: 0; }
+.why-toggle button, .why-annotations button {
+    margin: 0;
+    color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: .35rem;
+}
+.why-toggle button[aria-pressed="true"], .why-annotations button[aria-pressed="true"] {
+    border-color: var(--accent);
+    background: var(--background);
+    box-shadow: inset 0 0 0 1px var(--accent);
+}
+.why-annotations { list-style: none; padding: 0; margin: 0; }
+.why-annotations li + li { margin-top: .4rem; }
+.why-annotations button {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: .25rem .5rem;
+    text-align: start;
+    font: inherit;
+}
+.why-annotations time { color: var(--muted); font-size: .875rem; }
+.why-annotation-sentence { flex-basis: 100%; }
+.why-badge {
+    display: inline-grid;
+    place-items: center;
+    min-width: 1.35rem;
+    min-height: 1.35rem;
+    border-radius: 50%;
+    background: var(--accent);
+    color: var(--surface);
+    font-weight: bold;
+}
+.why-chart-marker { cursor: pointer; }
+.why-chart-marker line { stroke: var(--accent); stroke-dasharray: 2 3; pointer-events: none; }
+.why-chart-marker circle { fill: var(--surface); stroke: var(--accent); }
+.why-chart-marker text { fill: var(--text); font-weight: bold; pointer-events: none; }
+.why-chart-marker[aria-pressed="true"] circle { fill: var(--accent); }
+.why-chart-marker[aria-pressed="true"] text { fill: var(--surface); }
+.why-chart-marker:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.why-chart-marker:focus-visible circle, .why-chart-marker[aria-pressed="true"] line {
+    stroke-width: 3;
+}
+.why-ledger p { margin: .35rem 0; }
+.why-ledger ul { list-style: none; padding: 0; margin: 0; }
+.why-ledger li { border-top: 1px solid var(--border); padding-top: .55rem; margin-top: .55rem; }
+@media (width <= 64rem) {
+    /* On a phone the Ledger would sit under the tall chart, far from its toggle:
+       show it straight after the "Why this plan" section instead. */
+    .plan-with-ledger { display: flex; flex-direction: column; }
+    .plan-with-ledger > * { order: 1; }
+    .plan-with-ledger > :has(~ .why-view), .plan-with-ledger > .why-view,
+    .plan-with-ledger > .why-ledger { order: 0; }
+}
+@media (width > 64rem) {
+    .plan-with-ledger {
+        display: grid;
+        grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+        column-gap: 1rem;
+        align-items: start;
+    }
+    .plan-with-ledger > * { grid-column: 1 / -1; }
+    .plan-with-ledger > :has(+ .why-ledger) { grid-column: 1; }
+    .plan-with-ledger > .why-ledger { grid-column: 2; }
+}
