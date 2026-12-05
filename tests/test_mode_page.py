@@ -25,7 +25,7 @@ from tests.test_owner_mode import settings_at
 
 ASSET_PATHS = [
     "/", "/static/index.html", "/static/app.js", "/static/mode.js", "/static/app.css",
-    "/static/header.js", "/static/home.js", "/static/plan/controls.js",
+    "/static/header.js", "/static/home.js", "/static/activity.js", "/static/plan/controls.js",
     "/static/vendor/htm-3.1.1-preact-standalone.module.js",
     "/static/VENDOR.txt", "/static/MANIFEST.sha256",
     "/static/plan/axis.js", "/static/plan/lanes.js", "/static/plan/soc.js",
@@ -34,7 +34,7 @@ ASSET_PATHS = [
 ]
 
 
-@pytest.mark.parametrize("path", [*ASSET_PATHS, "/api/mode", "/api/status"])
+@pytest.mark.parametrize("path", [*ASSET_PATHS, "/api/mode", "/api/status", "/api/activity"])
 @pytest.mark.parametrize("published", [False, True])
 def test_page_routes_absent_outside_ingress(tmp_path, path, published):
     state = AppState(settings_at(tmp_path), tmp_path / "options.json")

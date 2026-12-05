@@ -1,11 +1,29 @@
 """Existence checks for SQLite stores distinguish missing from inaccessible."""
 
 import os
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 
-from ha_spark.energy.db_path import db_exists
+from ha_spark.energy.db_path import db_exists, table_present
+
+
+def test_table_present_does_not_create_a_file_or_table(tmp_path: Path) -> None:
+    path = tmp_path / "ledger #1.db"
+    assert not table_present(path, "wanted")
+    assert list(tmp_path.iterdir()) == []
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("CREATE TABLE existing (value INTEGER)")
+        db.execute("CREATE VIEW wanted AS SELECT value FROM existing")
+        db.commit()
+        before = db.execute("SELECT * FROM sqlite_master").fetchall()
+        assert not table_present(path, "missing")
+        assert not table_present(path, "wanted")
+        assert table_present(path, "existing")
+        assert db.execute("SELECT * FROM sqlite_master").fetchall() == before
+    assert list(tmp_path.iterdir()) == [path]
 
 
 def test_db_exists_missing_file(tmp_path: Path) -> None:

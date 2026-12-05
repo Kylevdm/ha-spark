@@ -1,0 +1,275 @@
+import {html, useEffect, useState}
+    from "./vendor/htm-3.1.1-preact-standalone.module.js";
+import {modeWord} from "./header.js";
+import {REQUESTERS} from "./mode.js";
+
+const ASKS = {charge: "Charge", export: "Export", hold: "Hold", none: "No change",
+    other: "Ask not recorded"};
+const HOLDS = {held: ASKS.hold, not_held: null, unknown: "Hold not recorded",
+    other: "Hold not recorded"};
+const STOPS = {aborted: "Stopped early", tripped: "Stopped over the site limit",
+    unverified: "Stop not verified", other: "Other stop reason"};
+const DIRECTIONS = {export: ASKS.export, other: "Other"};
+const ASK_TONES = {charge: "is-charge", export: "is-export", hold: "is-hold", none: "is-none",
+    other: "is-empty"};
+const HALF_HOUR_MS = 30 * 60 * 1000;
+const tableWords = (table, code) => Object.hasOwn(table, code) ? table[code] : table.other;
+
+export const ACTIVITY_TEXT = {
+    title: "Activity",
+    lede: "What the plan asked for, and what happened.",
+    askLabel: "Asked for at the start of the half-hour",
+    askNote: "These are the plan’s asks, not a record of what was written.",
+    modeNotRecorded: "mode not recorded",
+    nothingWritten: "Nothing was written",
+    nothingRecorded: "Nothing recorded this day.",
+    slots: "Half-hour asks",
+    axle: "Axle events",
+    whatHappened: "What happened",
+    unavailable: "unavailable",
+    readFailed: "Activity unavailable.",
+    loading: "Loading activity…",
+    refresh: "Refresh",
+    dayNav: "Activity days",
+    older: "Older",
+    newer: "Newer",
+    glance: "Day at a glance",
+    spine: "Hour by hour",
+    filters: "Filter activity",
+    seeMore: "See more",
+    seeLess: "See less",
+    ribbon: "Each sliver is one half-hour. Colours show the plan’s ask; gaps have no record. "
+        + "Faded slivers were in Observe. A dot marks an Axle event’s start.",
+    midnight: "00:00",
+    dayEnd: "24:00",
+    window: "window",
+    accepted: "Accepted",
+    cancelled: "Cancelled",
+    committed: "committed",
+    countLabels: {
+        charge: "Asked to charge", export: "Asked to export", hold: "Asked to hold",
+        none: "Asked for no change",
+    },
+    chips: {all: "All", plan: "Plan asks", mode: "Mode", export: "Export",
+        command: "Commands", notification: "Notifications", axle: "Axle"},
+};
+const T = ACTIVITY_TEXT;
+
+export function modeWords(code) {
+    return code === "authority_unknown" || code == null ? T.modeNotRecorded : modeWord(code);
+}
+
+export function requesterWords(code) {
+    return REQUESTERS.get(code) ?? REQUESTERS.get("other");
+}
+
+export function clock(instant) {
+    // The server has already resolved the household clock. Parse instants only for arithmetic.
+    return instant.slice(11, 16);
+}
+
+export function askParts(slot) {
+    const parts = [];
+    if (slot.charge_window_fraction > 0 && slot.charge_current_a > 0) {
+        parts.push(`${ASKS.charge} ${+slot.charge_current_a.toFixed(1)} A`);
+    }
+    if (slot.export_kw > 0) parts.push(`${ASKS.export} ${slot.export_kw.toFixed(1)} kW`);
+    const hold = tableWords(HOLDS, slot.hold_state);
+    if (slot.hold_state === "held") parts.push(hold);
+    if (parts.length === 0) parts.push(tableWords(ASKS, slot.ask));
+    if (hold && slot.hold_state !== "held") parts.push(hold);
+    return parts;
+}
+
+function dateAndClock(instant, day) {
+    const date = instant.slice(0, 10);
+    return date === day ? clock(instant) : `${date} ${clock(instant)}`;
+}
+
+export function axleParts(axle, day) {
+    return [
+        `${tableWords(DIRECTIONS, axle.direction)} ${T.window} `
+            + `${dateAndClock(axle.start, day)}–${dateAndClock(axle.end, day)}`,
+        `${T.accepted} ${dateAndClock(axle.accepted_at, day)}`,
+        axle.committed_kwh == null ? null : `${axle.committed_kwh.toFixed(1)} kWh ${T.committed}`,
+        axle.rate_gbp_kwh == null ? null : `£${axle.rate_gbp_kwh.toFixed(2)}/kWh`,
+        axle.cancelled_at == null ? null : `${T.cancelled} ${dateAndClock(axle.cancelled_at, day)}`,
+        axle.stop_reason == null ? null : tableWords(STOPS, axle.stop_reason),
+    ].filter(part => part != null);
+}
+
+export function countItems({sources, slots, axle_events}) {
+    const asks = sources.readiness_slots === "ok"
+        ? Object.entries(T.countLabels).map(([ask, label]) =>
+            [label, slots.filter(slot => slot.ask === ask).length, tableWords(ASK_TONES, ask)])
+        : [[T.slots, T.unavailable]];
+    return [...asks, [T.axle, sources.axle_events === "ok" ? axle_events.length : T.unavailable],
+        [T.whatHappened, T.unavailable]];
+}
+
+export function dayCells({day, slots, axle_events}) {
+    const start = Date.parse(day.start);
+    const index = instant => Math.floor((Date.parse(instant) - start) / HALF_HOUR_MS);
+    const byIndex = new Map(slots.map(slot => [index(slot.slot_start), slot]));
+    const markers = new Set(axle_events.map(event => index(event.start)));
+    return Array.from({length: (Date.parse(day.end) - start) / HALF_HOUR_MS}, (_, i) => {
+        const slot = byIndex.get(i);
+        return {tone: tableWords(ASK_TONES, slot?.ask), marker: markers.has(i),
+            observe: slot?.operating_mode === "observe"};
+    });
+}
+
+function Ribbon({payload}) {
+    return html`<figure class="activity-ribbon-figure" aria-labelledby="activity-ribbon-caption">
+        <div class="activity-ribbon" aria-hidden="true">
+            ${dayCells(payload).map(({tone, marker, observe}, index) => html`<span key=${index}
+                class=${`${tone}${observe ? " is-unwritten" : ""}${marker ? " is-marked" : ""}`}
+                role="presentation"></span>`)}
+        </div>
+        <div class="activity-axis" aria-hidden="true"><span>${T.midnight}</span>
+            <span>${T.dayEnd}</span></div>
+        <figcaption id="activity-ribbon-caption">${T.ribbon}</figcaption>
+    </figure>`;
+}
+
+function Glance({payload}) {
+    return html`<section class="activity-glance" aria-labelledby="activity-glance">
+        <h2 id="activity-glance">${T.glance}</h2>
+        <${Ribbon} payload=${payload}/>
+        <ul class="activity-counts">${countItems(payload).map(([label, value, tone]) => html`
+            <li key=${label}>${tone && html`<span class=${`activity-swatch ${tone}`}
+                aria-hidden="true"></span>`}${label}: <strong>${value}</strong></li>`)}</ul>
+        ${payload.slots.length + payload.axle_events.length === 0
+            && Object.values(payload.sources).includes("ok") && html`<p>${T.nothingRecorded}</p>`}
+        ${payload.axle_events.length > 0 && html`<ul class="activity-cards">
+            ${payload.axle_events.map((axle, i) => {
+                const [window, ...details] = axleParts(axle, payload.day.date);
+                return html`<li key=${i} class="activity-card">
+                    <strong>${T.axle} · ${window}</strong>
+                    <p>${details.join(" · ")}</p>
+                </li>`;
+            })}</ul>`}
+    </section>`;
+}
+
+function PlanAsk({slot}) {
+    return html`<li class="activity-row" data-kind="plan">
+        <time datetime=${slot.slot_start}>${clock(slot.slot_start)}</time>
+        <div><strong>${T.askLabel}</strong>
+            <div>${askParts(slot).join(" · ")}</div>
+            <div>${modeWords(slot.operating_mode)}${slot.operating_mode === "observe"
+                ? ` · ${T.nothingWritten}` : null}</div>
+        </div>
+    </li>`;
+}
+
+function groupHours(payload, filter) {
+    const rows = [];
+    if (filter === "all" || filter === "plan") {
+        rows.push(...payload.slots.map(slot => ({at: slot.slot_start, slot})));
+    }
+    if (filter === "all" || filter === "axle") {
+        rows.push(...payload.axle_events.map(axle => ({at: axle.start, axle})));
+    }
+    const hours = new Map();
+    for (const row of rows.sort((a, b) => Date.parse(b.at) - Date.parse(a.at))) {
+        // The offset is part of the key so the repeated autumn hour gets two groups.
+        const offset = row.at.match(/[+-]\d\d:\d\d$/)?.[0] ?? "";
+        const label = `${dateAndClock(row.at, payload.day.date).slice(0, -2)}00`;
+        const key = `${label} ${offset}`;
+        if (!hours.has(key)) hours.set(key, {label, offset, rows: []});
+        hours.get(key).rows.push(row);
+    }
+    return [...hours.values()];
+}
+
+function Spine({payload, open, filter, setFilter}) {
+    const hours = groupHours(payload, filter);
+    const {sources} = payload;
+    const notices = [];
+    if ((filter === "all" || filter === "plan") && sources.readiness_slots !== "ok") {
+        notices.push(T.slots);
+    }
+    if ((filter === "all" || filter === "axle") && sources.axle_events !== "ok") {
+        notices.push(T.axle);
+    }
+    if (!["plan", "axle"].includes(filter)) notices.push(T.whatHappened);
+    const available = (filter === "all" || filter === "plan") && sources.readiness_slots === "ok"
+        || (filter === "all" || filter === "axle") && sources.axle_events === "ok";
+    return html`<section class=${`activity-spine${open ? " is-open" : ""}`}
+        id="activity-spine" aria-labelledby="activity-spine-heading">
+        <h2 id="activity-spine-heading">${T.spine}</h2>
+        <p class="activity-note">${T.askNote}</p>
+        <div class="activity-chips" role="group" aria-label=${T.filters}>
+            ${Object.entries(T.chips).map(([key, label]) => html`<button key=${key} type="button"
+                aria-pressed=${filter === key ? "true" : "false"}
+                onClick=${() => setFilter(key)}>${label}</button>`)}
+        </div>
+        ${notices.map(label => html`<p key=${label}>${label}: ${T.unavailable}</p>`)}
+        ${available && hours.length === 0 && html`<p>${T.nothingRecorded}</p>`}
+        ${hours.map(({label, offset, rows}) => html`<div key=${label + offset} class="activity-hour">
+            <h3>${label}${hours.some(hour => hour.label === label && hour.offset !== offset)
+                ? ` (${offset})` : null}</h3>
+            <ul>${rows.map(({at, slot, axle}, i) => slot ? html`<${PlanAsk} key=${i} slot=${slot}/>`
+                : html`<li key=${i} class="activity-row" data-kind="axle">
+                    <time datetime=${at}>${clock(at)}</time>
+                    <div><strong>${T.axle}</strong>
+                        <div>${axleParts(axle, payload.day.date).join(" · ")}</div></div>
+                </li>`)}</ul>
+        </div>`)}
+    </section>`;
+}
+
+export function Activity() {
+    const [requested, setRequested] = useState({day: null});
+    const [payload, setPayload] = useState(null);
+    const [failed, setFailed] = useState(false);
+    const [open, setOpen] = useState(false);
+    const [filter, setFilter] = useState("all");
+    function requestDay(day) {
+        setPayload(null);
+        setFailed(false);
+        setRequested({day});
+    }
+    useEffect(() => {
+        const controller = new AbortController();
+        async function load() {
+            try {
+                const query = requested.day == null ? "" : `?day=${encodeURIComponent(requested.day)}`;
+                const response = await fetch(`api/activity${query}`, {
+                    cache: "no-store", signal: controller.signal,
+                });
+                if (!response.ok) throw new Error(T.readFailed);
+                const result = await response.json();
+                if (!controller.signal.aborted) setPayload(result);
+            } catch {
+                if (!controller.signal.aborted) setFailed(true);
+            }
+        }
+        void load();
+        return () => controller.abort();
+    }, [requested]);
+
+    return html`<section class="activity">
+        <h1>${T.title}</h1>
+        <p class="activity-note">${T.lede}</p>
+        ${failed ? html`<p role="status">${T.readFailed}
+            <button type="button" onClick=${() => requestDay(requested.day)}>${T.refresh}</button></p>`
+        : payload == null ? html`<p role="status">${T.loading}</p>` : html`
+            <div class="activity-day" role="group" aria-label=${T.dayNav}>
+                <button type="button" disabled=${payload.day.older == null}
+                    onClick=${() => requestDay(payload.day.older)}>${T.older}</button>
+                <time datetime=${payload.day.date}>${payload.day.date}</time>
+                <button type="button" disabled=${payload.day.newer == null}
+                    onClick=${() => requestDay(payload.day.newer)}>${T.newer}</button>
+            </div>
+            <div class="activity-layout">
+                <${Glance} payload=${payload}/>
+                <button class="activity-toggle" type="button" aria-controls="activity-spine"
+                    aria-expanded=${open ? "true" : "false"} onClick=${() => setOpen(!open)}>
+                    ${open ? T.seeLess : T.seeMore}
+                </button>
+                <${Spine} payload=${payload} open=${open} filter=${filter} setFilter=${setFilter}/>
+            </div>`}
+    </section>`;
+}

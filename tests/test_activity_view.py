@@ -1,0 +1,225 @@
+"""Activity projections and the ingress route against temporary SQLite stores."""
+
+import sqlite3
+from contextlib import closing
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pytest
+from fastapi.testclient import TestClient
+
+from ha_spark.api.activity_view import activity_payload, axle_rows, slot_payload, slot_rows
+from ha_spark.api.server import AppState, build_app
+from ha_spark.energy.axle_events import AxleEvent, AxleEventStore
+from ha_spark.energy.readiness_ledger import ReadinessLedger, SlotRecord
+from ha_spark.energy.slot_measurements import day_bounds
+from ha_spark.energy.topology import ConnectionLimits, EffectiveLimits
+from tests.test_ui_preview import fixture_payload, freeze_clock
+from tests.ui_preview import FIXED_TIME, TIMEZONE, preview_settings
+
+TZ = ZoneInfo(TIMEZONE)
+TODAY = FIXED_TIME.astimezone(TZ).date()
+START, END = day_bounds(TODAY, TIMEZONE)
+SLOT_KEYS = {
+    "slot_start", "operating_mode", "ask", "charge_window_fraction", "charge_current_a",
+    "export_kw", "hold_state", "import_rate", "export_rate", "event_rate",
+}
+AXLE_KEYS = {"direction", "start", "end", "accepted_at", "committed_kwh", "rate_gbp_kwh",
+             "cancelled_at", "stop_reason"}
+CANARIES = ["revision_canary", "sensor.example_forecast_canary", "limit_source_canary",
+            "connection_canary", "mode_canary", "corrupt_canary"]
+
+
+def slot(at: datetime = START, **overrides: object) -> SlotRecord:
+    return SlotRecord.model_validate({
+        "slot_start": at, "operating_mode": CANARIES[4], "revision_id": CANARIES[0],
+        "issued_at": at, "charge_window_fraction": 1, "charge_current_a": 24.5,
+        "export_kw": 0, "hold_state": "not_held", "v2l_available": True, "start_energy_kwh": 3,
+        "capacity_kwh": 10, "min_soc": 10, "target_cap": 90, "voltage_v": 50,
+        "charge_efficiency": 0.9, "max_current_a": 25, "battery_discharge_ceiling_kw": 3.6,
+        "import_rate": 0.08, "export_rate": 0.15, "event_rate": None,
+        "forecast_model": CANARIES[1], "config_generation": 1, "limits_source": CANARIES[2],
+        "effective_limits": EffectiveLimits(inverters=(), banks=(), connections=(
+            ConnectionLimits(id=CANARIES[3], import_kw=4, site_export_kw=3),
+        )), **overrides,
+    })
+
+
+def axle(at: datetime = START - timedelta(minutes=30)) -> AxleEvent:
+    return AxleEvent(start=at, end=at + timedelta(hours=1), accepted_at=at - timedelta(hours=1),
+                     rate_gbp_kwh=0.4)
+
+
+@pytest.mark.parametrize(("export_kw", "fraction", "current", "held", "ask"), [
+    (3, 1, 24, True, "export"), (0, 0.5, 24, True, "charge"), (0, 1, 24, False, "charge"),
+    (0, 1, None, True, "hold"), (0, 0, 24, True, "hold"), (0, 0, 24, False, "none"),
+    (0, 1, None, False, "none"), (0, 1, 0, False, "none"), (0, 1, -1, False, "none"),
+])
+def test_slot_allowlist_and_ask(export_kw, fraction, current, held, ask):
+    view = slot_payload(slot(export_kw=export_kw, charge_window_fraction=fraction,
+                             charge_current_a=current, hold_state="held" if held else "not_held"),
+                        TZ)
+    assert set(view) == SLOT_KEYS
+    assert view["operating_mode"] == "other" and view["ask"] == ask
+    assert view["charge_current_a"] == current
+
+
+def test_projection_orders_instants_in_repeated_hour():
+    day = date(2026, 10, 25)
+    start, end = day_bounds(day, TIMEZONE)
+    early = start + timedelta(hours=1, minutes=30)
+    late = early + timedelta(minutes=30)
+    records = slot_rows([slot(early), slot(late)], start, end, TZ)
+    events = axle_rows([axle(early), axle(late)], TZ)
+    expected = ["2026-10-25T01:00:00+00:00", "2026-10-25T01:30:00+01:00"]
+    assert [row["slot_start"] for row in records] == expected
+    assert [event["start"] for event in events] == expected
+    assert set(events[0]) == AXLE_KEYS
+
+
+@pytest.mark.parametrize(("offset", "first_offset", "available", "older", "newer"), [
+    (0, -2, True, "2026-01-15", None), (-1, -3, True, "2026-01-14", "2026-01-16"),
+    (-1, -1, True, None, "2026-01-16"), (0, -1, False, None, None),
+    (0, None, True, None, None),
+])
+def test_calendar_paging(offset, first_offset, available, older, newer):
+    day = TODAY + timedelta(days=offset)
+    start, end = day_bounds(day, TIMEZONE)
+    first = START + timedelta(days=first_offset) if first_offset is not None else None
+    view = activity_payload(day, start, end, FIXED_TIME, TZ, [] if available else None, first, [])
+    assert view["day"]["older"] == older and view["day"]["newer"] == newer
+
+
+@pytest.mark.parametrize(("day", "hours", "start_offset", "end_offset"), [
+    (date(2026, 3, 29), 23, "+00:00", "+01:00"),
+    (date(2026, 10, 25), 25, "+01:00", "+00:00"),
+])
+def test_clock_change_day(day, hours, start_offset, end_offset):
+    start, end = day_bounds(day, TIMEZONE)
+    bounds = activity_payload(day, start, end, end, TZ, [], None, [])["day"]
+    assert bounds["start"] == f"{day}T00:00:00{start_offset}"
+    assert bounds["end"] == f"{day + timedelta(days=1)}T00:00:00{end_offset}"
+    assert datetime.fromisoformat(bounds["end"]) - datetime.fromisoformat(bounds["start"]) == (
+        timedelta(hours=hours)
+    )
+
+
+@pytest.fixture
+def state(tmp_path, monkeypatch):
+    freeze_clock(monkeypatch)
+    return AppState(preview_settings(tmp_path), tmp_path / "options.json")
+
+
+def client_for(state, peer="testclient"):
+    # No owner headers (or daemon executor) are needed to use this read.
+    return TestClient(build_app(state, ingress_peer=peer))
+
+
+def inventory(directory, path):
+    files = {file.name: file.read_bytes() for file in directory.iterdir()}
+    schema = []
+    if path.exists():
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+            schema = db.execute("SELECT * FROM sqlite_master ORDER BY name").fetchall()
+    return files, schema
+
+
+@pytest.mark.parametrize("storage", ["fresh", "neither", "slots", "axle", "both", "corrupt-slot",
+                                     "corrupt-axle"])
+async def test_activity_route_respects_each_source_and_never_writes(tmp_path, state, caplog,
+                                                                  storage):
+    path = Path(state.settings.db_path)
+    has_slots = storage in {"slots", "both", "corrupt-slot", "corrupt-axle"}
+    has_axle = storage in {"axle", "both", "corrupt-slot", "corrupt-axle"}
+    if has_slots:
+        ledger = ReadinessLedger(str(path))
+        for at in (START, START + timedelta(hours=1), START - timedelta(days=1), FIXED_TIME):
+            await ledger.record(slot(at))
+    if has_axle:
+        at_end = axle(END)
+        before = axle(START - timedelta(hours=1))  # Ends exactly at midnight; not overlapping.
+        await AxleEventStore(str(path))._record((axle(), at_end, before), ())
+    if storage in {"neither", "corrupt-slot", "corrupt-axle"}:
+        with closing(sqlite3.connect(path)) as db:
+            if storage == "neither":
+                db.execute("CREATE TABLE unrelated (value INTEGER)")
+            elif storage == "corrupt-slot":
+                db.execute("UPDATE readiness_slots SET payload = ?", (CANARIES[5],))
+            else:
+                db.execute("UPDATE axle_events SET stop_reason = ?", (CANARIES[5],))
+            db.commit()
+    before = inventory(tmp_path, path)
+    slots_ok = has_slots and storage != "corrupt-slot"
+    axle_ok = has_axle and storage != "corrupt-axle"
+    with client_for(state) as client:
+        response = client.get("/api/activity")
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    assert inventory(tmp_path, path) == before
+    view = response.json()
+    assert set(view) == {"day", "sources", "slots", "axle_events", "events"}
+    assert view["day"] == {
+        "date": TODAY.isoformat(), "older": "2026-01-15" if slots_ok else None, "newer": None,
+        "start": START.astimezone(TZ).isoformat(), "end": END.astimezone(TZ).isoformat(),
+    }
+    assert view["sources"] == {"readiness_slots": "ok" if slots_ok else "unavailable",
+                               "axle_events": "ok" if axle_ok else "unavailable",
+                               "activity": "unavailable"}
+    assert view["events"] == []
+    assert len(view["slots"]) == (2 if slots_ok else 0)
+    assert len(view["axle_events"]) == (1 if axle_ok else 0)
+    if slots_ok:
+        assert [row["slot_start"] for row in view["slots"]] == [
+            (START + timedelta(hours=1)).isoformat(), START.isoformat(),
+        ]
+        assert view["slots"][0]["operating_mode"] == "other"
+        assert view["slots"][0].keys() == fixture_payload("base", "activity")["slots"][0].keys()
+        assert set(view["slots"][0]) == SLOT_KEYS
+    if axle_ok:
+        assert view["axle_events"][0]["start"] == axle().start.isoformat()
+        assert view["axle_events"][0].keys() == fixture_payload("base", "activity")[
+            "axle_events"][0].keys()
+        assert set(view["axle_events"][0]) == AXLE_KEYS
+    assert not any(c in response.text or c in caplog.text for c in CANARIES)
+    expected_warnings = ([] if slots_ok else ["Readiness slots read failed"]) + (
+        [] if axle_ok else ["Axle events read failed"]
+    )
+    assert sorted(record.getMessage() for record in caplog.records
+                  if record.name == "ha_spark.api.activity_view") == sorted(expected_warnings)
+
+
+async def test_available_empty_day_and_navigation(state):
+    path = state.settings.db_path
+    await ReadinessLedger(path).record(slot())
+    await AxleEventStore(path)._record((), ())
+    with client_for(state) as client:
+        first = client.get("/api/activity?day=2026-01-16").json()
+        previous = client.get("/api/activity?day=2026-01-15").json()
+    assert first["day"]["older"] is None and first["day"]["newer"] is None
+    assert previous["day"]["date"] == "2026-01-15"
+    assert previous["day"]["newer"] == "2026-01-16"
+    assert previous["slots"] == previous["axle_events"] == []
+    assert previous["sources"]["readiness_slots"] == previous["sources"]["axle_events"] == "ok"
+
+
+@pytest.mark.parametrize("query", ["day=2026-1-16", "day=20260116", "day=", "day=2026-W03-5",
+                                   "day=2026-01-17", "day=2026-01-16&day=2026-01-16",
+                                   "day=2026-01-16&extra=private", "extra=private"])
+def test_invalid_activity_day_is_fixed_and_uncacheable(state, query):
+    with client_for(state) as client:
+        response = client.get(f"/api/activity?{query}")
+    assert response.status_code == 400
+    assert response.json() == {"error": "invalid activity day"}
+    assert response.headers["Cache-Control"] == "no-store"
+
+
+def test_activity_respects_peer_repair_and_read_only_method(state):
+    with client_for(state, peer="other") as client:
+        assert client.get("/api/activity").status_code == 403
+    with client_for(state) as client:
+        assert client.post("/api/activity").status_code == 405
+        state.settings_service.repair = ["unavailable configuration"]
+        response = client.get("/api/activity")
+        assert response.status_code == 503
+        assert response.json() == {"error": "configuration_repair"}

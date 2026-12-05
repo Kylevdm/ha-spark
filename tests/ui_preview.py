@@ -18,6 +18,7 @@ HOST = "127.0.0.1"
 FIXTURE_ROOT = Path(__file__).parent / "fixtures" / "ui"
 FIXED_TIME = datetime(2026, 1, 16, 12, tzinfo=UTC)
 TIMEZONE = "Europe/London"
+PREVIOUS_DAY = (FIXED_TIME.date() - timedelta(days=1)).isoformat()
 PREVIOUS_WEEK = (FIXED_TIME.date() - timedelta(days=FIXED_TIME.weekday() + 7)).isoformat()
 
 
@@ -28,6 +29,7 @@ def scenarios() -> tuple[str, ...]:
 _GET_FIXTURES = {
     "/api/health": "health",
     "/api/status": "status",
+    "/api/activity": "activity",
     "/api/plan": "plan",
     "/api/mode": "mode",
     "/api/carbon": "carbon",
@@ -93,6 +95,8 @@ def build_preview(directory: Path, scenario: str = "base") -> ASGIApp:
             query = QueryParams(scope["query_string"])
             if path == "/api/history":
                 name = _history_fixture(query, horizon_start)
+            elif path == "/api/activity" and query.multi_items() == [("day", PREVIOUS_DAY)]:
+                name = "activity-previous-day"
             else:
                 name = _GET_FIXTURES.get(path) if not query else None
             if name is not None and name in payloads:

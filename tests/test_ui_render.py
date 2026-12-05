@@ -19,21 +19,22 @@ pw = pytest.importorskip("playwright.sync_api")
 SHOTS = Path(__file__).resolve().parents[1] / "build" / "ui-shots"
 LANDMARKS = {
     "home": "Home",
+    "activity": "Activity",
     "mode": "Battery holds",
     "statistics": "Hourly history",
     "statistics-week": "Daily history",
     "statistics-half-hour": "Half-hour history",
 }
-SCREENS = ("home", "plan", "mode", "statistics", "settings")
+SCREENS = ("home", "plan", "activity", "mode", "statistics", "settings")
 
 
 def assert_navigation(page: pw.Page, width: int) -> None:
     nav = page.get_by_role("navigation", name="Main navigation")
     links = nav.get_by_role("link")
     # Any new screen must also get a render case (and thus go through the guard).
-    assert set(links.evaluate_all("links => links.map(link => link.hash)")) == {
+    assert links.evaluate_all("links => links.map(link => link.hash)") == [
         f"#/{screen}" for screen in SCREENS
-    }
+    ]
     box = nav.bounding_box()
     workspace = page.locator(".workspace").bounding_box()
     assert box is not None and workspace is not None

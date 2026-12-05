@@ -122,17 +122,17 @@ dialog { max-width: min(36rem, 95vw); background: var(--surface); color: var(--t
     .shell > nav {
         display: flex;
         align-items: center;
-        /* #854: five nav items must fit at 390 px, so the strip's spacing is
-           tighter than the original four-item layout. */
-        gap: .05rem;
+        /* #858: keep all six links in view at 390 px. */
+        gap: 0;
         width: auto;
-        padding: .35rem .3rem;
+        padding: .35rem .15rem;
         overflow-x: auto;
         border-bottom: 1px solid var(--border);
     }
     .shell > nav > :is(strong, a) {
         flex: 0 0 auto;
-        padding: .45rem .25rem;
+        padding: .45rem .1rem;
+        letter-spacing: -.035em;
         white-space: nowrap;
     }
     .shell > nav a[aria-current="page"] {
@@ -361,4 +361,95 @@ dialog { max-width: min(36rem, 95vw); background: var(--surface); color: var(--t
 .home-update button { margin: 0; }
 @media (width >= 30rem) {
     .home-row { grid-template-columns: 7.5rem minmax(0, 1fr); gap: 1rem; }
+}
+
+/* #858: Activity */
+.activity h1 { margin: 0; }
+.activity-note, .activity-ribbon-figure figcaption {
+    color: var(--muted);
+    font-size: .875rem;
+}
+.activity-day {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: .4rem;
+    margin: .75rem 0;
+}
+.activity button:not(.activity-toggle) { margin: 0; }
+.activity-glance, .activity-spine {
+    min-width: 0;
+    padding: .85rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: .5rem;
+}
+.activity-layout h2 { margin: 0 0 .5rem; font-size: 1.1rem; }
+.activity-ribbon-figure { margin: .5rem 0 .85rem; }
+.activity-ribbon { display: flex; gap: 1px; padding-top: .5rem; }
+.activity-ribbon > span {
+    position: relative;
+    flex: 1 1 0;
+    min-width: 0;
+    height: 1rem;
+    border-radius: 1px;
+    background: var(--ask-tone, var(--background));
+}
+.activity .is-charge { --ask-tone: var(--accent); }
+.activity .is-export { --ask-tone: #a879df; }
+.activity .is-hold { --ask-tone: #ca8a04; }
+.activity .is-none { --ask-tone: var(--muted); }
+.activity-ribbon > .is-unwritten {
+    background: color-mix(in srgb, var(--ask-tone, var(--background)) 30%, var(--surface));
+}
+.activity-swatch {
+    display: inline-block;
+    width: .65rem;
+    height: .65rem;
+    margin-inline-end: .4rem;
+    border-radius: 2px;
+    background: var(--ask-tone);
+}
+.activity-ribbon > .is-marked::before {
+    content: "";
+    position: absolute;
+    inset: -.5rem auto auto 50%;
+    translate: -50% 0;
+    width: .3rem;
+    height: .3rem;
+    border-radius: 50%;
+    background: var(--text);
+}
+.activity-axis {
+    display: flex;
+    justify-content: space-between;
+    color: var(--muted);
+    font-size: .8rem;
+    margin: .2rem 0 .35rem;
+}
+.activity-counts, .activity-cards, .activity-hour ul { list-style: none; padding: 0; }
+.activity-counts { display: grid; gap: .3rem; margin: .75rem 0 0; }
+.activity-card { border-top: 1px solid var(--border); padding-top: .6rem; }
+.activity-card p { margin: .25rem 0 .6rem; }
+.activity-toggle { margin: .65rem 0; }
+.activity-spine:not(.is-open) { display: none; }
+.activity-chips { display: flex; flex-wrap: wrap; gap: .35rem; margin: .6rem 0; }
+.activity-chips button { padding: .4rem .55rem; border: 1px solid var(--border); border-radius: 1rem; }
+.activity-chips button[aria-pressed="true"] { background: var(--accent); color: var(--surface); }
+.activity-hour h3 { margin: .75rem 0 .25rem; font-size: .95rem; }
+.activity-hour ul { margin: 0; }
+.activity-row {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: .6rem;
+    border-top: 1px solid var(--border);
+    padding: .5rem 0;
+    font-size: .9rem;
+}
+.activity-row time { color: var(--muted); font-variant-numeric: tabular-nums; }
+@media (width > 64rem) {
+    .activity-layout { display: grid; grid-template-columns: 1fr 1fr; align-items: start; gap: 1rem; }
+    .activity-spine:not(.is-open) { display: block; }
+    .activity-toggle { display: none; }
 }
