@@ -2611,6 +2611,20 @@ async def _run_paired(
                         # a trusted measurement (#117 recomputes on recovery).
                         target_w = None
                     if pending is not None:
+                        # #639: the mode this run executed under, read in the same
+                        # tick and never inferred from line text. A failed or
+                        # unknown read leaves no mode, which the replan route
+                        # treats as not Observe, so the lines decide.
+                        run_mode: str | None
+                        try:
+                            mode_view = channel.authority_status()
+                            run_mode = (mode_view.get("mode")
+                                        if isinstance(mode_view, dict) else None)
+                        except Exception:  # noqa: BLE001 - a missing mode never fails the tick
+                            log.warning("Replan operating-mode read failed")
+                            run_mode = None
+                        if run_mode not in ("observe", "protect", "optimise"):
+                            run_mode = None
                         pending.future.set_result(Reply(
                             text=result.text,
                             lines=action_lines(result.action_lines),
@@ -2623,6 +2637,7 @@ async def _run_paired(
                             ),
                             plan=[{"entity_id": eid, "state": value, "attributes": attrs}
                                   for eid, value, attrs in plan_to_payload(plan, settings)],
+                            operating_mode=run_mode,
                         ))
                 except Exception:
                     if pending is not None and not pending.future.done():
