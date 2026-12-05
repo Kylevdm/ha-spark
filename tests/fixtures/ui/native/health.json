@@ -70,6 +70,7 @@
       "causes": []
     },
     "store_state": "ok",
-    "command_results": []
+    "command_results": [],
+    "supervisions": []
   }
 }

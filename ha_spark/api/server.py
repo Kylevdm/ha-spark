@@ -277,6 +277,7 @@ class AppState:
             "preconditions": {target: dict(unchecked)
                               for target in ("observe", "protect", "optimise")},
             "planned_export": self._planned_export_view(),
+            "supervisions": [],
         }
         authority = link.v4.authority
         if (authority is None or link.received_at is None or link.skew
@@ -289,6 +290,16 @@ class AppState:
             view["failing_actions"] = list(authority.transition.failing_actions)
         if authority.store_state != "ok":
             view["mode"] = "authority_unknown"
+        else:
+            view["supervisions"] = [
+                {"inverter_id": entry.inverter_id, "id": supervision.id,
+                 "event": supervision.event.model_dump(mode="json", include={
+                     "direction", "start", "end",
+                 }),
+                 "ends_at": supervision.ends_at.isoformat()}
+                for entry in link.v4.export
+                if (supervision := entry.supervision) is not None
+            ]
         view["command_results"] = [r.model_dump(mode="json")
                                    for r in self.commands.results.values()]
         return view

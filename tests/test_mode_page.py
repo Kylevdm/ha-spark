@@ -1,4 +1,6 @@
 """Ingress mode diagnostics, assets and mutation hardening."""
+from dataclasses import replace
+from datetime import timedelta
 from hashlib import sha256
 from importlib.resources import files
 from unittest.mock import AsyncMock
@@ -9,6 +11,7 @@ from fastapi.testclient import TestClient
 from httpx import Response
 
 from ha_spark.api.server import AppState, build_app
+from ha_spark.api.snapshot_v4 import Authority, Export
 from ha_spark.api.static_assets import MANIFEST, asset_names, manifest_text
 from ha_spark.authority import authority_view
 from ha_spark.daemon_channel import DaemonChannel, Reply
@@ -16,6 +19,7 @@ from ha_spark.devices.execution import execution_context
 from ha_spark.transitions import PreconditionReport
 from tests.api_helpers import outside_ingress_client
 from tests.authority_helpers import seed_authority, seed_settings
+from tests.native_helpers import NOW, native_link
 from tests.test_daemon_executor import running_daemon
 from tests.test_owner_mode import settings_at
 
@@ -179,10 +183,63 @@ def test_mode_status_includes_authority_and_preconditions(tmp_path, mode, target
     data = response.json()
     for key, value in view.items():
         assert data[key] == value
+    assert "supervisions" not in data
     assert data["preconditions"]["observe"] == {"passed": True, "reasons": []}
     assert not data["preconditions"]["protect"]["passed"]
     assert len(data["preconditions"]["optimise"]["reasons"]) >= 2
     assert store.store_path.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "authority_state", ["ok", "unknown", "save_failed", "stale", "missing", "skew"],
+)
+def test_mode_status_only_exposes_current_native_supervisions(
+    tmp_path, monkeypatch, authority_state,
+):
+    settings = settings_at(tmp_path)
+    state = AppState(settings, tmp_path / "options.json", executor=DaemonChannel(settings))
+    link = native_link(settings)
+    assert link.v4 is not None
+    monkeypatch.setattr("ha_spark.api.server._heartbeat_now", lambda: NOW)
+    authority = Authority.model_validate({
+        "mode": "optimise", "epoch": 7, "store_identity": "example_store", "transition": None,
+        "manual_session": None, "fallback": {"active": False, "causes": []},
+        "store_state": authority_state if authority_state in ("unknown", "save_failed") else "ok",
+    })
+    start = NOW.isoformat()
+    end = (NOW + timedelta(hours=1)).isoformat()
+    event = {"direction": "export", "start": start, "end": end}
+    exports = tuple(Export.model_validate({
+        "inverter_id": f"inverter_{label}", "bound": None, "record": None, "stop_latch": None,
+        "transitions": [], "supervision": {"id": f"supervision_{label}", "event": event,
+            "user_id": "private_user_canary", "epoch": 987654321, "ends_at": end,
+        } if label != "b" else None,
+    }) for label in ("a", "b", "c"))
+    state.integration_link = replace(
+        link, v4=replace(link.v4, authority=authority if authority_state != "missing" else None,
+                         export=exports),
+        received_at=NOW - timedelta(seconds=91) if authority_state == "stale" else NOW,
+        skew=authority_state == "skew",
+    )
+    with TestClient(build_app(state, ingress_peer="testclient")) as client:
+        response = client.get("/api/mode")
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    assert '"user_id"' not in response.text and "private_user_canary" not in response.text
+    assert "987654321" not in response.text
+    data = response.json()
+    assert data["authority_owner"] == "integration"
+    if authority_state == "ok":
+        assert data["mode"] == "optimise" and data["epoch"] == 7
+        assert data["supervisions"] == [
+            {"inverter_id": f"inverter_{label}", "id": f"supervision_{label}",
+             "event": {"direction": "export", "start": start.replace("+00:00", "Z"),
+                       "end": end.replace("+00:00", "Z")}, "ends_at": end}
+            for label in ("a", "c")
+        ]
+    else:
+        assert data["mode"] == "authority_unknown"
+        assert data["supervisions"] == []
 
 
 @pytest.mark.parametrize("headers,body,status", [

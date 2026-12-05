@@ -210,6 +210,9 @@ def mock_ha(router: respx.MockRouter) -> None:
     )
 
 
+NATIVE_MODE_SCENARIOS = {"native", "mode-supervision", "mode-export", "mode-manual"}
+
+
 def contract_state(directory: Path, scenario: str) -> AppState:
     settings = preview_settings(directory).model_copy(update={
         "carbon_region": 10, "soc_entity": "sensor.example_soc",
@@ -219,7 +222,7 @@ def contract_state(directory: Path, scenario: str) -> AppState:
     store.initialise()
     executor.authority = store
     state = AppState(settings, directory / "options.json", executor=executor)
-    if scenario == "native":
+    if scenario in NATIVE_MODE_SCENARIOS:
         link = native_link(settings)
         assert link.snapshot is not None and link.v4 is not None
         reading = link.v4.banks[0].soc
@@ -271,4 +274,4 @@ def test_fixture_keys_match_real_routes(
             if name == "health":
                 for key in ("authority", "integration_link"):
                     assert fixture[key].keys() == real[key].keys()
-    assert respx_mock.calls.call_count == (0 if scenario == "native" else 1)
+    assert respx_mock.calls.call_count == (0 if scenario in NATIVE_MODE_SCENARIOS else 1)
