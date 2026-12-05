@@ -17,9 +17,10 @@ pw = pytest.importorskip("playwright.sync_api")
 
 MASKED = "SoC is not trusted, so the plan's figures are hidden."
 NOTHING_APPLIED = "The last plan is shown, but nothing is being applied right now."
+SAVINGS_SCENARIOS = ("savings-partial", "savings-negative", "savings-new", "savings-unavailable")
 HOME_SCENARIOS = (
     "base", "native", "home-unreachable", "home-untrusted", "home-fallback",
-    "home-unknown", "home-noplan",
+    "home-unknown", "home-noplan", *SAVINGS_SCENARIOS,
 )
 
 
@@ -170,19 +171,37 @@ def test_unknown_hash_lands_on_home(
 
 
 @pytest.mark.parametrize("preview_origin", ["base"], indirect=True)
-def test_refresh_button_reloads_status_and_health(
+def test_savings_fetches_on_mount_and_refresh_but_not_on_status_timer(
     browser: pw.Browser, preview_origin: tuple[str, str],
 ) -> None:
     _, origin = preview_origin
-    page = open_home(browser, origin, 390)
+    context = browser.new_context(timezone_id=TIMEZONE, locale="en-GB", service_workers="block")
+    page = context.new_page()
+    savings_requests = []
+    savings_url = f"{origin}/api/savings"
+    page.on("request", lambda request: savings_requests.append(request) if
+            request.url == savings_url else None)
     try:
+        page.clock.install(time=FIXED_TIME)
+        page.goto(f"{origin}/#/home", wait_until="networkidle")
+        page.get_by_role("table", name="Battery savings by period").wait_for()
+        assert len(savings_requests) == 1
         with page.expect_response(f"{origin}/api/status"), page.expect_response(
             f"{origin}/api/health"
         ):
+            page.clock.fast_forward(61_000)
+        page.wait_for_load_state("networkidle")
+        assert len(savings_requests) == 1
+        with (
+            page.expect_response(f"{origin}/api/status"),
+            page.expect_response(f"{origin}/api/health"),
+            page.expect_response(savings_url),
+        ):
             page.get_by_role("button", name="Refresh", exact=True).click()
         page.wait_for_load_state("networkidle")
+        assert len(savings_requests) == 2
     finally:
-        page.close()
+        context.close()
 
 
 @pytest.mark.parametrize("preview_origin", ["base"], indirect=True)
@@ -205,3 +224,93 @@ def test_failed_status_read_shows_a_fixed_line_not_the_last_payload(
         page.get_by_text("Nothing to charge, export or hold right now.").wait_for()
     finally:
         page.close()
+
+
+@pytest.mark.parametrize("preview_origin", ["base", "native", "home-unreachable",
+                                            *SAVINGS_SCENARIOS], indirect=True)
+@pytest.mark.parametrize("width", [390, 1024, 1280])
+def test_savings_table_and_layout(browser, preview_origin, width):
+    scenario, origin = preview_origin
+    page = open_home(browser, origin, width)
+    try:
+        savings = page.get_by_role("region", name="Battery savings")
+        status_box = page.locator(".home-status").bounding_box()
+        savings_box = savings.bounding_box()
+        assert status_box is not None and savings_box is not None
+        if width > 1024:
+            assert status_box["x"] + status_box["width"] < savings_box["x"]
+            assert status_box["y"] == savings_box["y"]
+        else:
+            assert status_box["x"] == savings_box["x"]
+            assert status_box["y"] + status_box["height"] < savings_box["y"]
+        text = savings.inner_text()
+        assert "money saved" not in text.lower() and "ha-spark savings" not in text.lower()
+        if scenario == "savings-unavailable":
+            assert text.split() == "Battery savings Battery savings unavailable.".split()
+            return
+        table = savings.get_by_role("table", name="Battery savings by period")
+        assert table.get_by_role("rowheader").all_inner_texts() == [
+            "This week", "This month", "Since the ledger began",
+        ]
+        assert "Battery savings credit the battery and ha-spark together." in text
+        assert "This week: No Axle earnings." in text
+        assert text.count("Partly counted in Battery savings; never added to them.") == 1
+        assert "not install day." in text
+        if scenario == "savings-partial":
+            assert "62.5% covered" in text
+            assert "This month: Axle earnings unavailable." in text
+            assert "This month: value unavailable." in text
+            assert "£0.00" not in text
+        elif scenario == "savings-negative":
+            assert "-£2.20" in text
+        elif scenario == "savings-new":
+            assert "from 14 January 2026" in text
+            assert table.locator(".home-coverage").all_inner_texts() == [
+                "39.4% covered", "11.4% covered", "100% covered",
+            ]
+        else:
+            assert "Including £2.89 estimated Axle earnings." in text
+            assert "from 14 March 2025" in text
+    finally:
+        page.context.close()
+
+
+@pytest.mark.parametrize("preview_origin", ["base"], indirect=True)
+def test_failed_savings_read_leaves_status_working(browser, preview_origin):
+    _, origin = preview_origin
+    page = open_home(browser, origin, 390)
+    try:
+        url = f"{origin}/api/savings"
+        page.route(url, lambda route: route.fulfill(status=500, json={"error": "unavailable"}))
+        page.get_by_role("button", name="Refresh", exact=True).click()
+        page.get_by_text("Battery savings unavailable.", exact=True).wait_for()
+        assert "£0.00" not in page.get_by_role("region", name="Battery savings").inner_text()
+        assert "Nothing to charge, export or hold right now." in page.locator(
+            ".home-status"
+        ).inner_text()
+        assert_no_dumps(page, "home")
+    finally:
+        page.context.close()
+
+
+@pytest.mark.parametrize("preview_origin", ["base"], indirect=True)
+def test_empty_ledger_does_not_display_null_money_as_zero(browser, preview_origin):
+    _, origin = preview_origin
+    page = open_home(browser, origin, 390)
+    try:
+        url = f"{origin}/api/savings"
+        empty = {"battery_savings": None, "free_session_value": None}
+        payload = {"ledger": "ok", "ranges": [
+            dict(empty, range="week", coverage_pct=0.0, axle_earnings=0.0),
+            dict(empty, range="month", coverage_pct=0.0, axle_earnings=0.0),
+            dict(empty, range="all", coverage_pct=None, axle_earnings=None, start=None),
+        ]}
+        page.route(url, lambda route: route.fulfill(json=payload))
+        page.get_by_role("button", name="Refresh", exact=True).click()
+        savings = page.get_by_role("region", name="Battery savings")
+        savings.get_by_text("Coverage unavailable", exact=True).wait_for()
+        assert savings.locator(".home-money").all_inner_texts() == ["unavailable"] * 3
+        assert "Free sessions: value unavailable." in savings.inner_text()
+        assert "£0.00" not in savings.inner_text()
+    finally:
+        page.context.close()

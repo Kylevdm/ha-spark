@@ -30,6 +30,7 @@ _GET_FIXTURES = {
     "/api/health": "health",
     "/api/status": "status",
     "/api/activity": "activity",
+    "/api/savings": "savings",
     "/api/plan": "plan",
     "/api/mode": "mode",
     "/api/carbon": "carbon",

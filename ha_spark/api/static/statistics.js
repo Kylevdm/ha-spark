@@ -3,6 +3,8 @@ import {html, useEffect, useState} from "./vendor/htm-3.1.1-preact-standalone.mo
 import {clock, number, slotGrid, SlotGridLines} from "./plan/axis.js";
 import {steps} from "./plan/lanes.js";
 
+export const BATTERY_SAVINGS_GLOSSARY = "Battery savings credit the battery and ha-spark together.";
+
 const ranges = {day: "Day", week: "Week", month: "Month", year: "Year", all: "All time"};
 const flows = {
     grid_import: "Grid import", grid_export: "Grid export", solar_generation: "Solar generation",
@@ -351,7 +353,7 @@ function Results({payload, changeRange}) {
         <${Metrics} entries=${flowEntries(totals)} cards=${true}/>
         <h2>Costs</h2>
         <${Metrics} entries=${costEntries(totals)} cards=${true}/>
-        <p>Battery savings credit the battery and ha-spark together.</p>
+        <p>${BATTERY_SAVINGS_GLOSSARY}</p>
         <${Costs}/>
         <h2>${day ? "Half-hour history" : resolution === "hour" ? "Hourly history"
             : resolution === "day" ? "Daily history" : "Monthly history"}</h2>

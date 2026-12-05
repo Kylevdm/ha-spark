@@ -1,0 +1,38 @@
+{
+  "ranges": [
+    {
+      "range": "week",
+      "start": null,
+      "end": null,
+      "battery_savings": null,
+      "actual_cost": null,
+      "no_battery_cost": null,
+      "axle_earnings": null,
+      "free_session_value": null,
+      "coverage_pct": null
+    },
+    {
+      "range": "month",
+      "start": null,
+      "end": null,
+      "battery_savings": null,
+      "actual_cost": null,
+      "no_battery_cost": null,
+      "axle_earnings": null,
+      "free_session_value": null,
+      "coverage_pct": null
+    },
+    {
+      "range": "all",
+      "start": null,
+      "end": null,
+      "battery_savings": null,
+      "actual_cost": null,
+      "no_battery_cost": null,
+      "axle_earnings": null,
+      "free_session_value": null,
+      "coverage_pct": null
+    }
+  ],
+  "ledger": "unavailable"
+}

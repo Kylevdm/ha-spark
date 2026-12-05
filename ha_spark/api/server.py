@@ -66,6 +66,7 @@ from ha_spark.api.history import (
     read_statistics_evidence,
 )
 from ha_spark.api.native_apply import snapshot_soc
+from ha_spark.api.savings_view import PERIODS, SavingsRange, empty_range, savings_range
 from ha_spark.api.site_pairing import load_pairing, save_pairing
 from ha_spark.api.snapshot_v4 import parse_snapshot_v4
 from ha_spark.api.static_assets import packaged_assets
@@ -94,6 +95,7 @@ from ha_spark.devices.outcomes import ActionLine, ActionOutcome
 from ha_spark.energy import v2l
 from ha_spark.energy.axle_events import AxleEvent, window_evidence
 from ha_spark.energy.carbon import carbon_payload
+from ha_spark.energy.db_path import table_present
 from ha_spark.energy.energy_ledger import EnergyLedger, LedgerSlot
 from ha_spark.energy.forecast import load_timezone
 from ha_spark.energy.ledger_repair import claim_repair, last_repair, run_ledger_repair
@@ -101,7 +103,7 @@ from ha_spark.energy.models import ChargePlan, ExportIntent
 from ha_spark.energy.plan_run import StoredPlanRun
 from ha_spark.energy.publish import plan_to_payload
 from ha_spark.energy.readiness_measurements import HALF_HOUR
-from ha_spark.energy.slot_measurements import day_bounds
+from ha_spark.energy.slot_measurements import day_bounds, slot_start
 from ha_spark.energy.soc_integrity import SocMeasurement, SocStatus
 from ha_spark.energy.solar_forecasts import recorded_solar
 from ha_spark.energy.solar_measured import MeasuredSolar
@@ -191,6 +193,9 @@ _REPAIR_ROUTES = frozenset({
 })
 
 
+_SavingsCacheKey = tuple[datetime, tuple[datetime, datetime | None] | None, str, str]
+
+
 class AppState:
     """Daemon/API state; settings operations delegate to the settings service.
 
@@ -213,6 +218,8 @@ class AppState:
         self.plan_at = plan_at
         self.executor = executor
         self.intake_lock = asyncio.Lock()
+        self.savings_lock = asyncio.Lock()
+        self.savings_cache: tuple[_SavingsCacheKey, bytes] | None = None
         self.refused_site: str | None = None
         self.integration_link = IntegrationLink(
             None, None, False, ParsedSolarForecast(load_solar_source_kind(settings)),
@@ -701,6 +708,65 @@ def build_app(
                 guard_limited=st.guard_limited,
             )
             return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+
+        @app.get("/api/savings")
+        async def get_savings(request: Request) -> Response:
+            """Read only the measured ledger and its Axle evidence for Home."""
+            st = _state_of(request)
+            settings = st.settings
+            headers = {"Cache-Control": "no-store"}
+            try:
+                now = datetime.now(UTC)
+                repair = await last_repair(settings.db_path)
+                # Invalidate on both claim and completion, even within one half-hour.
+                repair_key = (repair.started_at, repair.finished_at) if repair is not None else None
+                key = (slot_start(now), repair_key, settings.db_path, settings.timezone)
+
+                def cached_response() -> Response | None:
+                    cached = st.savings_cache
+                    if cached is not None and cached[0] == key:
+                        return Response(cached[1], media_type="application/json", headers=headers)
+                    return None
+
+                if (cached := cached_response()) is not None:
+                    return cached
+                async with st.savings_lock:
+                    if (cached := cached_response()) is not None:
+                        return cached
+                    if await asyncio.to_thread(
+                        table_present, settings.db_path, "energy_ledger_slots",
+                    ):
+                        ledger = EnergyLedger(settings.db_path)
+                        tz = load_timezone(settings.timezone)
+                        today = now.astimezone(tz).date()
+                        ranges: list[SavingsRange] = []
+                        for period in PERIODS:
+                            if period == "all":
+                                first = await ledger.first_slot()
+                                if first is None:
+                                    ranges.append(empty_range(period))
+                                    continue
+                                if first.utcoffset() is None:
+                                    raise ValueError("naive ledger instant")
+                                start, end = first, now
+                            else:
+                                start, stop = range_bounds(period, today, tz)
+                                end = min(stop, now)
+                            # The previous half-hour can price a Happy Hour spanning the start.
+                            rows = await ledger.slots(start - HALF_HOUR, end)
+                            events, event_rows = await window_evidence(settings.db_path, start, end)
+                            ranges.append(await asyncio.to_thread(
+                                savings_range, period, rows, start, end, tz, events, event_rows,
+                            ))
+                        response = JSONResponse({"ranges": ranges, "ledger": "ok"}, headers=headers)
+                        st.savings_cache = key, bytes(response.body)
+                        return response
+            except Exception:  # noqa: BLE001 - fail closed without exposing stored evidence
+                pass
+            log.warning("Savings read failed")
+            return JSONResponse({
+                "ranges": [empty_range(period) for period in PERIODS], "ledger": "unavailable",
+            }, headers=headers)
 
         @app.get("/api/mode")
         async def get_mode(request: Request) -> JSONResponse:

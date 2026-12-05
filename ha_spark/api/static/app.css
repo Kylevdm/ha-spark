@@ -314,8 +314,7 @@ dialog { max-width: min(36rem, 95vw); background: var(--surface); color: var(--t
     .plan-with-ledger > .why-ledger { grid-column: 2; }
 }
 
-/* #854: Home, the status ledger. #857 adds the savings column beside this
-   section above 64rem; until then Home is one column at every width. */
+/* #854: Home, the status ledger. #857 places savings beside status above 64rem. */
 .home h1 { margin-top: 0; }
 .home-ledger {
     margin: 0;
@@ -452,4 +451,42 @@ dialog { max-width: min(36rem, 95vw); background: var(--surface); color: var(--t
     .activity-layout { display: grid; grid-template-columns: 1fr 1fr; align-items: start; gap: 1rem; }
     .activity-spine:not(.is-open) { display: block; }
     .activity-toggle { display: none; }
+}
+
+/* #857: Home savings */
+.home-columns { display: grid; gap: 1rem; align-items: start; }
+.home-status, .home-savings { min-width: 0; }
+.home-savings {
+    padding: 1rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: .5rem;
+    overflow-wrap: anywhere;
+}
+.home-savings h2 { margin: 0; font-size: 1.125rem; }
+.home-savings-note { margin: .35rem 0 0; color: var(--muted); font-size: .9rem; }
+.home-savings-table { width: 100%; margin-top: .7rem; border-collapse: collapse; }
+.home-savings-table th, .home-savings-table td {
+    padding: .5rem .75rem .5rem 0;
+    border-top: 1px solid var(--border);
+    text-align: start;
+    vertical-align: top;
+}
+.home-savings-table :is(th, td):last-child { padding-inline-end: 0; }
+.home-savings-table thead th { border-top: 0; color: var(--muted); font-size: .85rem; }
+.home-savings-table th[scope="row"] { font-weight: 600; }
+.home-money { font-weight: 600; font-variant-numeric: tabular-nums; }
+.home-coverage { color: var(--muted); font-size: .9rem; }
+.home-axle { margin: .7rem 0 0; padding-inline-start: 1.1rem; }
+.home-free { margin: .7rem 0 0; }
+.home-savings-caption {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+@media (width > 64rem) {
+    .home-columns { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
 }

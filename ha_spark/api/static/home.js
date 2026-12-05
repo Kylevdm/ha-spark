@@ -1,12 +1,9 @@
-// #854: Home, the status ledger. Every fact and sentence comes from the
-// /api/status payload or the one-source helpers in header.js; this module
-// holds only short code→word tables (each with a fixed "other" entry that
-// never echoes the code), the owner-fixed UI-state strings, and the
-// visible-refresh helper. Variant B: the header bar carries the mode, so
-// there is no Mode row here.
+// Home's status ledger and Battery savings are separate read-only views.
+// The header bar carries the mode, so there is no Mode row here.
 import {html, useEffect, useState}
     from "./vendor/htm-3.1.1-preact-standalone.module.js";
 import {fallbackSentence} from "./header.js";
+import {BATTERY_SAVINGS_GLOSSARY} from "./statistics.js";
 
 // snapshot_v4.Device.reason codes.
 const DEVICE_REASONS = {
@@ -44,6 +41,109 @@ export const HOME_TEXT = {
         "The battery reading is shown only while the integration link is connected.",
     statusUnavailable: "Status unavailable. Reload to try again.",
 };
+
+export const SAVINGS_TEXT = {
+    heading: "Battery savings",
+    caption: "Battery savings by period",
+    period: "Period",
+    coverage: "Coverage",
+    loading: "Loading Battery savings…",
+    unavailable: "Battery savings unavailable.",
+    figureUnavailable: "unavailable",
+    coverageUnavailable: "Coverage unavailable",
+    covered: pct => `${pct}% covered`,
+    noAxle: "No Axle earnings.",
+    axleUnavailable: "Axle earnings unavailable.",
+    axleIncluded: value => `Including ${value} estimated Axle earnings.`,
+    axleLine: (period, sentence) => `${period}: ${sentence}`,
+    freeUnavailable: "Free sessions: value unavailable.",
+    freeRangeUnavailable: period => `${period}: value unavailable.`,
+    freeWorth: values => `Free sessions: worth ${values}, at your normal rate.`,
+    freePartlyCounted: "Partly counted in Battery savings; never added to them.",
+    ledgerFrom: date => `Since the ledger began: from ${date}, when the energy ledger began, not install day.`,
+    ledgerNoDate: "Since the ledger began counts from when the energy ledger began, not install day.",
+    ranges: {
+        week: ["This week", "this week"],
+        month: ["This month", "this month"],
+        all: ["Since the ledger began", "since the ledger began"],
+        other: ["Another period", "for another period"],
+    },
+};
+
+const moneyFormat = new Intl.NumberFormat("en-GB", {style: "currency", currency: "GBP"});
+const periodList = new Intl.ListFormat("en-GB");
+const ledgerDateFormat = new Intl.DateTimeFormat("en-GB", {
+    day: "numeric", month: "long", year: "numeric", timeZone: "UTC",
+});
+
+export function savingsRangeWords(code) {
+    return tableWords(SAVINGS_TEXT.ranges, code)[0];
+}
+
+function money(value) {
+    return value == null ? SAVINGS_TEXT.figureUnavailable : moneyFormat.format(value);
+}
+
+export function coverageWords(value) {
+    return value == null ? SAVINGS_TEXT.coverageUnavailable
+        : SAVINGS_TEXT.covered(Math.round(value * 10) / 10);
+}
+
+export function axleSentence(range) {
+    if (range.axle_earnings == null) return SAVINGS_TEXT.axleUnavailable;
+    return range.axle_earnings === 0 ? SAVINGS_TEXT.noAxle
+        : SAVINGS_TEXT.axleIncluded(money(range.axle_earnings));
+}
+
+export function freeSessionLine(ranges) {
+    const known = [];
+    const missing = [];
+    for (const range of ranges) {
+        const [label, inSentence] = tableWords(SAVINGS_TEXT.ranges, range.range);
+        if (range.free_session_value == null) missing.push(SAVINGS_TEXT.freeRangeUnavailable(label));
+        else known.push(`${money(range.free_session_value)} ${inSentence}`);
+    }
+    const details = known.length ? [SAVINGS_TEXT.freeWorth(periodList.format(known)), ...missing]
+        : [SAVINGS_TEXT.freeUnavailable];
+    return [...details, SAVINGS_TEXT.freePartlyCounted].join(" ");
+}
+
+export function ledgerNote(ranges) {
+    const start = ranges.find(range => range.range === "all")?.start;
+    // Format the household calendar date, not the instant in the browser's zone.
+    const date = start == null ? NaN : Date.parse(`${start.slice(0, 10)}T00:00:00Z`);
+    return Number.isFinite(date) ? SAVINGS_TEXT.ledgerFrom(ledgerDateFormat.format(date))
+        : SAVINGS_TEXT.ledgerNoDate;
+}
+
+function Savings({savings}) {
+    const ranges = savings?.ledger === "ok" ? savings.ranges : null;
+    return html`<section class="home-savings" aria-labelledby="home-savings-heading">
+        <h2 id="home-savings-heading">${SAVINGS_TEXT.heading}</h2>
+        ${ranges == null ? html`<p>${savings == null ? SAVINGS_TEXT.loading
+            : SAVINGS_TEXT.unavailable}</p>` : html`
+            <p class="home-savings-note">${BATTERY_SAVINGS_GLOSSARY}</p>
+            <table class="home-savings-table">
+                <caption class="home-savings-caption">${SAVINGS_TEXT.caption}</caption>
+                <thead><tr>
+                    <th scope="col">${SAVINGS_TEXT.period}</th>
+                    <th scope="col">${SAVINGS_TEXT.heading}</th>
+                    <th scope="col">${SAVINGS_TEXT.coverage}</th>
+                </tr></thead>
+                <tbody>${ranges.map(range => html`<tr key=${range.range}>
+                    <th scope="row">${savingsRangeWords(range.range)}</th>
+                    <td class="home-money">${money(range.battery_savings)}</td>
+                    <td class="home-coverage">${coverageWords(range.coverage_pct)}</td>
+                </tr>`)}</tbody>
+            </table>
+            <ul class="home-axle">${ranges.map(range => html`<li key=${range.range}>
+                ${SAVINGS_TEXT.axleLine(savingsRangeWords(range.range), axleSentence(range))}
+            </li>`)}</ul>
+            <p class="home-free">${freeSessionLine(ranges)}</p>
+            <p class="home-savings-note">${ledgerNote(ranges)}</p>
+        `}
+    </section>`;
+}
 
 export function deviceReasonWords(reason) {
     return tableWords(DEVICE_REASONS, reason);
@@ -230,6 +330,7 @@ function SiteRows({status}) {
 export function Home({health, refresh}) {
     const repair = health.configuration?.status === "configuration_repair";
     const [status, setStatus] = useState(null);
+    const [savings, setSavings] = useState(null);
     const [loadedAt, setLoadedAt] = useState(null);
     const [failed, setFailed] = useState(false);
     const [reloadCount, setReloadCount] = useState(0);
@@ -265,8 +366,24 @@ export function Home({health, refresh}) {
         };
     }, [repair, health.daemon, health.plan_at, reloadCount]);
 
-    // One reload action for the Refresh button; #857 extends it with the
-    // savings fetch.
+    // Keep savings separate: neither the timer nor a new plan triggers this read.
+    useEffect(() => {
+        if (repair || health.daemon !== "running") return;
+        let active = true;
+        async function loadSavings() {
+            try {
+                const response = await fetch("api/savings", {cache: "no-store"});
+                const result = response.ok ? await response.json() : {ledger: "unavailable"};
+                if (active) setSavings(result ?? {ledger: "unavailable"});
+            } catch {
+                if (active) setSavings({ledger: "unavailable"});
+            }
+        }
+        void loadSavings();
+        return () => { active = false; };
+    }, [repair, health.daemon, reloadCount]);
+
+    // The button reloads status and savings through reloadCount, and health directly.
     const reload = () => {
         setReloadCount(count => count + 1);
         void refresh();
@@ -293,22 +410,25 @@ export function Home({health, refresh}) {
     const plan = status.plan;
     // Missing or non-boolean `applied` is never read as applied.
     const greyed = plan != null && plan.applied !== true;
-    // #857 adds the savings section here; until then Home is the status
-    // column alone at every width.
     return html`<section class="home" aria-label="Home status">
         <h1>Home</h1>
-        ${greyed ? html`<p class="home-notice" role="status">${HOME_TEXT.nothingApplied}</p>`
-            : null}
-        ${plan == null ? html`<dl class="home-ledger home-plan" aria-label="Now and next">
-            <${Row} label="Now">${HOME_TEXT.noPlan}<//>
-            <${Row} label="Next">${HOME_TEXT.nextWillAppear}<//>
-        </dl>` : html`<${PlanRows} plan=${plan} now=${loadedAt ?? new Date()}
-            greyed=${greyed}/>`}
-        <${SiteRows} status=${status}/>
-        <p class="home-update">
-            ${loadedAt == null ? null
-                : html`<span>Updated at ${clock(loadedAt.toISOString())}.</span>`}
-            <button type="button" onClick=${reload}>Refresh</button>
-        </p>
+        <div class="home-columns">
+            <div class="home-status">
+                ${greyed ? html`<p class="home-notice" role="status">
+                    ${HOME_TEXT.nothingApplied}</p>` : null}
+                ${plan == null ? html`<dl class="home-ledger home-plan" aria-label="Now and next">
+                    <${Row} label="Now">${HOME_TEXT.noPlan}<//>
+                    <${Row} label="Next">${HOME_TEXT.nextWillAppear}<//>
+                </dl>` : html`<${PlanRows} plan=${plan} now=${loadedAt ?? new Date()}
+                    greyed=${greyed}/>`}
+                <${SiteRows} status=${status}/>
+                <p class="home-update">
+                    ${loadedAt == null ? null
+                        : html`<span>Updated at ${clock(loadedAt.toISOString())}.</span>`}
+                    <button type="button" onClick=${reload}>Refresh</button>
+                </p>
+            </div>
+            <${Savings} savings=${savings}/>
+        </div>
     </section>`;
 }
