@@ -122,15 +122,17 @@ dialog { max-width: min(36rem, 95vw); background: var(--surface); color: var(--t
     .shell > nav {
         display: flex;
         align-items: center;
-        gap: .1rem;
+        /* #854: five nav items must fit at 390 px, so the strip's spacing is
+           tighter than the original four-item layout. */
+        gap: .05rem;
         width: auto;
-        padding: .35rem .5rem;
+        padding: .35rem .3rem;
         overflow-x: auto;
         border-bottom: 1px solid var(--border);
     }
     .shell > nav > :is(strong, a) {
         flex: 0 0 auto;
-        padding: .45rem;
+        padding: .45rem .25rem;
         white-space: nowrap;
     }
     .shell > nav a[aria-current="page"] {
@@ -197,3 +199,52 @@ dialog { max-width: min(36rem, 95vw); background: var(--surface); color: var(--t
 .why-reasons summary::marker { color: var(--accent); }
 .why-reasons > div { padding: 0 1rem .85rem; overflow-wrap: anywhere; }
 .why-reasons li + li { margin-top: .35rem; }
+
+/* #854: Home, the status ledger. #857 adds the savings column beside this
+   section above 64rem; until then Home is one column at every width. */
+.home h1 { margin-top: 0; }
+.home-ledger {
+    margin: 0;
+    padding: 0 1rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: .5rem;
+}
+.home-site { margin-top: .75rem; }
+.home-row {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: .15rem;
+    padding: .7rem 0;
+    border-top: 1px solid var(--border);
+}
+.home-row:first-child { border-top: 0; }
+.home-row dt { color: var(--muted); font-weight: 600; }
+.home-row dd { margin: 0; overflow-wrap: anywhere; }
+.home-row-warn dd { color: var(--text); }
+.home-plan.is-greyed { opacity: .55; }
+.home-notice {
+    margin: 0 0 .6rem;
+    padding: .6rem .8rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-inline-start: .3rem solid #ca8a04;
+    border-radius: .4rem;
+}
+.home-muted { color: var(--muted); }
+.home-paused { display: block; margin-top: .35rem; color: var(--muted); }
+.home-chip {
+    padding: 0 .35rem;
+    border: 1px solid var(--border);
+    border-radius: .25rem;
+    font-size: .85rem;
+    text-transform: uppercase;
+    letter-spacing: .03em;
+}
+.home-devices { margin: .2rem 0 0; padding-inline-start: 1.1rem; }
+.home-update { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.home-update span { color: var(--muted); }
+.home-update button { margin: 0; }
+@media (width >= 30rem) {
+    .home-row { grid-template-columns: 7.5rem minmax(0, 1fr); gap: 1rem; }
+}

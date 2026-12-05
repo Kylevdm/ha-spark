@@ -114,6 +114,7 @@ from ha_spark.api.server import (
     serve_in_background,
     stop_server,
 )
+from ha_spark.api.status_view import SocProjection
 from ha_spark.authority import (
     FALLBACK_CAUSE_SOC_INTEGRITY,
     AuthorityStore,
@@ -2393,12 +2394,19 @@ async def _run_paired(
             # minute in every operating state, reused by everything below.
             def _observed(observed: SocMeasurement) -> None:
                 state.soc_observation_ok = observed.ok
+                # #854: the ingress status projection of the same measurement;
+                # display only, never a planning or gate input.
+                state.soc_projection = SocProjection.from_measurement(observed)
 
             measurement = (
                 snapshot_soc(state.integration_link, now, settings) if native
                 else await soc_monitor_tick(settings, monitor, _observed)
             )
             state.soc_observation_ok = measurement is not None and measurement.ok
+            state.soc_projection = (
+                SocProjection.from_measurement(measurement)
+                if measurement is not None else None
+            )
             solis_fallback_active = monitor.fallback_active and any(
                 device.type == "inverter" and device.driver == "solis"
                 for device in settings.devices
