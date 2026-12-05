@@ -1,7 +1,9 @@
 import {html} from "../vendor/htm-3.1.1-preact-standalone.module.js";
 
 // Join only the planner's points. No additional forecast values are created here.
-export function SocLane({timeline, x, left, right}) {
+import {formatDateTime} from "../dates.js";
+
+export function SocLane({timeline, x, left, right, dates}) {
     const points = timeline.soc;
     const {min_soc, target_soc} = timeline.headline;
     const y = value => 120 - value * 0.8;
@@ -27,7 +29,7 @@ export function SocLane({timeline, x, left, right}) {
             points=${points.map(point => `${x(point.at)},${y(point.soc_pct)}`).join(" ")}/>` : null}
         ${points?.map(point => html`<circle class="soc-point" key=${point.at}
             cx=${x(point.at)} cy=${y(point.soc_pct)} r="2">
-            <title>${point.at} · ${point.soc_pct.toFixed(1)}% · forecast</title>
+            <title>${formatDateTime(point.at, dates.format, dates.now)} · ${point.soc_pct.toFixed(1)}% · forecast</title>
         </circle>`)}
     </g>`;
 }

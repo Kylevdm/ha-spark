@@ -1,5 +1,6 @@
 import {html, useEffect, useState}
     from "./vendor/htm-3.1.1-preact-standalone.module.js";
+import {formatDate} from "./dates.js";
 import {modeWord} from "./header.js";
 import {REQUESTERS} from "./mode.js";
 
@@ -83,19 +84,19 @@ export function askParts(slot) {
     return parts;
 }
 
-function dateAndClock(instant, day) {
-    const date = instant.slice(0, 10);
-    return date === day ? clock(instant) : `${date} ${clock(instant)}`;
+function dateAndClock(instant, day, {format, now} = {}) {
+    return instant.slice(0, 10) === day ? clock(instant)
+        : `${formatDate(instant, format, now)} ${clock(instant)}`;
 }
 
-export function axleParts(axle, day) {
+export function axleParts(axle, day, dates) {
     return [
         `${tableWords(DIRECTIONS, axle.direction)} ${T.window} `
-            + `${dateAndClock(axle.start, day)}–${dateAndClock(axle.end, day)}`,
-        `${T.accepted} ${dateAndClock(axle.accepted_at, day)}`,
+            + `${dateAndClock(axle.start, day, dates)}–${dateAndClock(axle.end, day, dates)}`,
+        `${T.accepted} ${dateAndClock(axle.accepted_at, day, dates)}`,
         axle.committed_kwh == null ? null : `${axle.committed_kwh.toFixed(1)} kWh ${T.committed}`,
         axle.rate_gbp_kwh == null ? null : `£${axle.rate_gbp_kwh.toFixed(2)}/kWh`,
-        axle.cancelled_at == null ? null : `${T.cancelled} ${dateAndClock(axle.cancelled_at, day)}`,
+        axle.cancelled_at == null ? null : `${T.cancelled} ${dateAndClock(axle.cancelled_at, day, dates)}`,
         axle.stop_reason == null ? null : tableWords(STOPS, axle.stop_reason),
     ].filter(part => part != null);
 }
@@ -134,7 +135,7 @@ function Ribbon({payload}) {
     </figure>`;
 }
 
-function Glance({payload}) {
+function Glance({payload, dates}) {
     const unrecorded = payload.sources.readiness_slots === "ok"
         ? payload.slots.filter(slot => slot.ask === "charge_unrecorded").length : 0;
     return html`<section class="activity-glance" aria-labelledby="activity-glance">
@@ -152,7 +153,7 @@ function Glance({payload}) {
             && Object.values(payload.sources).includes("ok") && html`<p>${T.nothingRecorded}</p>`}
         ${payload.axle_events.length > 0 && html`<ul class="activity-cards">
             ${payload.axle_events.map((axle, i) => {
-                const [window, ...details] = axleParts(axle, payload.day.date);
+                const [window, ...details] = axleParts(axle, payload.day.date, dates);
                 return html`<li key=${i} class="activity-card">
                     <strong>${T.axle} · ${window}</strong>
                     <p>${details.join(" · ")}</p>
@@ -172,7 +173,7 @@ function PlanAsk({slot}) {
     </li>`;
 }
 
-function groupHours(payload, filter) {
+function groupHours(payload, filter, dates) {
     const rows = [];
     if (filter === "all" || filter === "plan") {
         rows.push(...payload.slots.map(slot => ({at: slot.slot_start, slot})));
@@ -184,7 +185,7 @@ function groupHours(payload, filter) {
     for (const row of rows.sort((a, b) => Date.parse(b.at) - Date.parse(a.at))) {
         // The offset is part of the key so the repeated autumn hour gets two groups.
         const offset = row.at.match(/[+-]\d\d:\d\d$/)?.[0] ?? "";
-        const label = `${dateAndClock(row.at, payload.day.date).slice(0, -2)}00`;
+        const label = `${dateAndClock(row.at, payload.day.date, dates).slice(0, -2)}00`;
         const key = `${label} ${offset}`;
         if (!hours.has(key)) hours.set(key, {label, offset, rows: []});
         hours.get(key).rows.push(row);
@@ -192,8 +193,8 @@ function groupHours(payload, filter) {
     return [...hours.values()];
 }
 
-function Spine({payload, open, filter, setFilter}) {
-    const hours = groupHours(payload, filter);
+function Spine({payload, open, filter, setFilter, dates}) {
+    const hours = groupHours(payload, filter, dates);
     const {sources} = payload;
     const notices = [];
     if ((filter === "all" || filter === "plan") && sources.readiness_slots !== "ok") {
@@ -223,13 +224,13 @@ function Spine({payload, open, filter, setFilter}) {
                 : html`<li key=${i} class="activity-row" data-kind="axle">
                     <time datetime=${at}>${clock(at)}</time>
                     <div><strong>${T.axle}</strong>
-                        <div>${axleParts(axle, payload.day.date).join(" · ")}</div></div>
+                        <div>${axleParts(axle, payload.day.date, dates).join(" · ")}</div></div>
                 </li>`)}</ul>
         </div>`)}
     </section>`;
 }
 
-export function Activity() {
+export function Activity({dates}) {
     const [requested, setRequested] = useState({day: null});
     const [payload, setPayload] = useState(null);
     const [failed, setFailed] = useState(false);
@@ -268,17 +269,18 @@ export function Activity() {
             <div class="activity-day" role="group" aria-label=${T.dayNav}>
                 <button type="button" disabled=${payload.day.older == null}
                     onClick=${() => requestDay(payload.day.older)}>${T.older}</button>
-                <time datetime=${payload.day.date}>${payload.day.date}</time>
+                <time datetime=${payload.day.date}>${formatDate(
+                    payload.day.date, dates.format, dates.now)}</time>
                 <button type="button" disabled=${payload.day.newer == null}
                     onClick=${() => requestDay(payload.day.newer)}>${T.newer}</button>
             </div>
             <div class="activity-layout">
-                <${Glance} payload=${payload}/>
+                <${Glance} payload=${payload} dates=${dates}/>
                 <button class="activity-toggle" type="button" aria-controls="activity-spine"
                     aria-expanded=${open ? "true" : "false"} onClick=${() => setOpen(!open)}>
                     ${open ? T.seeLess : T.seeMore}
                 </button>
-                <${Spine} payload=${payload} open=${open} filter=${filter} setFilter=${setFilter}/>
+                <${Spine} payload=${payload} open=${open} filter=${filter} setFilter=${setFilter} dates=${dates}/>
             </div>`}
     </section>`;
 }

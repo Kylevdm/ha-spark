@@ -80,6 +80,21 @@ def test_invalid_store_enters_repair_naming_fields_only(store: Path) -> None:
     assert settings_bytes(store) == before
 
 
+def test_invalid_stored_date_format_enters_configuration_repair(store: Path) -> None:
+    corrupt(store, date_format=CANARY)
+    service = daemon_service(store)
+    with pytest.raises(ConfigurationRepair, match="date_format"):
+        service.load(writable=True)
+    state = AppState(service.bootstrap, service.options_path, settings_service=service)
+    with owner_client(state) as client:
+        response = client.get("/api/config")
+    assert response.status_code == 200
+    view = response.json()
+    assert view["status"] == "configuration_repair"
+    assert any("date_format" in reason for reason in view["reasons"])
+    assert CANARY not in response.text
+
+
 def test_missing_store_after_marker_never_reseeds_or_defaults(store: Path) -> None:
     for name in ("ha_spark_config.json", "ha_spark_secrets.json"):
         (store / name).unlink()

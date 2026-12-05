@@ -52,7 +52,7 @@ const axle = {direction: 'export', start: '2026-07-18T23:45:00+01:00',
               end: '2026-07-19T00:15:00+01:00', accepted_at: '2026-07-18T22:00:00+01:00',
               stop_reason: null, committed_kwh: null, rate_gbp_kwh: 0.4, cancelled_at: null};
 assert.deepEqual(axleParts(axle, '2026-07-18'),
-                 ['Export window 23:45–2026-07-19 00:15', 'Accepted 22:00', '£0.40/kWh']);
+                 ['Export window 23:45–19-07-2026 00:15', 'Accepted 22:00', '£0.40/kWh']);
 for (const [stop_reason, text] of [['aborted', 'Stopped early'],
     ['tripped', 'Stopped over the site limit'], ['unverified', 'Stop not verified']]) {
     assert.equal(axleParts({...axle, stop_reason}, '2026-07-18').at(-1), text);
@@ -63,7 +63,7 @@ for (const canary of ['private_canary', 'constructor', '__proto__']) {
     assert.deepEqual(askParts({...noAsk, ask: canary}), ['Ask not recorded']);
     assert.deepEqual(askParts({...noAsk, hold_state: canary}), ['No change', 'Hold not recorded']);
     assert.deepEqual(axleParts({...axle, direction: canary, stop_reason: canary}, '2026-07-18'),
-        ['Other window 23:45–2026-07-19 00:15', 'Accepted 22:00', '£0.40/kWh',
+        ['Other window 23:45–19-07-2026 00:15', 'Accepted 22:00', '£0.40/kWh',
          'Other stop reason']);
 }
 assert.equal(T.nothingWritten, 'Nothing was written');

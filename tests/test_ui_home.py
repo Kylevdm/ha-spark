@@ -264,13 +264,13 @@ def test_savings_table_and_layout(browser, preview_origin, width):
         elif scenario == "savings-negative":
             assert "-£2.20" in text
         elif scenario == "savings-new":
-            assert "from 14 January 2026" in text
+            assert "from 14-01-2026" in text
             assert table.locator(".home-coverage").all_inner_texts() == [
                 "39.4% covered", "11.4% covered", "100% covered",
             ]
         else:
             assert "Including £2.89 estimated Axle earnings." in text
-            assert "from 14 March 2025" in text
+            assert "from 14-03-2025" in text
     finally:
         page.context.close()
 

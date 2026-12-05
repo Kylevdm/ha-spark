@@ -2,6 +2,7 @@
 // The header bar carries the mode, so there is no Mode row here.
 import {html, useEffect, useState}
     from "./vendor/htm-3.1.1-preact-standalone.module.js";
+import {formatDate, relativeDateTime, utcToHousehold} from "./dates.js";
 import {fallbackSentence} from "./header.js";
 import {BATTERY_SAVINGS_GLOSSARY} from "./statistics.js";
 
@@ -72,9 +73,6 @@ export const SAVINGS_TEXT = {
 
 const moneyFormat = new Intl.NumberFormat("en-GB", {style: "currency", currency: "GBP"});
 const periodList = new Intl.ListFormat("en-GB");
-const ledgerDateFormat = new Intl.DateTimeFormat("en-GB", {
-    day: "numeric", month: "long", year: "numeric", timeZone: "UTC",
-});
 
 export function savingsRangeWords(code) {
     return tableWords(SAVINGS_TEXT.ranges, code)[0];
@@ -108,15 +106,13 @@ export function freeSessionLine(ranges) {
     return [...details, SAVINGS_TEXT.freePartlyCounted].join(" ");
 }
 
-export function ledgerNote(ranges) {
+export function ledgerNote(ranges, {format, now} = {}) {
     const start = ranges.find(range => range.range === "all")?.start;
-    // Format the household calendar date, not the instant in the browser's zone.
-    const date = start == null ? NaN : Date.parse(`${start.slice(0, 10)}T00:00:00Z`);
-    return Number.isFinite(date) ? SAVINGS_TEXT.ledgerFrom(ledgerDateFormat.format(date))
-        : SAVINGS_TEXT.ledgerNoDate;
+    const date = formatDate(start, format, now);
+    return date ? SAVINGS_TEXT.ledgerFrom(date) : SAVINGS_TEXT.ledgerNoDate;
 }
 
-function Savings({savings}) {
+function Savings({savings, dates}) {
     const ranges = savings?.ledger === "ok" ? savings.ranges : null;
     return html`<section class="home-savings" aria-labelledby="home-savings-heading">
         <h2 id="home-savings-heading">${SAVINGS_TEXT.heading}</h2>
@@ -140,7 +136,7 @@ function Savings({savings}) {
                 ${SAVINGS_TEXT.axleLine(savingsRangeWords(range.range), axleSentence(range))}
             </li>`)}</ul>
             <p class="home-free">${freeSessionLine(ranges)}</p>
-            <p class="home-savings-note">${ledgerNote(ranges)}</p>
+            <p class="home-savings-note">${ledgerNote(ranges, dates)}</p>
         `}
     </section>`;
 }
@@ -167,27 +163,16 @@ export function ageWords(seconds) {
 const timeFormat = new Intl.DateTimeFormat(undefined, {
     hour: "2-digit", minute: "2-digit", hourCycle: "h23",
 });
-const weekdayFormat = new Intl.DateTimeFormat(undefined, {
-    weekday: "short", day: "numeric", month: "short",
-});
 
 export function clock(instant) {
     return instant == null ? "—" : timeFormat.format(new Date(instant));
 }
 
-function dayKey(value) {
-    const date = new Date(value);
-    return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
-}
-
-export function whenLabel(instant, now) {
-    if (instant == null) return "—";
-    const day = dayKey(instant);
-    if (day === dayKey(now)) return `${clock(instant)} today`;
-    const tomorrow = new Date(now);
-    tomorrow.setDate(tomorrow.getDate() + 1);
-    if (day === dayKey(tomorrow)) return `${clock(instant)} tomorrow`;
-    return `${weekdayFormat.format(new Date(instant))} at ${clock(instant)}`;
+export function whenLabel(instant, now, {format, now: householdNow} = {}, timeZone) {
+    // Status sends UTC; compare calendar days in the same zone as the label.
+    const at = utcToHousehold(instant, timeZone);
+    const current = utcToHousehold(now.toISOString(), timeZone);
+    return relativeDateTime(at, current, format, householdNow ?? current);
 }
 
 // One refresh loop for Home: status and health re-fetch every 60 s while the
@@ -270,7 +255,7 @@ function Row({label, children, warn = false}) {
     </div>`;
 }
 
-function PlanRows({plan, now, greyed}) {
+function PlanRows({plan, now, greyed, dates, timeZone}) {
     const ledger = greyed ? "home-ledger home-plan is-greyed" : "home-ledger home-plan";
     // Untrusted SoC: one masked sentence for both facts, shown once. A
     // fallback in charge keeps its sentence as Now and carries the masked
@@ -296,7 +281,7 @@ function PlanRows({plan, now, greyed}) {
         ? html`<${Row} label="Next">${HOME_TEXT.noNext}<//>`
         : html`<${Row} label="Next">
             <time class="home-muted" datetime=${plan.next.at}>
-                ${whenLabel(plan.next.at, now)}</time> — ${plan.next.sentence}
+                ${whenLabel(plan.next.at, now, dates, timeZone)}</time> — ${plan.next.sentence}
         <//>`;
     return html`<dl class=${ledger} aria-label="Now and next">
         ${nowRow}${nextRow}
@@ -327,7 +312,7 @@ function SiteRows({status}) {
     return html`<dl class="home-ledger home-site" aria-label="This site">${rows}</dl>`;
 }
 
-export function Home({health, refresh}) {
+export function Home({health, refresh, dates}) {
     const repair = health.configuration?.status === "configuration_repair";
     const [status, setStatus] = useState(null);
     const [savings, setSavings] = useState(null);
@@ -420,7 +405,7 @@ export function Home({health, refresh}) {
                     <${Row} label="Now">${HOME_TEXT.noPlan}<//>
                     <${Row} label="Next">${HOME_TEXT.nextWillAppear}<//>
                 </dl>` : html`<${PlanRows} plan=${plan} now=${loadedAt ?? new Date()}
-                    greyed=${greyed}/>`}
+                    greyed=${greyed} dates=${dates} timeZone=${status.household_timezone}/>`}
                 <${SiteRows} status=${status}/>
                 <p class="home-update">
                     ${loadedAt == null ? null
@@ -428,7 +413,7 @@ export function Home({health, refresh}) {
                     <button type="button" onClick=${reload}>Refresh</button>
                 </p>
             </div>
-            <${Savings} savings=${savings}/>
+            <${Savings} savings=${savings} dates=${dates}/>
         </div>
     </section>`;
 }

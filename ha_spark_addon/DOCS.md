@@ -1674,6 +1674,12 @@ accuracy and meter reconciliation each show "unavailable" on their own when
 their evidence can't be read. Coverage follows the rule above, so every period
 matches `stats` exactly.
 
+#### Date format
+
+In the ingress **Settings** screen (`#/settings`), **Date format** sets how
+all dates are displayed. Choose `16-01-2026` (default), `16/01/2026`,
+`2026-01-16`, or `Friday 16 January` (with the year shown for other years).
+
 #### Repair data
 
 Settings → **Statistics data** (`#/settings`) holds the owner-only "Repair

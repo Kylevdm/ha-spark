@@ -1,6 +1,7 @@
 import {html, render, useState, useEffect, useCallback}
     from "./vendor/htm-3.1.1-preact-standalone.module.js";
 import {Activity} from "./activity.js";
+import {dateFormat, formatDateTime, utcToHousehold} from "./dates.js";
 import {HeaderStatus} from "./header.js";
 import {Home} from "./home.js";
 import {Mode} from "./mode.js";
@@ -17,7 +18,7 @@ function screenFromHash() {
     return location.hash === `#/${screen}` && screens.includes(screen) ? screen : "home";
 }
 
-function Plan({health}) {
+function Plan({health, config, onConfig, configFailed, dates}) {
     const [payload, setPayload] = useState(null);
     const [failed, setFailed] = useState(false);
     const [reloadCount, setReloadCount] = useState(0);
@@ -67,7 +68,8 @@ function Plan({health}) {
     if (!timeline) return html`<section><h1>Plan</h1><p>no plan yet</p>
         <${Controls} health=${health} reload=${() => setReloadCount(reloadCount + 1)}
             outcome=${outcome} onOutcome=${setOutcome}/>
-        <${PlanParts} health=${health} timeline=${null}/></section>`;
+        <${PlanParts} health=${health} timeline=${null} config=${config} onConfig=${onConfig}
+            configFailed=${configFailed}/></section>`;
     const {headline, costs, why} = timeline;
     const annotations = why?.annotations ?? [];
     const annotated = whyView === "Timeline";
@@ -88,10 +90,12 @@ function Plan({health}) {
             <${WhyToggle} view=${whyView} selectView=${selectView}/>
             ${whyView === "Answer" && why && html`<${WhyAnswer} headline=${headline} why=${why}/>`}
             ${annotated && html`<${WhyTimeline} annotations=${annotations} now=${timeline.now}
-                selected=${selectedAnnotation} select=${selectAnnotation}/>`}
+                selected=${selectedAnnotation} select=${selectAnnotation} dates=${dates}/>`}
         </section>
-        <p>Computed at <time datetime=${payload.generated_at}>${payload.generated_at}</time></p>
+        <p>Computed at <time datetime=${payload.generated_at}>${formatDateTime(
+            payload.generated_at, dates.format, dates.now) || "—"}</time></p>
         <${PlanParts} health=${health} timeline=${timeline} markers=${markers}
+            config=${config} onConfig=${onConfig} configFailed=${configFailed} dates=${dates}
             anchorView=${annotated || ledger ? whyView : null} chartAside=${ledger ? html`<${WhyLedger} why=${why}/>` : null}/>
         ${why && html`<${PlanForecast} costs=${costs} why=${why}/>`}
     </section>`;
@@ -101,6 +105,26 @@ function App() {
     const [screen, setScreen] = useState(screenFromHash);
     const [health, setHealth] = useState(null);
     const [failed, setFailed] = useState(false);
+    const [config, setConfig] = useState(null);
+    const [configFailed, setConfigFailed] = useState(false);
+    useEffect(() => {
+        async function loadConfig() {
+            try {
+                const response = await fetch("api/config", {cache: "no-store"});
+                if (!response.ok) throw new Error();
+                const value = await response.json();
+                if (!value?.settings) throw new Error();
+                setConfig(value);
+            } catch {
+                setConfigFailed(true);
+            }
+        }
+        void loadConfig();
+    }, []);
+    const dates = {
+        format: dateFormat(config?.settings.date_format),
+        now: utcToHousehold(new Date().toISOString(), config?.settings.timezone),
+    };
     const refresh = useCallback(async () => {
         try {
             const response = await fetch("api/health", {cache: "no-store"});
@@ -139,16 +163,18 @@ function App() {
                         : html`<p>Loading status…</p>`}
             </header>
             <main>${!failed && health ? screen === "home"
-                ? html`<${Home} health=${health} refresh=${refresh}/>`
+                ? html`<${Home} health=${health} refresh=${refresh} dates=${dates}/>`
                 : screen === "activity"
-                ? html`<${Activity}/>`
+                ? html`<${Activity} dates=${dates}/>`
                 : screen === "mode"
-                ? html`<${Mode} health=${health} refresh=${refresh}/>`
-                : screen === "statistics" ? html`<${Statistics}
+                ? html`<${Mode} health=${health} refresh=${refresh} dates=${dates}/>`
+                : screen === "statistics" ? html`<${Statistics} dates=${dates}
                     repair=${health.configuration?.status === "configuration_repair"}/>`
-                : screen === "settings" ? html`<${SettingsScreen}
+                : screen === "settings" ? html`<${SettingsScreen} dates=${dates}
+                    config=${config} onConfig=${setConfig} configFailed=${configFailed}
                     repair=${health.configuration?.status === "configuration_repair"}/>`
-                    : html`<${Plan} health=${health}/>` : null}</main>
+                    : html`<${Plan} health=${health} config=${config} onConfig=${setConfig}
+                        configFailed=${configFailed} dates=${dates}/>` : null}</main>
         </div>
     </div>`;
 }

@@ -226,6 +226,55 @@ def test_render(
 
 
 @pytest.mark.parametrize("preview_origin", ["base"], indirect=True)
+def test_date_format_save_updates_activity_and_computed_at_without_reloading(
+    browser: pw.Browser, preview_origin: tuple[str, str],
+) -> None:
+    _, origin = preview_origin
+    page = browser.new_page(timezone_id="Pacific/Kiritimati", service_workers="block")
+    reads = []
+    writes = []
+
+    def config(route: pw.Route) -> None:
+        if route.request.method == "GET":
+            reads.append(route.request.url)
+            route.continue_()
+        else:
+            writes.append((route.request.post_data_json,
+                           route.request.headers.get("x-ha-spark-request")))
+            route.fulfill(json={"status": "live", "revision": 1, "changed": ["date_format"]})
+
+    try:
+        page.route("**/*", lambda route: route.continue_()
+                   if route.request.url.startswith(f"{origin}/") else route.abort())
+        page.route(f"{origin}/api/config", config)
+        page.clock.set_fixed_time(FIXED_TIME)
+        page.goto(f"{origin}/#/activity")
+        day = page.locator('.activity-day time[datetime="2026-01-16"]')
+        pw.expect(day).to_have_text("16-01-2026")
+        page.get_by_role("link", name="Plan").click()
+        computed = page.get_by_text("Computed at", exact=False)
+        pw.expect(computed).to_have_text("Computed at 16-01-2026 at 12:00")
+        page.get_by_role("link", name="Settings").click()
+        picker = page.get_by_role("combobox", name="Date format", exact=True)
+        pw.expect(picker).to_have_value("dmy_dash")
+        assert picker.locator("option").all_text_contents() == [
+            "16-01-2026", "16/01/2026", "2026-01-16", "Friday 16 January",
+        ]
+        picker.select_option("long")
+        page.get_by_role("button", name="Save date format").click()
+        page.get_by_text("Date format saved.", exact=True).wait_for()
+        assert writes == [({"changes": {"date_format": "long"}, "expected_revision": 0}, "config")]
+        page.get_by_role("link", name="Activity").click()
+        pw.expect(day).to_have_text("Friday 16 January")
+        page.get_by_role("link", name="Plan").click()
+        pw.expect(computed).to_have_text("Computed at Friday 16 January at 12:00")
+        assert computed.locator("time").get_attribute("datetime") == FIXED_TIME.isoformat()
+        assert reads == [f"{origin}/api/config"]
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("preview_origin", ["base"], indirect=True)
 def test_failed_health_read_hides_previous_authority(
     browser: pw.Browser, preview_origin: tuple[str, str],
 ) -> None:
