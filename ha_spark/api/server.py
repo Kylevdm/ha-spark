@@ -68,6 +68,7 @@ from ha_spark.api.native_apply import snapshot_soc
 from ha_spark.api.site_pairing import load_pairing, save_pairing
 from ha_spark.api.snapshot_v4 import parse_snapshot_v4
 from ha_spark.api.static_assets import packaged_assets
+from ha_spark.api.status_view import SocProjection, status_payload
 from ha_spark.api.timeline import household_midnight, timeline_payload
 from ha_spark.api.topology_intake import accept_topology, parse_major_loads, parse_supply_guard
 from ha_spark.authority import (
@@ -218,6 +219,12 @@ class AppState:
         self.commands = CommandQueue("")
         self.loop_tick: datetime | None = None
         self.soc_observation_ok: bool = False
+        # #854: display-only projections for the ingress status route, set where
+        # the boolean above is set; never read by a planner, gate or write path.
+        self.soc_projection: SocProjection | None = None
+        # The last accepted heartbeat's guard verdict; False on add-on-owned
+        # sites and before any heartbeat.
+        self.guard_limited: bool = False
         # The running owner repair job, held so it is never garbage-collected.
         self.statistics_repair_task: asyncio.Task[None] | None = None
         # Ids of export transitions already notified (or knowingly left unsent).
@@ -519,6 +526,15 @@ def _state_of(request: Request) -> AppState:
     return state
 
 
+def _authority_status_view(st: AppState) -> dict[str, Any]:
+    """The authority facts /api/health and /api/status share; read-only."""
+    if st.executor is not None:
+        return st.executor.authority_status()
+    repair = st.settings_service.repair
+    loaded = load_authority(st.settings if repair is None else st.settings_service.bootstrap)
+    return authority_view(loaded.state, known=loaded.status == "known")
+
+
 def _register_agent_reads(app: FastAPI, state: AppState) -> None:
     """Register only the read set on the published listener."""
 
@@ -654,6 +670,35 @@ def build_app(
             return JSONResponse(await carbon_payload(
                 settings.db_path, settings.carbon_region, datetime.now(UTC),
             ), headers={"Cache-Control": "no-store"})
+
+        @app.get("/api/status")
+        async def get_status(request: Request) -> JSONResponse:
+            """The Home screen's read-only status projection (#854).
+
+            In-memory state only: no store is opened, nothing is written and no
+            request reaches a device, the authority store, settings or facts.
+            """
+            st = _state_of(request)
+            now = datetime.now(UTC)
+            authority = _authority_status_view(st)
+            if st.executor is not None:
+                inputs = st.executor.authority_inputs()
+            else:
+                loaded = load_authority(st.settings)
+                inputs = AuthorityInputs(loaded.state, loaded.status == "known", False)
+            holds = inputs.state.holds if inputs.state is not None else ()
+            link = st.integration_link_view()
+            if link.get("native_soc_status") != SocStatus.OK.value:
+                # Unlike /api/health, the Home payload never carries an untrusted
+                # SoC figure: the value is masked before serialisation (#854).
+                link = {**link, "native_soc_pct": None}
+            payload = status_payload(
+                plan=st.plan, plan_at=st.plan_at, soc_observation_ok=st.soc_observation_ok,
+                soc=st.soc_projection, link=link, authority=authority,
+                now=now, timezone=st.settings.timezone, holds=holds,
+                guard_limited=st.guard_limited,
+            )
+            return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
         @app.get("/api/mode")
         async def get_mode(request: Request) -> JSONResponse:
@@ -1077,13 +1122,7 @@ def build_app(
         """Liveness + whether a plan has been computed yet (full doctor stays in the CLI)."""
         st = _state_of(request)
         repair = st.settings_service.repair
-        if st.executor is not None:
-            authority = st.executor.authority_status()
-        else:
-            loaded = load_authority(
-                st.settings if repair is None else st.settings_service.bootstrap
-            )
-            authority = authority_view(loaded.state, known=loaded.status == "known")
+        authority = _authority_status_view(st)
         failed = authority["mode"] == "authority_unknown" or authority["save_failed"]
         result: dict[str, Any] = {
             "status": "fail" if failed or repair is not None else "ok",
@@ -1273,6 +1312,13 @@ def _integration_app(state: AppState, integration: IntegrationDiscovery) -> Fast
                         if isinstance(c, dict) else c for c in connections
                     ]}
             guard, guard_reason = parse_supply_guard(guard_raw, topology)
+            # #854: the last accepted heartbeat's guard verdict, kept for the
+            # ingress status projection only; never a gate or planning input,
+            # and False on add-on-owned sites and before any heartbeat.
+            state.guard_limited = bool(
+                guard is not None and guard.limiting
+                and v4 is not None and v4.owner == "integration"
+            )
             state.integration_link = IntegrationLink(
                 snapshot, now, False, parsed, topology, readings, guard,
                 readings_reason, guard_reason,

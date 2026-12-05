@@ -12,11 +12,14 @@ import pytest
 import respx
 from fastapi.testclient import TestClient
 
+from ha_spark.api.native_apply import snapshot_soc
 from ha_spark.api.server import _PAGE_HEADERS, AppState
 from ha_spark.api.snapshot_v4 import Authority, BankSoc, Device, Fallback
 from ha_spark.api.static_assets import packaged_assets
+from ha_spark.api.status_view import SocProjection
 from ha_spark.authority import AuthorityStore
 from ha_spark.daemon_channel import DaemonChannel
+from ha_spark.energy.soc_integrity import SocStatus
 from tests.api_helpers import owner_client
 from tests.native_helpers import native_link
 from tests.test_plan_timeline import stored_run
@@ -34,6 +37,7 @@ from tests.ui_preview import (
 ROOT = FIXTURE_ROOT.parents[2]
 ROUTES = {
     "/api/health": "health",
+    "/api/status": "status",
     "/api/plan": "plan",
     "/api/mode": "mode",
     "/api/carbon": "carbon",
@@ -222,12 +226,24 @@ def contract_state(directory: Path, scenario: str) -> AppState:
     store.initialise()
     executor.authority = store
     state = AppState(settings, directory / "options.json", executor=executor)
-    if scenario in NATIVE_MODE_SCENARIOS:
+    if scenario in NATIVE_MODE_SCENARIOS or scenario == "home-unreachable":
         link = native_link(settings)
         assert link.snapshot is not None and link.v4 is not None
         reading = link.v4.banks[0].soc
         assert reading is not None
-        received = FIXED_TIME - timedelta(seconds=12)
+        received = FIXED_TIME - timedelta(
+            seconds=12 if scenario == "native" else 132,
+        )
+        devices = (Device(id="inverter_a", transport="native", validation="validated",
+                           capabilities=()),)
+        if scenario == "home-unreachable":
+            # A read-only device with its reason code, beside a validated one.
+            devices = (
+                Device(id="inverter_a", transport="native", validation="read_only",
+                       reason="caching_on", capabilities=()),
+                Device(id="inverter_b", transport="native", validation="validated",
+                       capabilities=()),
+            )
         state.integration_link = replace(
             link, received_at=received,
             snapshot=link.snapshot.model_copy(update={
@@ -238,8 +254,7 @@ def contract_state(directory: Path, scenario: str) -> AppState:
                 banks=(BankSoc(id=link.v4.banks[0].id, soc=reading.model_copy(update={
                     "value": 30.0, "read_at": received,
                 })),),
-                devices=(Device(id="inverter_a", transport="native", validation="validated",
-                                capabilities=()),),
+                devices=devices,
                 authority=Authority(
                     mode="observe", epoch=7, store_identity="example_store", transition=None,
                     manual_session=None, fallback=Fallback(active=False, causes=()),
@@ -247,6 +262,15 @@ def contract_state(directory: Path, scenario: str) -> AppState:
                 ),
             ),
         )
+        # The daemon's SoC projection as the scheduler would store it (#854):
+        # the same measurement the trust boolean comes from.
+        measurement = snapshot_soc(state.integration_link, FIXED_TIME, settings)
+        state.soc_projection = SocProjection.from_measurement(measurement)
+        state.soc_observation_ok = measurement.ok
+    else:
+        # The per-minute checked observation, as the scheduler stores it.
+        state.soc_projection = SocProjection(SocStatus.OK, 55.0, FIXED_TIME)
+        state.soc_observation_ok = True
     return state
 
 
@@ -274,4 +298,15 @@ def test_fixture_keys_match_real_routes(
             if name == "health":
                 for key in ("authority", "integration_link"):
                     assert fixture[key].keys() == real[key].keys()
-    assert respx_mock.calls.call_count == (0 if scenario in NATIVE_MODE_SCENARIOS else 1)
+            if name == "status":
+                for key in ("soc", "link", "mode"):
+                    assert fixture[key].keys() == real[key].keys(), route
+                assert fixture["mode"]["authority"].keys() == real["mode"]["authority"].keys()
+                # A null plan fixture only needs the shared top-level shape.
+                if fixture["plan"] is not None and real["plan"] is not None:
+                    assert fixture["plan"].keys() == real["plan"].keys(), route
+                    assert fixture["plan"]["now"].keys() == real["plan"]["now"].keys(), route
+                    if fixture["plan"]["next"] is not None and real["plan"]["next"] is not None:
+                        assert fixture["plan"]["next"].keys() == real["plan"]["next"].keys()
+    native_shaped = scenario in NATIVE_MODE_SCENARIOS or scenario == "home-unreachable"
+    assert respx_mock.calls.call_count == (0 if native_shaped else 1)

@@ -1,0 +1,173 @@
+"""The ingress status projection behind ``GET api/status`` (Home, #854).
+
+Pure, read-only display projection: an allowlisted copy of the plan's Now and
+Next (the same ``plan_block`` the integration's plan summary uses, so the
+wording has one source), the latest checked SoC measurement, the integration
+link view and the mode facts. Nothing here writes, opens a store or grants
+authority; every field is display-only. Untrusted SoC masks every SoC-derived
+sentence with the one fixed ``plan_view._SOC_MASKED`` line before serialisation,
+and ``SocMeasurement.reason`` never reaches the payload: failure wording comes
+only from ``plan_view._SOC_WARNINGS``.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, cast
+
+from ha_spark.api.contract import plan_block
+from ha_spark.authority import HoldRecord
+from ha_spark.energy.models import ChargePlan
+from ha_spark.energy.plan_view import _SOC_MASKED, _SOC_WARNINGS
+from ha_spark.energy.soc_integrity import SocMeasurement, SocStatus
+
+# A status value outside the fixed table still gets one fixed sentence; the
+# measurement's own reason text is never shown.
+_SOC_OTHER_REASON = "The battery reading could not be trusted."
+
+
+@dataclass(frozen=True)
+class SocProjection:
+    """The latest checked SoC measurement, as Home shows it; display only.
+
+    ``pct`` is the parsed percentage only when the measurement passed, so an
+    untrusted reading that still carried a value is never shown as a number.
+    ``observed_at`` is when the check ran; ``age_s`` is measured from it at
+    request time, so the row always says how old the check is.
+    """
+
+    status: SocStatus
+    pct: float | None
+    observed_at: datetime
+
+    @classmethod
+    def from_measurement(cls, measurement: SocMeasurement) -> SocProjection:
+        value = measurement.value if measurement.ok else None
+        return cls(measurement.status, _finite(value, 1), measurement.observed_at)
+
+
+def _finite(value: float | None, ndigits: int) -> float | None:
+    """A rounded finite number, else None: one bad value never fails the view."""
+    if value is None:
+        return None
+    try:
+        rounded = round(float(value), ndigits)
+    except (OverflowError, TypeError, ValueError):
+        return None
+    return rounded if math.isfinite(rounded) else None
+
+
+def soc_reason(status: str | None) -> str | None:
+    """The one-source SoC failure sentence; None while trusted or unknown."""
+    if status is None or status == SocStatus.OK.value:
+        return None
+    try:
+        return _SOC_WARNINGS[SocStatus(status)]
+    except (KeyError, ValueError):
+        return _SOC_OTHER_REASON
+
+
+def soc_block(
+    projection: SocProjection | None, *, now: datetime,
+    authority_owner: object, link_state: object,
+) -> dict[str, object]:
+    """The latest measurement for the SoC row, gated to one source.
+
+    The percentage is non-null only for a trusted reading, and on an
+    integration-owned site only while the link is connected (owner pick: native
+    SoC is shown only while connected and ok; the integration's own status
+    decides trust, with no add-on age limit). ``age_s`` is the request-time age
+    of the check.
+    """
+    status = projection.status.value if projection is not None else None
+    pct = projection.pct if projection is not None else None
+    if authority_owner == "integration" and link_state != "connected":
+        pct = None
+    age_s = (
+        max(0, int((now - projection.observed_at).total_seconds()))
+        if projection is not None else None
+    )
+    return {"status": status, "pct": pct, "age_s": age_s, "reason": soc_reason(status)}
+
+
+def _fallback_block(authority: dict[str, Any]) -> dict[str, list[str]] | None:
+    """The active fallback's causes as codes; None while off or unknown."""
+    view = authority.get("fallback")
+    if not isinstance(view, dict) or view.get("active") is not True:
+        return None
+    causes = view.get("causes")
+    if not isinstance(causes, list):
+        causes = []
+    return {"causes": [cause for cause in causes if isinstance(cause, str)]}
+
+
+def status_payload(
+    *,
+    plan: ChargePlan | None,
+    plan_at: datetime | None,
+    soc_observation_ok: bool,
+    soc: SocProjection | None,
+    link: dict[str, object],
+    authority: dict[str, Any],
+    now: datetime,
+    timezone: str,
+    holds: Sequence[HoldRecord] = (),
+    guard_limited: bool = False,
+) -> dict[str, Any]:
+    """The whole ``GET api/status`` payload; fixed field names, no raw text.
+
+    ``plan_block`` is called with exactly the inputs ``plan_summary`` uses, so
+    a trusted Now/Next is byte-identical to the HA plan sensors' sentences for
+    the same plan, holds and guard state. When SoC is not trusted both
+    sentences are replaced by the one fixed masked line before serialisation,
+    and no SoC-derived number is copied at all.
+    """
+    block = plan_block(
+        plan, plan_at, soc_observation_ok, now, timezone, tuple(holds),
+        guard_limited=guard_limited,
+    )
+    mode_word = authority.get("mode")
+    operating_mode = mode_word if isinstance(mode_word, str) else None
+    owner = link.get("authority_owner")
+    link_state = link.get("state")
+    # Unknown authority or an integration-owned site out of touch with the
+    # integration means nothing is being applied; never shown as applied.
+    applied = operating_mode in ("observe", "protect", "optimise") and not (
+        owner == "integration" and link_state != "connected"
+    )
+    plan_view: dict[str, Any] | None
+    if block is None:
+        plan_view = None
+    else:
+        trusted = block["soc_trusted"] is True
+        # The masked line replaces both sentences at once; everything else in
+        # this projection (action, instant) states no SoC-derived figure.
+        sentence = None if trusted else _SOC_MASKED
+        status = cast(dict[str, object], block["status"])
+        change = cast(dict[str, object] | None, block["next_change"])
+        plan_view = {
+            "now": {
+                "action": status["action"],
+                "sentence": sentence or status["reason"],
+            },
+            "next": None if change is None else {
+                "at": change["at"],
+                "action": change["action"],
+                "sentence": sentence or change["reason"],
+            },
+            "applied": applied,
+            "fallback": _fallback_block(authority),
+            "soc_trusted": trusted,
+            "generated_at": block["computed_at"],
+        }
+    return {
+        "plan": plan_view,
+        "soc": soc_block(
+            soc, now=now, authority_owner=owner, link_state=link_state,
+        ),
+        "link": link,
+        "mode": {"operating_mode": operating_mode, "authority": authority},
+    }

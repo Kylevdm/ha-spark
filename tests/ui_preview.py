@@ -27,6 +27,7 @@ def scenarios() -> tuple[str, ...]:
 
 _GET_FIXTURES = {
     "/api/health": "health",
+    "/api/status": "status",
     "/api/plan": "plan",
     "/api/mode": "mode",
     "/api/carbon": "carbon",

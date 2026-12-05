@@ -18,12 +18,13 @@ pytestmark = pytest.mark.ui
 pw = pytest.importorskip("playwright.sync_api")
 SHOTS = Path(__file__).resolve().parents[1] / "build" / "ui-shots"
 LANDMARKS = {
+    "home": "Home",
     "mode": "Battery holds",
     "statistics": "Hourly history",
     "statistics-week": "Daily history",
     "statistics-half-hour": "Half-hour history",
 }
-SCREENS = ("plan", "mode", "statistics", "settings")
+SCREENS = ("home", "plan", "mode", "statistics", "settings")
 
 
 def assert_navigation(page: pw.Page, width: int) -> None:

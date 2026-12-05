@@ -1,6 +1,7 @@
 import {html, render, useState, useEffect, useCallback}
     from "./vendor/htm-3.1.1-preact-standalone.module.js";
 import {HeaderStatus} from "./header.js";
+import {Home} from "./home.js";
 import {Mode} from "./mode.js";
 import {Controls, OutcomeCard} from "./plan/controls.js";
 import {PlanParts} from "./plan/registry.js";
@@ -8,11 +9,11 @@ import {PlanForecast, WhyAnswer, WhyLedger, WhyTimeline, WhyToggle} from "./plan
 import {SettingsScreen} from "./settings.js";
 import {Statistics} from "./statistics.js";
 
-const screens = ["plan", "mode", "statistics", "settings"];
+const screens = ["home", "plan", "mode", "statistics", "settings"];
 
 function screenFromHash() {
     const screen = location.hash.slice(2);
-    return location.hash === `#/${screen}` && screens.includes(screen) ? screen : "plan";
+    return location.hash === `#/${screen}` && screens.includes(screen) ? screen : "home";
 }
 
 function Plan({health}) {
@@ -112,7 +113,7 @@ function App() {
     }, []);
     useEffect(() => {
         if (!screens.some(screen => location.hash === `#/${screen}`)) {
-            location.replace("#/plan");
+            location.replace("#/home");
         }
         const navigate = () => { setScreen(screenFromHash()); void refresh(); };
         addEventListener("hashchange", navigate);
@@ -122,6 +123,7 @@ function App() {
     return html`<div class="shell">
         <nav aria-label="Main navigation">
             <strong>ha-spark</strong>
+            <a href="#/home" aria-current=${screen === "home" ? "page" : null}>Home</a>
             <a href="#/plan" aria-current=${screen === "plan" ? "page" : null}>Plan</a>
             <a href="#/mode" aria-current=${screen === "mode" ? "page" : null}>Mode</a>
             <a href="#/statistics" aria-current=${screen === "statistics" ? "page" : null}>Statistics</a>
@@ -134,7 +136,9 @@ function App() {
                     : health ? html`<${HeaderStatus} health=${health}/>`
                         : html`<p>Loading status…</p>`}
             </header>
-            <main>${!failed && health ? screen === "mode"
+            <main>${!failed && health ? screen === "home"
+                ? html`<${Home} health=${health} refresh=${refresh}/>`
+                : screen === "mode"
                 ? html`<${Mode} health=${health} refresh=${refresh}/>`
                 : screen === "statistics" ? html`<${Statistics}
                     repair=${health.configuration?.status === "configuration_repair"}/>`

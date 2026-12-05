@@ -1,0 +1,95 @@
+{
+  "plan": {
+    "now": {
+      "action": "idle",
+      "sentence": "Nothing to charge, export or hold right now."
+    },
+    "next": {
+      "at": "2026-01-16T16:00:00+00:00",
+      "action": "hold",
+      "sentence": "Battery held for a smart-charge dispatch until 17:30."
+    },
+    "applied": true,
+    "fallback": null,
+    "soc_trusted": true,
+    "generated_at": "2026-01-16T12:00:00+00:00"
+  },
+  "soc": {
+    "status": "ok",
+    "pct": 30,
+    "age_s": 12,
+    "reason": null
+  },
+  "link": {
+    "solar_source": "entities",
+    "devices": [
+      {
+        "id": "inverter_a",
+        "transport": "native",
+        "validation": "validated",
+        "reason": null
+      }
+    ],
+    "authority_owner": "integration",
+    "evidence": null,
+    "flexibility_events": null,
+    "topology_source": "native",
+    "topology_revision": 1,
+    "topology_reason": null,
+    "major_loads_reason": null,
+    "supply_guard_reason": null,
+    "state": "connected",
+    "site_id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+    "integration_release_version": "0.30.0",
+    "api_version": 5,
+    "sent_at": "2026-01-16T11:59:48+00:00",
+    "snapshot_age_s": 12,
+    "refused_site_id": null,
+    "native_soc_status": "ok",
+    "native_soc_pct": 30.0,
+    "native_soc_age_s": 12
+  },
+  "mode": {
+    "operating_mode": "observe",
+    "authority": {
+      "authority_owner": "integration",
+      "save_failed": false,
+      "transition": null,
+      "failing_actions": [],
+      "holds": [],
+      "last_changed_at": null,
+      "requester_kind": null,
+      "preconditions": {
+        "observe": {
+          "passed": false,
+          "reasons": [
+            "checked by the integration when requested"
+          ]
+        },
+        "protect": {
+          "passed": false,
+          "reasons": [
+            "checked by the integration when requested"
+          ]
+        },
+        "optimise": {
+          "passed": false,
+          "reasons": [
+            "checked by the integration when requested"
+          ]
+        }
+      },
+      "planned_export": null,
+      "mode": "observe",
+      "epoch": 7,
+      "store_identity": "example_store",
+      "manual_session": null,
+      "fallback": {
+        "active": false,
+        "causes": []
+      },
+      "store_state": "ok",
+      "command_results": []
+    }
+  }
+}
