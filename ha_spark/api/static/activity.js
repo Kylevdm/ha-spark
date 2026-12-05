@@ -3,15 +3,15 @@ import {html, useEffect, useState}
 import {modeWord} from "./header.js";
 import {REQUESTERS} from "./mode.js";
 
-const ASKS = {charge: "Charge", export: "Export", hold: "Hold", none: "No change",
-    other: "Ask not recorded"};
+const ASKS = {charge: "Charge", charge_unrecorded: "Charge rate not recorded",
+    export: "Export", hold: "Hold", none: "No change", other: "Ask not recorded"};
 const HOLDS = {held: ASKS.hold, not_held: null, unknown: "Hold not recorded",
     other: "Hold not recorded"};
 const STOPS = {aborted: "Stopped early", tripped: "Stopped over the site limit",
     unverified: "Stop not verified", other: "Other stop reason"};
 const DIRECTIONS = {export: ASKS.export, other: "Other"};
-const ASK_TONES = {charge: "is-charge", export: "is-export", hold: "is-hold", none: "is-none",
-    other: "is-empty"};
+const ASK_TONES = {charge: "is-charge", charge_unrecorded: "is-charge-unrecorded",
+    export: "is-export", hold: "is-hold", none: "is-none", other: "is-empty"};
 const HALF_HOUR_MS = 30 * 60 * 1000;
 const tableWords = (table, code) => Object.hasOwn(table, code) ? table[code] : table.other;
 
@@ -70,7 +70,9 @@ export function clock(instant) {
 
 export function askParts(slot) {
     const parts = [];
-    if (slot.charge_window_fraction > 0 && slot.charge_current_a > 0) {
+    if (slot.ask === "charge_unrecorded") {
+        parts.push(ASKS.charge_unrecorded);
+    } else if (slot.charge_window_fraction > 0 && slot.charge_current_a > 0) {
         parts.push(`${ASKS.charge} ${+slot.charge_current_a.toFixed(1)} A`);
     }
     if (slot.export_kw > 0) parts.push(`${ASKS.export} ${slot.export_kw.toFixed(1)} kW`);
@@ -133,12 +135,19 @@ function Ribbon({payload}) {
 }
 
 function Glance({payload}) {
+    const unrecorded = payload.sources.readiness_slots === "ok"
+        ? payload.slots.filter(slot => slot.ask === "charge_unrecorded").length : 0;
     return html`<section class="activity-glance" aria-labelledby="activity-glance">
         <h2 id="activity-glance">${T.glance}</h2>
         <${Ribbon} payload=${payload}/>
         <ul class="activity-counts">${countItems(payload).map(([label, value, tone]) => html`
             <li key=${label}>${tone && html`<span class=${`activity-swatch ${tone}`}
-                aria-hidden="true"></span>`}${label}: <strong>${value}</strong></li>`)}</ul>
+                aria-hidden="true"></span>`}${label}: <strong>${value}</strong></li>`)}
+            ${unrecorded > 0 && html`<li>
+                <span class="activity-swatch is-charge-unrecorded" aria-hidden="true"></span>
+                <strong>${unrecorded}</strong> ${unrecorded === 1 ? "half-hour" : "half-hours"} with
+                charge rate not recorded</li>`}
+        </ul>
         ${payload.slots.length + payload.axle_events.length === 0
             && Object.values(payload.sources).includes("ok") && html`<p>${T.nothingRecorded}</p>`}
         ${payload.axle_events.length > 0 && html`<ul class="activity-cards">

@@ -42,6 +42,9 @@ assert.deepEqual(askParts(slot), ['Charge 24.5 A', 'Export 2.5 kW', 'Hold']);
 assert.deepEqual(askParts({...slot, charge_window_fraction: 0, export_kw: 0}), ['Hold']);
 assert.deepEqual(askParts({...slot, charge_current_a: null, export_kw: 0,
                           hold_state: 'unknown', ask: 'none'}), ['No change', 'Hold not recorded']);
+const unrecorded = {...slot, charge_current_a: null, export_kw: 0, ask: 'charge_unrecorded'};
+assert.deepEqual(askParts(unrecorded), ['Charge rate not recorded', 'Hold']);
+assert.deepEqual(askParts({...unrecorded, hold_state: 'not_held'}), ['Charge rate not recorded']);
 const noAsk = {...slot, export_kw: 0, charge_window_fraction: 0,
                hold_state: 'not_held', ask: 'none'};
 assert.deepEqual(askParts(noAsk), ['No change']);

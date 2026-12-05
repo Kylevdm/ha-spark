@@ -396,6 +396,7 @@ dialog { max-width: min(36rem, 95vw); background: var(--surface); color: var(--t
     background: var(--ask-tone, var(--background));
 }
 .activity .is-charge { --ask-tone: var(--accent); }
+.activity .is-charge-unrecorded { --ask-tone: #7c88a8; }
 .activity .is-export { --ask-tone: #a879df; }
 .activity .is-hold { --ask-tone: #ca8a04; }
 .activity .is-none { --ask-tone: var(--muted); }
