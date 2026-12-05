@@ -17,8 +17,9 @@ const REPAIR = "configuration_repair";
 const HOLD_CAUSES = new Map([
     ["ev", "Car charging"], ["dispatch", "Energy supplier dispatch"], ["other", "Other cause"],
 ]);
-const REQUESTERS = new Map([
+export const REQUESTERS = new Map([
     ["cli", "command line"], ["ingress", "Home Assistant"], ["system", "ha-spark"], ["other", "other"],
+    ["unknown", "unknown"],
 ]);
 const TRANSITION_STATES = new Map([
     ["pending", "In progress"], [null, "None"], ["other", "Other state"],

@@ -43,6 +43,7 @@ from ha_spark.agent.api_clients import ApiClientStore
 from ha_spark.agent.api_gate import ApiClientGate
 from ha_spark.agent.exposure import PUBLISHED_ROUTES, allowed, principal_from
 from ha_spark.api import site_pairing
+from ha_spark.api.activity_view import read_activity
 from ha_spark.api.commands import CommandQueue, CommandResult, FetchRequest, Kind
 from ha_spark.api.contract import (
     SUPPORTED_API_VERSIONS,
@@ -100,6 +101,7 @@ from ha_spark.energy.models import ChargePlan, ExportIntent
 from ha_spark.energy.plan_run import StoredPlanRun
 from ha_spark.energy.publish import plan_to_payload
 from ha_spark.energy.readiness_measurements import HALF_HOUR
+from ha_spark.energy.slot_measurements import day_bounds
 from ha_spark.energy.soc_integrity import SocMeasurement, SocStatus
 from ha_spark.energy.solar_forecasts import recorded_solar
 from ha_spark.energy.solar_measured import MeasuredSolar
@@ -979,6 +981,32 @@ def build_app(
                 log.warning("Config import failed: %s", type(exc).__name__)
                 return JSONResponse({"error": "config import failed"}, status_code=400)
             return JSONResponse(result)
+
+        @app.get("/api/activity")
+        async def get_activity(request: Request) -> JSONResponse:
+            """Read recorded plan asks and Axle events for a household-local day."""
+            headers = {"Cache-Control": "no-store"}
+            invalid = JSONResponse({"error": "invalid activity day"}, 400, headers=headers)
+            params = request.query_params
+            if set(params) - {"day"} or len(params.getlist("day")) > 1:
+                return invalid
+            settings = _state_of(request).settings
+            tz = load_timezone(settings.timezone)
+            now = datetime.now(UTC)
+            today = now.astimezone(tz).date()
+            try:
+                raw = params.get("day", today.isoformat())
+                day = date.fromisoformat(raw)
+                if day.isoformat() != raw or day > today:
+                    return invalid
+                start, end = day_bounds(day, tz.key)
+                # Check the bounds can also be represented on the household clock.
+                start.astimezone(tz)
+                end.astimezone(tz)
+            except (ValueError, OverflowError):
+                return invalid
+            payload = await read_activity(settings.db_path, day, start, end, now, tz)
+            return JSONResponse(payload, headers=headers)
 
         @app.get("/api/history")
         async def get_history(request: Request) -> JSONResponse:

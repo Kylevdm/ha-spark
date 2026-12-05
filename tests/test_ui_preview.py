@@ -27,6 +27,7 @@ from tests.ui_preview import (
     FIXED_TIME,
     FIXTURE_ROOT,
     HOST,
+    PREVIOUS_DAY,
     PREVIOUS_WEEK,
     build_preview,
     preview_server,
@@ -38,6 +39,7 @@ ROOT = FIXTURE_ROOT.parents[2]
 ROUTES = {
     "/api/health": "health",
     "/api/status": "status",
+    "/api/activity": "activity",
     "/api/plan": "plan",
     "/api/mode": "mode",
     "/api/carbon": "carbon",
@@ -79,6 +81,18 @@ def test_preview_gets(tmp_path: Path, scenario: str) -> None:
             assert response.status_code == 404
             assert response.json() == {"error": "preview fixture not found"}
             assert response.headers["Cache-Control"] == "no-store"
+
+
+def test_preview_activity_day_query(tmp_path: Path) -> None:
+    with TestClient(build_preview(tmp_path), client=(HOST, 50000)) as client:
+        response = client.get(f"/api/activity?day={PREVIOUS_DAY}")
+        assert response.status_code == 200
+        assert response.json() == fixture_payload("base", "activity-previous-day")
+        for query in ("day=2020-01-01", f"day={PREVIOUS_DAY}&other=1",
+                      f"day={PREVIOUS_DAY}&day={PREVIOUS_DAY}"):
+            response = client.get(f"/api/activity?{query}")
+            assert response.status_code == 404
+            assert response.json() == {"error": "preview fixture not found"}
 
 
 def test_base_plan_and_history_use_the_same_clock() -> None:
@@ -292,6 +306,12 @@ def test_fixture_keys_match_real_routes(
             real = response.json()
             fixture = fixture_payload(scenario, name)
             assert fixture.keys() == real.keys(), route
+            if name == "activity":
+                for key in ("day", "sources"):
+                    assert fixture[key].keys() == real[key].keys(), route
+                for key in ("slots", "axle_events"):
+                    if fixture[key] and real[key]:
+                        assert fixture[key][0].keys() == real[key][0].keys(), route
             if name == "plan":
                 assert fixture["timeline"].keys() == real["timeline"].keys()
                 assert fixture["timeline"]["why"].keys() == real["timeline"]["why"].keys()
