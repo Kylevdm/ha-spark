@@ -588,7 +588,7 @@ async def run_once(
             "Charge plan:\n%s",
             format_plan(
                 plan, load_source, forecast_date=run.forecast.target_date, tz=run.tz,
-                for_logging=True,
+                why=run.why, for_logging=True,
             ),
         )
         _log_happy_hour_misses(run)
@@ -714,7 +714,9 @@ async def run_once(
     await _run_derived_rerive(settings)
     return RunResult(
         plan, applied_plan, tuple(apply_lines),
-        format_plan(plan, load_source, forecast_date=run.forecast.target_date, tz=run.tz),
+        format_plan(
+            plan, load_source, forecast_date=run.forecast.target_date, tz=run.tz, why=run.why,
+        ),
         tuple(lines),
         revision,
         StoredPlanRun(run, ev_hold_active),

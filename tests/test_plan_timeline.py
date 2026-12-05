@@ -1,7 +1,7 @@
 """Ingress serialises the stored planner view, never recomputing a plan."""
 
 import json
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 from unittest.mock import Mock
 from zoneinfo import ZoneInfo
@@ -56,8 +56,9 @@ def test_ingress_timeline_contract_and_household_dst(tmp_path, slots, monkeypatc
     timeline = body.pop("timeline")
     assert set(timeline) == {
         "model", "operating_mode", "strategy", "headline", "costs", "lines",
-        "horizon_start", "today_start", "slot_minutes", "now", "slots", "soc",
+        "horizon_start", "today_start", "slot_minutes", "now", "slots", "soc", "why",
     }
+    assert timeline["why"] == json.loads(json.dumps(asdict(record.run.why), allow_nan=False))
     assert timeline["model"] == ("slots" if slots else "daily")
     assert timeline["operating_mode"] == mode
     assert timeline["strategy"] == record.run.plan.strategy
@@ -181,6 +182,9 @@ def test_ingress_timeline_untrusted_soc(tmp_path, slots):
         "min_soc": 20, "capacity_kwh": 26.88,
     }
     assert timeline["costs"] == {"planned": None, "baseline": None, "export_revenue": None}
+    assert timeline["why"]["summary"] == "SoC is not trusted, so the plan's figures are hidden."
+    assert timeline["why"]["soc_reason"] == "SoC read from Home Assistant failed"
+    assert timeline["why"]["forecast_sentence"] is None
     assert timeline["lines"] == [{
         "kind": "warning", "start": None, "end": None, "kwh": None,
         "text": "SoC read from Home Assistant failed",

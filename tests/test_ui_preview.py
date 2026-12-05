@@ -263,7 +263,8 @@ def test_fixture_keys_match_real_routes(
             assert fixture.keys() == real.keys(), route
             if name == "plan":
                 assert fixture["timeline"].keys() == real["timeline"].keys()
+                assert fixture["timeline"]["why"].keys() == real["timeline"]["why"].keys()
             if name == "health":
                 for key in ("authority", "integration_link"):
                     assert fixture[key].keys() == real[key].keys()
-    assert respx_mock.calls.call_count == (1 if scenario == "base" else 0)
+    assert respx_mock.calls.call_count == (0 if scenario == "native" else 1)

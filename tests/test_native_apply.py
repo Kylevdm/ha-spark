@@ -7,6 +7,7 @@ import pytest
 from ha_spark.api.commands import CommandQueue, CommandResult
 from ha_spark.api.native_apply import NativeApply, result_lines
 from ha_spark.devices.outcomes import ActionOutcome
+from ha_spark.energy.plan_view import build_plan_why
 
 
 @pytest.mark.parametrize(("outcome", "expected"), [
@@ -247,7 +248,7 @@ async def test_run_once_uses_command_not_driver(tmp_path, monkeypatch, outcome, 
     async def current_plan(*args, **kwargs):
         seen.append(kwargs["soc"])
         return SimpleNamespace(
-            plan=plan, inputs=SimpleNamespace(ev_hold_charging=None),
+            plan=plan, why=build_plan_why(plan), inputs=SimpleNamespace(ev_hold_charging=None),
             load_source="test", forecast=LoadForecast(total_kwh=24, slots=None, source="test"),
             tz=None,
         )
@@ -450,7 +451,8 @@ async def test_daemon_replans_stale_authority_once_on_next_tick(tmp_path, monkey
     async def current_plan(*args, **kwargs):
         assert kwargs["soc"].soc_now == 42.0
         return SimpleNamespace(
-            plan=plan, inputs=SimpleNamespace(ev_hold_charging=None, geometry=None),
+            plan=plan, why=build_plan_why(plan),
+            inputs=SimpleNamespace(ev_hold_charging=None, geometry=None),
             load_source="test", forecast=LoadForecast(total_kwh=24, slots=None, source="test"),
             tz=None,
         )

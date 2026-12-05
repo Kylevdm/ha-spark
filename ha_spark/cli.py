@@ -683,7 +683,7 @@ async def _cmd_plan(settings: Settings, *, apply: bool) -> int:
         )
         print(format_plan(
             run.plan, run.load_source, forecast_date=run.forecast.target_date, tz=run.tz,
-            native_soc_preview=native_soc_preview,
+            why=run.why, native_soc_preview=native_soc_preview,
         ))
         if source.kind == "native":
             print(NATIVE_PREVIEW_NOTE)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, date, datetime, time
 
 from ha_spark.energy.models import (
@@ -12,6 +13,7 @@ from ha_spark.energy.models import (
     ExportSkip,
     Reservation,
 )
+from ha_spark.energy.plan_view import WhyReason, build_plan_why
 from ha_spark.energy.report import format_plan
 from ha_spark.energy.soc_integrity import SocMeasurement, SocStatus
 from ha_spark.energy.topology import InverterAllocation
@@ -69,11 +71,11 @@ def test_inverter_allocation_line_visible_but_ids_masked_in_log_rendering() -> N
         InverterAllocation(inverter_id="annex_inverter", charge_a=None),
     ))
     out = format_plan(plan, "test")
-    assert "Charge allocation  owner_inverter 44 A, annex_inverter no charge command" in out
+    assert "Charge allocation: owner_inverter 44 A, annex_inverter no charge command." in out
     logged = format_plan(plan, "test", for_logging=True)
     assert "owner_inverter" not in logged
     assert "annex_inverter" not in logged
-    assert "Charge allocation  2 inverters: 44 A, no charge command" in logged
+    assert "Charge allocation: 2 inverters: 44 A, no charge command." in logged
 
 
 def test_no_charge_allocation_line_without_allocations() -> None:
@@ -87,7 +89,9 @@ def test_fill_strategy_annotates_required_line() -> None:
 
 def test_pre_window_drain_annotates_usable_line() -> None:
     out = format_plan(_plan(pre_window_drain_kwh=0.42), "test")
-    assert "13.17 kWh  (-0.42 by window start -> 12.75)" in out
+    assert "Usable now         13.17 kWh" in out
+    assert "Expected drain before charging: 0.42 kWh" in out
+    assert "net usable energy at the window start: 12.75 kWh" in out
 
 
 def test_no_annotations_by_default() -> None:
@@ -98,7 +102,7 @@ def test_no_annotations_by_default() -> None:
 
 def test_dispatch_ev_kwh_renders_when_present() -> None:
     out = format_plan(_plan(dispatch_ev_kwh=4.0), "test")
-    assert "EV dispatch energy 4.00 kWh planned by Octopus" in out
+    assert "EV dispatch energy: 4.00 kWh planned by Octopus." in out
 
 
 def test_dispatch_ev_kwh_omitted_when_none() -> None:
@@ -123,9 +127,11 @@ def test_report_names_the_concrete_integrity_reason() -> None:
     )
     out = format_plan(_plan(soc=stale), "test")
 
-    assert "untrusted" in out
-    assert stale.reason in out
-    assert "900s" in out and "600s" in out  # measured age and violated threshold
+    assert "SoC is not trusted, so the plan's figures are hidden." in out
+    assert "SoC report is stale" in out
+    assert stale.reason not in out
+    assert "900s" not in out and "600s" not in out
+    assert "42%" not in out
 
 
 def test_report_does_not_flag_a_trusted_soc() -> None:
@@ -165,7 +171,8 @@ def test_charge_funds_only_post_window_reservations() -> None:
     )
 
     assert evening.reason in out
-    assert "(-1.00 by window start -> 12.17)" in out
+    assert "Expected drain before charging: 1.00 kWh" in out
+    assert "net usable energy at the window start: 12.17 kWh" in out
     assert "(funds reach-next-cheap-slot)" in out
     assert "(funds reach-charge-window" not in out
 
@@ -232,7 +239,8 @@ def test_report_shows_soc_needed_at_the_start_of_a_funding_skip() -> None:
         "test",
     )
 
-    assert "Event needs 61% SoC at 20:00 (now 56%)" in out
+    assert "The export event needs 61% SoC at 20:00." in out
+    assert "SoC now            56%" in out
 
 
 def test_report_explains_when_a_full_battery_cannot_fund_the_event() -> None:
@@ -250,7 +258,7 @@ def test_report_explains_when_a_full_battery_cannot_fund_the_event() -> None:
     )
 
     assert (
-        "Event needs 112% SoC at 20:00 (now 56%) — more than a full battery can fund"
+        "The export event needs 112% SoC at 20:00 — more than a full battery can fund."
         in out
     )
 
@@ -292,6 +300,20 @@ def test_load_forecast_line_without_a_date_keeps_todays_wording() -> None:
     """A forecast built without a served date renders exactly as before."""
     out = format_plan(_plan(), "test")
     assert "Home load forecast 17.70 kWh  (test)" in out
+
+
+def test_report_renders_the_final_block_and_forecast() -> None:
+    plan = _plan(planned_cost=1.21, baseline_cost=2.32, export_revenue=0.43)
+    why = build_plan_why(plan)
+    assert why.forecast_sentence == (
+        "Forecast for this plan: £1.21 (£2.32 without battery). Includes £0.43 export revenue."
+    )
+    why = replace(why, reasons=(WhyReason("reserve_advisory", "Block wording canary."),))
+    text = format_plan(plan, "test", why=why)
+    assert why.summary in text
+    assert why.forecast_sentence in text
+    assert "Block wording canary." in text
+    assert "saving" not in text.casefold()
 
 
 def test_solar_report_names_served_day() -> None:

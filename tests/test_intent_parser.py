@@ -64,11 +64,24 @@ def _patch_plan(monkeypatch: pytest.MonkeyPatch, plan: ChargePlan) -> None:
 
 
 async def test_plan_query_returns_full_report(monkeypatch: pytest.MonkeyPatch) -> None:
-    _patch_plan(monkeypatch, _plan())
+    _patch_plan(monkeypatch, _plan(dispatch_ev_kwh=4.32))
     result = await parse_offline("what's the charge plan tonight?", Settings(), REST)  # type: ignore[arg-type]
     assert result.matched
     assert "Charge plan:" in result.text
     assert "Solar tomorrow" in result.text
+    assert "Why this plan:" in result.text
+    assert "EV dispatch energy: 4.32 kWh planned by Octopus." in result.text
+
+
+async def test_plan_query_masks_untrusted_figures(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch_plan(monkeypatch, _plan(soc=_soc(), target_soc=73, required_kwh=5.67,
+                                  planned_cost=1.23, baseline_cost=4.56))
+    result = await parse_offline("what's the charge plan tonight?", Settings(), REST)  # type: ignore[arg-type]
+    assert result.matched
+    assert "SoC is not trusted, so the plan's figures are hidden." in result.text
+    assert "SoC sensor unavailable" in result.text
+    for canary in ("73%", "5.67 kWh", "£1.23", "£4.56"):
+        assert canary not in result.text
 
 
 async def test_soc_query_returns_battery_line(monkeypatch: pytest.MonkeyPatch) -> None:

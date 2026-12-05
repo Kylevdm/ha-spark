@@ -111,3 +111,25 @@ dialog { max-width: min(36rem, 95vw); background: var(--surface); color: var(--t
     nav strong { font-size: .8rem; }
     header, main { padding: 1rem; }
 }
+
+/* Plan: Why this plan (Answer view) */
+.why-answer, .why-forecast, .why-reasons {
+    margin: 1rem 0;
+    border: 1px solid var(--border);
+    border-radius: .65rem;
+    background: var(--surface);
+}
+.why-answer, .why-forecast { padding: clamp(.75rem, 2vw, 1.25rem); }
+.why-answer { border-inline-start: .25rem solid var(--accent); }
+.why-answer h2, .why-forecast h2 { margin: 0 0 .45rem; font-size: 1rem; }
+.why-answer-summary { margin: 0; font-size: 1.25rem; line-height: 1.35; }
+.why-vitals { display: flex; flex-wrap: wrap; gap: .5rem; margin: .85rem 0 0; }
+.why-vitals div { padding: .45rem .65rem; border-radius: .35rem; background: var(--background); }
+.why-vitals dt, .why-note { color: var(--muted); font-size: .875rem; }
+.why-vitals dd { margin: .2rem 0 0; font-weight: 600; }
+.why-forecast p, .why-note { margin: .35rem 0 0; }
+.why-forecast-amount { font-size: 1.9rem; font-weight: 700; }
+.why-reasons summary { padding: .85rem 1rem; cursor: pointer; font-weight: 600; }
+.why-reasons summary::marker { color: var(--accent); }
+.why-reasons > div { padding: 0 1rem .85rem; overflow-wrap: anywhere; }
+.why-reasons li + li { margin-top: .35rem; }

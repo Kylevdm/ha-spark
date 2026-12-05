@@ -9,6 +9,7 @@ from ha_spark.config import Settings
 from ha_spark.energy.models import FreeSession, LoadForecast
 from ha_spark.energy.plan_run import StoredPlanRun
 from ha_spark.energy.soc_integrity import SocMeasurement, SocStatus
+from ha_spark.energy.topology import InverterAllocation
 from tests.test_plan_timeline import stored_run
 from tests.test_solar_forecasts import _frozen_clock
 
@@ -44,6 +45,29 @@ def test_get_plan_returns_entities(tmp_path: Path) -> None:
     result = tools.get_plan(_settings(tmp_path), stored.run.plan, stored, AT, "authority_unknown")
     assert result.generated_at is not None
     assert isinstance(result.plan, list)
+    assert result.text is not None
+    assert "Why this plan:" in result.text
+    assert "Forecast for this plan:" in result.text
+    assert "saving" not in result.text.casefold()
+
+
+def test_get_plan_keeps_the_published_explanation_scope(tmp_path: Path) -> None:
+    stored = snapshot_run()
+    plan = stored.run.plan
+    preview = replace(plan, limits_source="native (preview only)", inverter_allocations=(
+        InverterAllocation(inverter_id="owner-preview-canary", charge_a=40),
+    ))
+    plan = replace(plan, limits_preview=preview, shortfall_after_window_kwh=21.23,
+                   run_out_after_window_at=AT, inverter_allocations=(
+                       InverterAllocation(inverter_id="owner-active-canary", charge_a=35),
+                   ))
+    stored = replace(stored, run=replace(stored.run, plan=plan))
+    result = tools.get_plan(_settings(tmp_path), plan, stored, AT, "observe")
+    assert result.text is not None
+    assert "owner-active-canary" in result.text
+    assert "The native preview is for display only; it is not applied." in result.text
+    assert "owner-preview-canary" not in result.text
+    assert "21.23" not in result.text
 
 
 @pytest.mark.parametrize("mode", ["observe", "protect", "optimise"])

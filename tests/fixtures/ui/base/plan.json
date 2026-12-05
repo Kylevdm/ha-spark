@@ -1,97 +1,5 @@
 {
-  "plan": [
-    {
-      "entity_id": "sensor.example_charge_needed_kwh",
-      "state": "3.51",
-      "attributes": {
-        "friendly_name": "ha-spark charge needed",
-        "unit_of_measurement": "kWh",
-        "device_class": "energy"
-      }
-    },
-    {
-      "entity_id": "sensor.example_target_soc",
-      "state": "33",
-      "attributes": {
-        "friendly_name": "ha-spark target SoC",
-        "unit_of_measurement": "%",
-        "device_class": "battery"
-      }
-    },
-    {
-      "entity_id": "sensor.example_soc_now",
-      "state": "30",
-      "attributes": {
-        "friendly_name": "ha-spark SoC now",
-        "unit_of_measurement": "%",
-        "device_class": "battery"
-      }
-    },
-    {
-      "entity_id": "sensor.example_forecast_load_kwh",
-      "state": "19.84",
-      "attributes": {
-        "friendly_name": "ha-spark forecast load",
-        "unit_of_measurement": "kWh",
-        "device_class": "energy"
-      }
-    },
-    {
-      "entity_id": "sensor.example_solar_forecast_kwh",
-      "state": "3.54",
-      "attributes": {
-        "friendly_name": "ha-spark solar forecast",
-        "unit_of_measurement": "kWh",
-        "device_class": "energy"
-      }
-    },
-    {
-      "entity_id": "sensor.example_deficit_kwh",
-      "state": "3.51",
-      "attributes": {
-        "friendly_name": "ha-spark deficit",
-        "unit_of_measurement": "kWh",
-        "device_class": "energy"
-      }
-    },
-    {
-      "entity_id": "sensor.example_plan_status",
-      "state": "slots",
-      "attributes": {
-        "friendly_name": "ha-spark plan status",
-        "strategy": "deficit",
-        "operating_mode": "observe",
-        "soc_status": "ok",
-        "soc_reason": "SoC 30% reported 0s ago"
-      }
-    },
-    {
-      "entity_id": "sensor.example_last_run",
-      "state": "2026-01-16T12:00:00+00:00",
-      "attributes": {
-        "friendly_name": "ha-spark last run",
-        "device_class": "timestamp"
-      }
-    },
-    {
-      "entity_id": "sensor.example_planned_cost",
-      "state": "2.14",
-      "attributes": {
-        "friendly_name": "ha-spark planned cost",
-        "unit_of_measurement": "GBP",
-        "device_class": "monetary"
-      }
-    },
-    {
-      "entity_id": "sensor.example_baseline_cost",
-      "state": "3.76",
-      "attributes": {
-        "friendly_name": "ha-spark baseline cost (no battery)",
-        "unit_of_measurement": "GBP",
-        "device_class": "monetary"
-      }
-    }
-  ],
+  "plan": [],
   "generated_at": "2026-01-16T12:00:00+00:00",
   "timeline": {
     "model": "slots",
@@ -108,6 +16,79 @@
       "planned": 2.1414,
       "baseline": 3.7579,
       "export_revenue": null
+    },
+    "why": {
+      "summary": "The forecast shows a shortfall before the charge window.",
+      "soc_trusted": true,
+      "soc_reason": null,
+      "limits_source": "legacy",
+      "effective_limits": {
+        "charge_kw": 3.1875,
+        "discharge_kw": 3.2,
+        "import_kw": 18.0,
+        "site_export_kw": 3.68
+      },
+      "inverter_allocations": [],
+      "limits_preview": null,
+      "export_soc_needed_pct": null,
+      "export_soc_needed_at": null,
+      "export_skips": [],
+      "pre_window_drain_kwh": 7.86875,
+      "dispatch_ev_kwh": 6,
+      "shortfall_before_window_kwh": 5.18075,
+      "shortfall_after_window_kwh": null,
+      "run_out_before_window_at": "2026-01-16T18:38:20.214592+00:00",
+      "run_out_after_window_at": "2026-01-17T12:00:00+00:00",
+      "forecast_note": "These figures are forecasts for the plan horizon, not measured costs.",
+      "forecast_sentence": "Forecast for this plan: £2.14 (£3.76 without battery).",
+      "reasons": [
+        {
+          "code": "effective_limits",
+          "sentence": "Effective limits: Legacy settings; charge 3.19 kW DC; discharge 3.20 kW; import 18.00 kW; site export 3.68 kW."
+        },
+        {
+          "code": "charge_target",
+          "sentence": "Charge the house battery with 3.51 kWh to reach 33% SoC."
+        },
+        {
+          "code": "pre_window_drain_kwh",
+          "sentence": "Expected drain before charging: 7.87 kWh; net usable energy at the window start: -5.18 kWh."
+        },
+        {
+          "code": "shortfall_before_window",
+          "sentence": "The battery is forecast to reach minimum SoC at 18:38 before the charge window. Forecast shortfall before the charge window: 5.18 kWh."
+        },
+        {
+          "code": "shortfall_after_window",
+          "sentence": "The battery is forecast to reach minimum SoC at 12:00 after the charge window."
+        },
+        {
+          "code": "dispatch_ev_kwh",
+          "sentence": "EV dispatch energy: 6.00 kWh planned by Octopus."
+        }
+      ],
+      "annotations": [
+        {
+          "at": "2026-01-16T18:38:20.214592+00:00",
+          "code": "shortfall_before_window",
+          "sentence": "The battery is forecast to reach minimum SoC at 18:38 before the charge window. Forecast shortfall before the charge window: 5.18 kWh."
+        },
+        {
+          "at": "2026-01-16T23:30:00+00:00",
+          "code": "charge_target",
+          "sentence": "Charge the house battery with 3.51 kWh to reach 33% SoC."
+        },
+        {
+          "at": "2026-01-16T23:30:00+00:00",
+          "code": "pre_window_drain_kwh",
+          "sentence": "Expected drain before charging: 7.87 kWh; net usable energy at the window start: -5.18 kWh."
+        },
+        {
+          "at": "2026-01-17T12:00:00+00:00",
+          "code": "shortfall_after_window",
+          "sentence": "The battery is forecast to reach minimum SoC at 12:00 after the charge window."
+        }
+      ]
     },
     "lines": [
       {

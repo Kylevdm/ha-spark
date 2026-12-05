@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, date, datetime, time
 from typing import Any
 
@@ -43,10 +44,16 @@ def _plan() -> ChargePlan:
     )
 
 
-async def test_build_grounding_renders_plan(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("trusted", [True, False])
+async def test_build_grounding_renders_plan(monkeypatch: pytest.MonkeyPatch, trusted: bool) -> None:
+    plan = replace(_plan(), planned_cost=1.23, baseline_cost=4.56)
+    if not trusted:
+        plan = replace(plan, soc=replace(plan.soc, status=SocStatus.MALFORMED,
+                                         raw_state="private upstream canary"))
+
     async def fake_current_plan(settings: Settings, rest: Any, **_kw: Any) -> PlanRun:
         return PlanRun(
-            plan=_plan(), inputs=object(), cfg=object(), schedule=object(),  # type: ignore[arg-type]
+            plan=plan, inputs=object(), cfg=object(), schedule=object(),  # type: ignore[arg-type]
             load_source="slot profile (14d hourly house stats)",
             forecast=LoadForecast(
                 total_kwh=24.2, slots=None, source="slot profile (14d hourly house stats)",
@@ -61,6 +68,14 @@ async def test_build_grounding_renders_plan(monkeypatch: pytest.MonkeyPatch) -> 
     assert "Charge plan:" in grounding
     assert "Home load forecast 24.20 kWh" in grounding
     assert "slot profile" in grounding
+    assert "Why this plan:" in grounding
+    if trusted:
+        assert "Forecast for this plan: £1.23 (£4.56 without battery)." in grounding
+    else:
+        assert "SoC is not trusted, so the plan's figures are hidden." in grounding
+        assert "SoC state is not a number" in grounding
+        for canary in ("77%", "42%", "12.80 kWh", "£1.23", "£4.56", "private upstream canary"):
+            assert canary not in grounding
 
 
 async def test_build_grounding_returns_none_on_failure(monkeypatch: pytest.MonkeyPatch) -> None:

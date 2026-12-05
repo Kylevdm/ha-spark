@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from ha_spark.energy.plan_run import StoredPlanRun
-from ha_spark.energy.plan_view import ev_hold_line
+from ha_spark.energy.plan_view import ev_hold_line, household_instant
 
 
 def household_midnight(now: datetime) -> datetime:
@@ -32,9 +32,7 @@ def timeline_payload(
     assert view is not None
 
     def instant(value: datetime | None) -> str | None:
-        if value is None:
-            return None
-        return value.astimezone(UTC).astimezone(run.tz or UTC).isoformat()
+        return household_instant(value, run.tz)
 
     lines = view.lines + ((ev_hold_line(run.inputs.now),) if record.ev_hold_active else ())
     purchase_reasons = {
@@ -50,6 +48,7 @@ def timeline_payload(
         "strategy": run.plan.strategy,
         "headline": asdict(view.headline),
         "costs": asdict(view.costs),
+        "why": asdict(run.why),
         "lines": [
             dict(
                 asdict(line), start=instant(line.start), end=instant(line.end),

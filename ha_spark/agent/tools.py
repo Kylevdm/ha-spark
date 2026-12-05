@@ -239,7 +239,10 @@ def get_plan(
     text = None
     if stored is not None:
         run = stored.run
-        text = format_plan(plan, run.load_source, forecast_date=run.forecast.target_date, tz=run.tz)
+        text = format_plan(
+            plan, run.load_source, forecast_date=run.forecast.target_date, tz=run.tz,
+            why=run.why if plan is run.plan else None, for_published_tool=True,
+        )
     return PlanSnapshotResult(
         status="ok", plan=entities, generated_at=generated_at, text=text, actions=[],
     )
@@ -313,7 +316,10 @@ async def run_plan(settings: Settings, *, executor: DaemonChannel | None = None)
             {"entity_id": eid, "state": value, "attributes": attrs}
             for eid, value, attrs in plan_to_payload(plan, settings)
         ]
-        text = format_plan(plan, run.load_source, forecast_date=run.forecast.target_date, tz=run.tz)
+        text = format_plan(
+            plan, run.load_source, forecast_date=run.forecast.target_date, tz=run.tz,
+            why=run.why, for_published_tool=True,
+        )
         if source.kind == "native":
             text += "\n" + NATIVE_PREVIEW_NOTE
         return PlanResult(
