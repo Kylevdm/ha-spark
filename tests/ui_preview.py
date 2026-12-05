@@ -45,6 +45,8 @@ def _history_fixture(query: QueryParams, horizon_start: str | None) -> str | Non
             return "history-slot"
         case [("range", "day"), ("resolution", "hour")]:
             return "history-day"
+        case [("range", "day"), ("resolution", "slot")]:
+            return "history-day-slot"
         case [("range", "week")]:
             return "history-week"
         case [("at", at), ("range", "week")] if at == PREVIOUS_WEEK:
@@ -70,6 +72,9 @@ def build_preview(directory: Path, scenario: str = "base") -> ASGIApp:
         for source in dict.fromkeys(("base", scenario))
         for path in (FIXTURE_ROOT / source).glob("*.json")
     }
+    # Both fixtures cover the same elapsed half-hours. Reuse the Day range metadata
+    # with the half-hour measurements used in Plan, rather than duplicate the rows.
+    payloads.setdefault("history-day-slot", {**payloads["history-day"], **payloads["history-slot"]})
     timeline = payloads["plan"].get("timeline")
     horizon_start = timeline["horizon_start"] if timeline is not None else None
     state = AppState(preview_settings(directory), directory / "options.json")

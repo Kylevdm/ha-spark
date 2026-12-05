@@ -19,6 +19,12 @@ const provenance = {
     distributed: "Distributed across missed boundaries", hourly_backfill: "Lower resolution (hourly)",
     absent: "Gap",
 };
+// Keep compact chart markers, but give their words next to the chart and on each point.
+const slotKey = {
+    G: "Gap", F: provenance.statistics_fill, D: provenance.distributed,
+    H: provenance.hourly_backfill, U: "Unpriced half-hour",
+};
+const dayKey = {P: "Partial day", U: "Unpriced (some or all half-hours)"};
 const sessions = {free_electricity: "Free Electricity", happy_hour: "Happy Hour"};
 const halfHour = 30 * 60000;
 
@@ -156,9 +162,12 @@ function HistoryChart({payload, field, selected, select}) {
                 const at = x(start, i);
                 const marks = day ? slotMarks(bucket)
                     : resolution === "day" ? dayMarks(bucket) : [];
-                const description = [label, value == null ? "Gap" : formatValue(field, value),
+                const description = [...new Set([
+                    label, value == null ? "Gap" : formatValue(field, value),
                     ...(day ? [session(bucket)]
-                        : usageRow(bucket, start.slice(0, 10) === today))].filter(Boolean).join(" · ");
+                        : usageRow(bucket, start.slice(0, 10) === today)),
+                    ...marks.map(mark => (day ? slotKey : dayKey)[mark]),
+                ].filter(Boolean))].join(" · ");
                 return html`<g key=${start}>
                     ${!day && value != null ? html`<rect class="stats-bar"
                         x=${at + slotWidth * .18} width=${slotWidth * .64}
@@ -350,9 +359,10 @@ function Results({payload, changeRange}) {
             ${Object.entries(series).map(([key, label]) => html`<option key=${key} value=${key}>${label}</option>`)}
         </select></label>
         <p>Select a ${day ? "half-hour" : "bar"} for its numbers. A dash means unavailable, not zero.</p>
-        ${day ? html`<p>G: gap · F: statistics fill · D: distributed · H: lower resolution (hourly) · U: unpriced</p>`
-            : resolution === "day" ? html`<p>P: partial day · U: unpriced (fully or partly) ·
-                Today's bar shows usage so far</p>` : null}
+        ${day || resolution === "day" ? html`<p class="stats-chart-key"><strong>Chart key:</strong>
+            ${Object.entries(day ? slotKey : dayKey).map(([mark, words]) => `${mark} = ${words}`)
+                .join(" · ")}</p>` : null}
+        ${resolution === "day" ? html`<p>Today's bar shows usage so far.</p>` : null}
         <${HistoryChart} payload=${payload} field=${field} selected=${selected} select=${select}/>
         ${bucket ? html`<section aria-live="polite">
             <h3>${day || resolution === "hour" ? clock(bucket.start)

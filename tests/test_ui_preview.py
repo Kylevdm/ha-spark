@@ -42,6 +42,7 @@ ROUTES = {
     "/api/history?" + urlencode({"resolution": "slot", "to": FIXED_TIME.isoformat()}):
         "history-slot",
     "/api/history?range=day&resolution=hour": "history-day",
+    "/api/history?range=day&resolution=slot": "history-day-slot",
     "/api/history?range=week": "history-week",
     f"/api/history?range=week&at={PREVIOUS_WEEK}": "history-previous-week",
 }
@@ -51,6 +52,9 @@ def fixture_payload(scenario: str, name: str) -> dict[str, Any]:
     file = FIXTURE_ROOT / scenario / f"{name}.json"
     if not file.exists():
         file = FIXTURE_ROOT / "base" / file.name
+        if name == "history-day-slot" and not file.exists():
+            return {**fixture_payload(scenario, "history-day"),
+                    **fixture_payload(scenario, "history-slot")}
     return json.loads(file.read_text(encoding="utf-8"))
 
 
@@ -266,4 +270,4 @@ def test_fixture_keys_match_real_routes(
             if name == "health":
                 for key in ("authority", "integration_link"):
                     assert fixture[key].keys() == real[key].keys()
-    assert respx_mock.calls.call_count == (1 if scenario == "base" else 0)
+    assert respx_mock.calls.call_count == (0 if scenario == "native" else 1)

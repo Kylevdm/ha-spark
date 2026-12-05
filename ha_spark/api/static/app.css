@@ -78,7 +78,6 @@ dialog { max-width: min(36rem, 95vw); background: var(--surface); color: var(--t
 .action.hold { fill: #ca8a04; }
 .action.export { fill: #a879df; }
 .action.skip { fill: var(--muted); }
-.action.v2l { fill: #398ecb; }
 .now-marker { stroke: var(--text); stroke-width: 2; stroke-dasharray: 3 3; }
 .now-label { fill: var(--text); }
 .slot-hit { fill: transparent; cursor: pointer; }
@@ -105,9 +104,38 @@ dialog { max-width: min(36rem, 95vw); background: var(--surface); color: var(--t
 .stats-metrics dt { color: var(--muted); }
 .stats-series { stroke: var(--accent); }
 .stats-bar { fill: var(--accent); }
-@media (max-width: 40rem) {
-    nav a[href="#/statistics"] { overflow-wrap: anywhere; }
-    nav { width: 5rem; padding: .5rem; }
-    nav strong { font-size: .8rem; }
-    header, main { padding: 1rem; }
+/* #852: quiet status bar and compact phone navigation. */
+.header-bar { margin: 0; }
+.header-bar strong { color: var(--text); }
+.header-notice {
+    margin-top: .6rem;
+    padding: .6rem .8rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-inline-start: .3rem solid #ca8a04;
+    border-radius: .4rem;
+    color: var(--text);
+}
+.header-notice p { margin: .2rem 0; }
+@media (width < 48rem) {
+    .shell { display: block; }
+    .shell > nav {
+        display: flex;
+        align-items: center;
+        gap: .1rem;
+        width: auto;
+        padding: .35rem .5rem;
+        overflow-x: auto;
+        border-bottom: 1px solid var(--border);
+    }
+    .shell > nav > :is(strong, a) {
+        flex: 0 0 auto;
+        padding: .45rem;
+        white-space: nowrap;
+    }
+    .shell > nav a[aria-current="page"] {
+        border-inline-start: 0;
+        border-bottom: .2rem solid var(--accent);
+    }
+    header, main { padding: .75rem; }
 }
