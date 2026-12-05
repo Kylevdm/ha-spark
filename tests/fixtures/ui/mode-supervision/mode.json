@@ -1,0 +1,62 @@
+{
+  "authority_owner": "integration",
+  "save_failed": false,
+  "transition": null,
+  "failing_actions": [],
+  "holds": [],
+  "last_changed_at": null,
+  "requester_kind": null,
+  "preconditions": {
+    "observe": {
+      "passed": false,
+      "reasons": [
+        "checked by the integration when requested"
+      ]
+    },
+    "protect": {
+      "passed": false,
+      "reasons": [
+        "checked by the integration when requested"
+      ]
+    },
+    "optimise": {
+      "passed": false,
+      "reasons": [
+        "checked by the integration when requested"
+      ]
+    }
+  },
+  "planned_export": null,
+  "mode": "optimise",
+  "epoch": 7,
+  "store_identity": "example_store",
+  "manual_session": null,
+  "fallback": {
+    "active": false,
+    "causes": []
+  },
+  "store_state": "ok",
+  "command_results": [],
+  "supervisions": [
+    {
+      "inverter_id": "inverter_a",
+      "id": "supervision_a",
+      "event": {
+        "direction": "export",
+        "start": "2026-01-16T12:00:00Z",
+        "end": "2026-01-16T13:00:00Z"
+      },
+      "ends_at": "2026-01-16T13:00:00+00:00"
+    },
+    {
+      "inverter_id": "inverter_b",
+      "id": "supervision_b",
+      "event": {
+        "direction": "export",
+        "start": "2026-01-16T12:00:00Z",
+        "end": "2026-01-16T13:00:00Z"
+      },
+      "ends_at": "2026-01-16T13:00:00+00:00"
+    }
+  ]
+}

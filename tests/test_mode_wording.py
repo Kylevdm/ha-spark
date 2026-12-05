@@ -1,0 +1,71 @@
+"""Mode deck projection without a browser."""
+
+import json
+
+import pytest
+
+from tests.test_header_wording import NODE, evaluate
+
+pytestmark = pytest.mark.skipif(NODE is None, reason="Node is not installed")
+
+
+def deck(view):
+    return evaluate("mode.js", "modeDeck", view)
+
+
+def test_unknown_codes_and_private_hold_fields_do_not_reach_the_deck():
+    result = deck({
+        "mode": "optimise", "requester_kind": "requester_canary", "transition": None,
+        "transition_state": "transition_canary", "failing_actions": ["error switch.private_canary"],
+        "fallback": {"active": True, "causes": ["soc_integrity", "fallback_canary"]},
+        "holds": [{"cause": "hold_canary", "confirmed": False,
+                   "device": {"power_switch": "switch.private_canary", "hub": "hub_canary",
+                              "slave": "slave_canary"}}],
+    })
+    assert result["transitionState"] == "Other state"
+    assert result["requester"] == "other"
+    assert result["holds"] == [{"cause": "Other cause", "end": "No timed end recorded.",
+                                 "confirmation": "Not confirmed."}]
+    assert result["fallback"] == (
+        "Fallback charging is active: SoC reading not trusted; other cause."
+    )
+    assert result["failures"] == ["Other action not verified"]
+    assert "canary" not in json.dumps(result)
+
+
+@pytest.mark.parametrize("mode,fallback", [
+    ("authority_unknown", {"active": False}), ("optimise", None),
+    ("optimise", {}), ("optimise", {"active": 0}),
+])
+def test_unknown_does_not_mean_fallback_off_or_no_holds(mode, fallback):
+    result = deck({"mode": mode, "fallback": fallback})
+    assert result["fallback"] == "Fallback state is unknown."
+    assert result["holds"] is None
+    assert result["transitionState"] == "Unknown"
+
+
+def test_known_inactive_states_are_not_unknown():
+    result = deck({
+        "mode": "observe", "transition": None, "holds": [], "fallback": {"active": False},
+    })
+    assert result["fallback"] == "Fallback off"
+    assert result["holds"] == []
+    assert result["transitionState"] == "None"
+
+
+def test_native_checks_ignore_reports_but_addon_checks_preserve_them():
+    reports = {
+        "observe": {"passed": True, "reasons": []},
+        "protect": {"passed": True, "reasons": ["Add-on advisory"]},
+        "optimise": {"passed": False, "reasons": ["First reason", "Second reason"]},
+    }
+    addon = deck({"mode": "observe", "preconditions": reports})
+    assert [(row["result"], row["reasons"]) for row in addon["checks"]] == [
+        ("passed", []), ("passed", ["Add-on advisory"]),
+        ("not met", ["First reason", "Second reason"]),
+    ]
+    native = deck({"mode": "observe", "preconditions": reports, "authority_owner": "integration"})
+    assert native["checks"] == [
+        {"target": target, "result": "checked by the integration when you ask", "reasons": []}
+        for target in reports
+    ]

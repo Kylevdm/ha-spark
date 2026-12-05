@@ -18,7 +18,7 @@ pytestmark = pytest.mark.ui
 pw = pytest.importorskip("playwright.sync_api")
 SHOTS = Path(__file__).resolve().parents[1] / "build" / "ui-shots"
 LANDMARKS = {
-    "mode": "Holds and causes",
+    "mode": "Battery holds",
     "statistics": "Hourly history",
     "statistics-week": "Daily history",
     "statistics-half-hour": "Half-hour history",

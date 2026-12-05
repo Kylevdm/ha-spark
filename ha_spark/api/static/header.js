@@ -8,6 +8,10 @@ const fallbackCauses = new Map([
     ["addon_liveness", "the integration lost contact with the add-on"],
 ]);
 
+export function modeWord(code) {
+    return modes.get(code) ?? "Unknown";
+}
+
 export function fallbackSentence(fallback) {
     if (fallback?.active !== true) return null;
     const causes = Array.isArray(fallback.causes) ? fallback.causes : [];
