@@ -11,6 +11,26 @@ const HOLDS = {held: ASKS.hold, not_held: null, unknown: "Hold not recorded",
     other: "Hold not recorded"};
 const STOPS = {aborted: "Stopped early", tripped: "Stopped over the site limit",
     unverified: "Stop not verified", other: "Other stop reason"};
+const EXPORTS = {accepted: "Export accepted", armed: "Export armed", started: "Export started",
+    cleanup_verified: "Cleanup verified", aborted: "Export aborted", clock_hold: "Export held for the clock",
+    tripped: "Export stopped over the site limit", unverified: "Export not verified", other: "Other export event"};
+const COMMANDS = {transition: "Mode request", manual: "Manual control", sync_clock: "Clock sync",
+    reprobe: "Re-probe", apply: "Plan", supervise_export: "Supervise export",
+    end_supervision: "End supervision", other: "Other command"};
+const OUTCOMES = {applied: "Done", unchanged: "Done", deferred: "Deferred", refused: "Refused",
+    unverified: "Not verified", failed: "Failed", other: "Outcome not recorded"};
+export const NOTIFICATIONS = {
+    hold_remapped: "Held control changed", hold_degraded: "Hold kept without fresh evidence",
+    hold_not_released: "Hold not released", fallback_entered: "Fallback charging started",
+    fallback_left: "Fallback charging ended", hold_dropped: "Hold dropped", authority_fault: "Authority fault",
+    hold_kept_on_shutdown: "Hold kept on shutdown", optimise_readiness: "Optimise readiness",
+    clock_synced: "Inverter clock synced", clock_sync_failing: "Inverter clock sync failing",
+    v2l_needed: "V2L needed", v2l_request: "V2L request", v2l_unplug: "Unplug V2L", v2l_plug_in: "Plug in the car",
+    export_accepted: "Export accepted", export_started: "Export started", export_cleanup: "Export cleanup verified",
+    export_clock: "Export held for the clock", export_aborted: "Export aborted", export_unverified: "Export not verified",
+    other: "Other notification",
+};
+const EVENT_TITLES = {export: "Export", command: "Command result", notification: "Notification"};
 const DIRECTIONS = {export: ASKS.export, other: "Other"};
 const ASK_TONES = {charge: "is-charge", charge_unrecorded: "is-charge-unrecorded",
     export: "is-export", hold: "is-hold", none: "is-none", other: "is-empty"};
@@ -45,7 +65,8 @@ export const ACTIVITY_TEXT = {
     seeMore: "See more",
     seeLess: "See less",
     ribbon: "Each sliver is one half-hour. Colours show the plan’s ask; gaps have no record. "
-        + "Faded slivers were in Observe. A dot marks a mode change or an Axle event’s start.",
+        + "Faded slivers were in Observe. A dot marks a mode change, an Axle event’s start, "
+        + "an export transition, a refused, unverified or failed command result, or a notification.",
     midnight: "00:00",
     dayEnd: "24:00",
     overnightPlan: "Overnight plan",
@@ -117,7 +138,27 @@ export function axleParts(axle, day, dates) {
     ].filter(part => part != null);
 }
 
-const modeEvents = ({events = []}) => events.filter(event => event.kind === "mode_change");
+const eventsOf = ({events = []}, kind) => events.filter(event => event.kind === kind);
+const modeEvents = payload => eventsOf(payload, "mode_change");
+const commandGlance = event => ["refused", "unverified", "failed"].includes(event.outcome);
+const newestFirst = (a, b) => Date.parse(b.at) - Date.parse(a.at);
+
+export function exportWindows(payload) {
+    const groups = new Map();
+    for (const event of eventsOf(payload, "export")) {
+        const key = `${event.window.start}/${event.window.end}`;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(event);
+    }
+    return [...groups.values()].map(events => events.sort((a, b) => newestFirst(b, a)));
+}
+
+export function eventSummary(event) {
+    if (event.kind === "export") return tableWords(EXPORTS, event.code);
+    if (event.kind === "command") return `${tableWords(COMMANDS, event.command)} · ${tableWords(OUTCOMES, event.outcome)}`;
+    if (event.kind === "notification") return tableWords(NOTIFICATIONS, event.code);
+    return null;
+}
 
 export function modeChangeParts(event) {
     return [
@@ -137,8 +178,11 @@ export function countItems(payload) {
             [label, slots.filter(slot => slot.ask === ask).length, tableWords(ASK_TONES, ask)])
         : [[T.slots, T.unavailable]];
     return [...asks, [T.axle, sources.axle_events === "ok" ? axle_events.length : T.unavailable],
-        sources.activity === "ok" ? [T.modeChanges, modeEvents(payload).length]
-            : [T.whatHappened, T.unavailable]];
+        ...(sources.activity === "ok" ? [[T.modeChanges, modeEvents(payload).length],
+            ["Export windows", exportWindows(payload).length],
+            ["Command results", eventsOf(payload, "command").length],
+            ["Notifications", eventsOf(payload, "notification").length]]
+            : [[T.whatHappened, T.unavailable]])];
 }
 
 export function dayCells(payload) {
@@ -147,7 +191,9 @@ export function dayCells(payload) {
     const index = instant => Math.floor((Date.parse(instant) - start) / HALF_HOUR_MS);
     const byIndex = new Map(slots.map(slot => [index(slot.slot_start), slot]));
     const markers = new Set([...axle_events.map(event => index(event.start)),
-        ...modeEvents(payload).map(event => index(event.at))]);
+        ...(payload.events ?? []).filter(event =>
+            ["mode_change", "export", "notification"].includes(event.kind)
+            || event.kind === "command" && commandGlance(event)).map(event => index(event.at))]);
     return Array.from({length: (Date.parse(day.end) - start) / HALF_HOUR_MS}, (_, i) => {
         const slot = byIndex.get(i);
         return {tone: tableWords(ASK_TONES, slot?.ask), marker: markers.has(i),
@@ -208,9 +254,13 @@ function SocStrip({payload}) {
 }
 
 function Glance({payload, dates}) {
+    const notifications = eventsOf(payload, "notification").sort(newestFirst);
     const cards = [...payload.axle_events.map(axle => ({at: axle.start, axle})),
-        ...modeEvents(payload).map(mode => ({at: mode.at, mode}))]
-        .sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+        ...modeEvents(payload).map(mode => ({at: mode.at, mode})),
+        ...exportWindows(payload).map(transitions => ({at: transitions.at(-1).at, transitions})),
+        ...eventsOf(payload, "command").filter(commandGlance).map(command => ({at: command.at, command}))];
+    if (notifications.length) cards.push({at: notifications[0].at, notifications});
+    cards.sort(newestFirst);
     const unrecorded = payload.sources.readiness_slots === "ok"
         ? payload.slots.filter(slot => slot.ask === "charge_unrecorded").length : 0;
     return html`<section class="activity-glance" aria-labelledby="activity-glance">
@@ -225,13 +275,29 @@ function Glance({payload, dates}) {
                 <strong>${unrecorded}</strong> ${unrecorded === 1 ? "half-hour" : "half-hours"} with
                 charge rate not recorded</li>`}
         </ul>
-        ${payload.slots.length + payload.axle_events.length + (payload.events?.length ?? 0) === 0
+        ${payload.slots.length + payload.axle_events.length + modeEvents(payload).length === 0
+            && !(payload.events ?? []).some(event => Object.hasOwn(EVENT_TITLES, event.kind))
             && Object.values(payload.sources).includes("ok") && html`<p>${T.nothingRecorded}</p>`}
         ${cards.length > 0 && html`<ul class="activity-cards">
-            ${cards.map(({at, axle, mode}, i) => {
+            ${cards.map(({at, axle, mode, transitions, command, notifications}, i) => {
                 if (mode) return html`<li key=${i} class="activity-card" data-kind="mode">
                     <strong>${T.modeChange} · <time datetime=${at}>${modeChangeTime(mode)}</time></strong>
                     <p>${modeChangeParts(mode).join(" · ")}</p>
+                </li>`;
+                if (transitions) {
+                    const {start, end} = transitions[0].window;
+                    return html`<li key=${i} class="activity-card" data-kind="export">
+                        <strong>Export window ${dateAndClock(start, payload.day.date, dates)}–${dateAndClock(end, payload.day.date, dates)}</strong>
+                        ${transitions.map(event => html`<p><time datetime=${event.at}>${clock(event.at)}</time> ${eventSummary(event)}</p>`)}
+                    </li>`;
+                }
+                if (command) return html`<li key=${i} class="activity-card" data-kind="command">
+                    <strong>${EVENT_TITLES.command} · <time datetime=${at}>${clock(at)}</time></strong>
+                    <p>${eventSummary(command)}</p>
+                </li>`;
+                if (notifications) return html`<li key=${i} class="activity-card" data-kind="notification">
+                    <strong>Notifications</strong>
+                    ${notifications.map(event => html`<p>${eventSummary(event)}, <time datetime=${event.at}>${clock(event.at)}</time></p>`)}
                 </li>`;
                 const [window, ...details] = axleParts(axle, payload.day.date, dates);
                 return html`<li key=${i} class="activity-card">
@@ -265,8 +331,13 @@ function groupHours(payload, filter, dates) {
     if (filter === "all" || filter === "mode") {
         rows.push(...modeEvents(payload).map(mode => ({at: mode.at, mode})));
     }
+    for (const event of payload.events ?? []) {
+        if (Object.hasOwn(EVENT_TITLES, event.kind) && (filter === "all" || filter === event.kind)) {
+            rows.push({at: event.at, event});
+        }
+    }
     const hours = new Map();
-    for (const row of rows.sort((a, b) => Date.parse(b.at) - Date.parse(a.at))) {
+    for (const row of rows.sort(newestFirst)) {
         // The offset is part of the key so the repeated autumn hour gets two groups.
         const offset = row.at.match(/[+-]\d\d:\d\d$/)?.[0] ?? "";
         const label = `${dateAndClock(row.at, payload.day.date, dates).slice(0, -2)}00`;
@@ -287,15 +358,11 @@ function Spine({payload, open, filter, setFilter, dates}) {
     if ((filter === "all" || filter === "axle") && sources.axle_events !== "ok") {
         notices.push(T.axle);
     }
-    if (!["plan", "axle"].includes(filter)) {
-        if (sources.activity !== "ok") notices.push(T.whatHappened);
-        else if (["export", "command", "notification"].includes(filter)) {
-            notices.push(T.chips[filter]);
-        }
-    }
+    const activityFilter = !["plan", "axle"].includes(filter);
+    if (activityFilter && sources.activity !== "ok") notices.push(T.whatHappened);
     const available = (filter === "all" || filter === "plan") && sources.readiness_slots === "ok"
         || (filter === "all" || filter === "axle") && sources.axle_events === "ok"
-        || (filter === "all" || filter === "mode") && sources.activity === "ok";
+        || activityFilter && sources.activity === "ok";
     return html`<section class=${`activity-spine${open ? " is-open" : ""}`}
         id="activity-spine" aria-labelledby="activity-spine-heading">
         <h2 id="activity-spine-heading">${T.spine}</h2>
@@ -306,12 +373,15 @@ function Spine({payload, open, filter, setFilter, dates}) {
                 onClick=${() => setFilter(key)}>${label}</button>`)}
         </div>
         ${notices.map(label => html`<p key=${label}>${label}: ${T.unavailable}</p>`)}
-        ${available && hours.length === 0 && (filter !== "all" || !payload.events?.length)
-            && html`<p>${T.nothingRecorded}</p>`}
+        ${available && hours.length === 0 && html`<p>${T.nothingRecorded}</p>`}
         ${hours.map(({label, offset, rows}) => html`<div key=${label + offset} class="activity-hour">
             <h3>${label}${hours.some(hour => hour.label === label && hour.offset !== offset)
                 ? ` (${offset})` : null}</h3>
-            <ul>${rows.map(({at, slot, axle, mode}, i) => slot ? html`<${PlanAsk} key=${i} slot=${slot}/>`
+            <ul>${rows.map(({at, slot, axle, mode, event}, i) => slot ? html`<${PlanAsk} key=${i} slot=${slot}/>`
+                : event ? html`<li key=${i} class="activity-row" data-kind=${event.kind}>
+                    <time datetime=${at}>${clock(at)}</time>
+                    <div><strong>${EVENT_TITLES[event.kind]}</strong><div>${eventSummary(event)}</div></div>
+                </li>`
                 : html`<li key=${i} class="activity-row" data-kind=${mode ? "mode" : "axle"}>
                     <time datetime=${at}>${clock(at)}</time>
                     <div><strong>${mode ? T.modeChange : T.axle}</strong>

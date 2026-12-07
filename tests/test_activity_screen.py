@@ -5,9 +5,11 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
+from typing import get_args
 
 import pytest
 
+from ha_spark.ha.notices import NoticeKind
 from tests.test_ui_preview import fixture_payload
 
 NODE = shutil.which("node")
@@ -92,7 +94,9 @@ def test_mode_count_and_ribbon_ignore_other_kinds():
     payload = json.dumps(fixture_payload("activity-mode", "activity"))
     run_node(f"const payload = {payload};" + """
 payload.events.push({kind: 'private_canary', at: '2026-01-16T12:12:00+00:00'});
-assert.deepEqual(activity.countItems(payload).at(-1), ['Mode changes', 3]);
+assert.deepEqual(activity.countItems(payload).slice(-4), [
+    ['Mode changes', 3], ['Export windows', 0], ['Command results', 0], ['Notifications', 0],
+]);
 const cells = activity.dayCells(payload);
 assert.ok(cells[18].marker);  // 09:12 mode change
 assert.ok(cells[17].marker);  // 08:30 Axle event
@@ -110,6 +114,69 @@ def test_glance_counts(scenario, values):
     payload = json.dumps(fixture_payload(scenario, "activity"))
     run_node(f"assert.deepEqual(activity.countItems({payload}).map(([, value]) => value), "
              f"{json.dumps(values)});")
+
+
+def test_event_words_use_closed_tables_and_never_echo_codes():
+    run_node(f"const kinds = {json.dumps(get_args(NoticeKind))};" + """
+const {eventSummary, NOTIFICATIONS} = activity;
+assert.deepEqual(Object.keys(NOTIFICATIONS).sort(), kinds.sort());
+const noticeWords = ['Held control changed', 'Hold kept without fresh evidence',
+    'Hold not released', 'Fallback charging started', 'Fallback charging ended', 'Hold dropped',
+    'Authority fault', 'Hold kept on shutdown', 'Optimise readiness', 'Inverter clock synced',
+    'Inverter clock sync failing', 'V2L needed', 'V2L request', 'Unplug V2L', 'Plug in the car',
+    'Export accepted', 'Export started', 'Export cleanup verified', 'Export held for the clock',
+    'Export aborted', 'Export not verified', 'Other notification'];
+assert.deepEqual(Object.keys(NOTIFICATIONS).map(code => eventSummary({kind: 'notification', code})),
+    noticeWords);
+for (const [code, words] of Object.entries({accepted: 'Export accepted', armed: 'Export armed',
+    started: 'Export started', cleanup_verified: 'Cleanup verified', aborted: 'Export aborted',
+    clock_hold: 'Export held for the clock', tripped: 'Export stopped over the site limit',
+    unverified: 'Export not verified', other: 'Other export event'})) {
+    assert.equal(eventSummary({kind: 'export', code}), words);
+}
+for (const [command, name] of Object.entries({transition: 'Mode request', manual: 'Manual control',
+    sync_clock: 'Clock sync', reprobe: 'Re-probe', apply: 'Plan',
+    supervise_export: 'Supervise export', end_supervision: 'End supervision',
+    other: 'Other command'})) {
+    for (const [outcome, words] of Object.entries({applied: 'Done', unchanged: 'Done',
+        deferred: 'Deferred', refused: 'Refused', unverified: 'Not verified', failed: 'Failed',
+        other: 'Outcome not recorded'})) {
+        const summary = eventSummary({kind: 'command', command, outcome, reason: 'private_canary'});
+        assert.equal(summary, `${name} · ${words}`);
+        assert.ok(!summary.toLowerCase().includes('applied'));
+    }
+}
+for (const code of ['private_canary', 'constructor', '__proto__']) {
+    assert.equal(eventSummary({kind: 'export', code}), 'Other export event');
+    assert.equal(eventSummary({kind: 'notification', code}), 'Other notification');
+    assert.equal(eventSummary({kind: 'command', command: code, outcome: code}),
+        'Other command · Outcome not recorded');
+    assert.equal(eventSummary({kind: code}), null);
+}
+""")
+
+
+def test_event_grouping_counts_and_dots():
+    payload = json.dumps(fixture_payload("activity-events", "activity"))
+    run_node(f"const payload = {payload};" + """
+const {countItems, dayCells, exportWindows} = activity;
+assert.deepEqual(countItems(payload).slice(-4), [
+    ['Mode changes', 3], ['Export windows', 1], ['Command results', 3], ['Notifications', 2],
+]);
+const markers = dayCells(payload);
+for (const index of [18, 19, 20, 22, 39, 40]) assert.ok(markers[index].marker);
+assert.ok(!markers[16].marker);  // ordinary command result, no card
+const [first] = exportWindows(payload);
+assert.deepEqual(first.map(e => e.code), ['armed', 'started', 'cleanup_verified']);
+const second = {...first[0], code: 'accepted', window: {
+    start: '2026-01-16T23:30:00+00:00', end: '2026-01-17T00:30:00+00:00',
+}};
+const groups = exportWindows({events: [first[2], second, first[0], {...first[0]}]});
+assert.deepEqual(groups.map(group => group.map(e => e.code)),
+    [['armed', 'armed', 'cleanup_verified'], ['accepted']]);
+assert.deepEqual(exportWindows({events: [{...second, code: 'tripped',
+    at: '2026-01-17T00:05:00+00:00'}]}).map(group => group.map(e => e.code)), [['tripped']]);
+""")
 
 
 def test_ribbon_uses_instant_arithmetic_at_clock_changes():

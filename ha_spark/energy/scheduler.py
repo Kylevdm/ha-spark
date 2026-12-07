@@ -198,6 +198,7 @@ from ha_spark.energy.v2l import (
     run_v2l_topup,
     warn_deprecated_notify_target,
 )
+from ha_spark.ha.notices import set_observer
 from ha_spark.ha.notifier import send_notification
 from ha_spark.ha.rest import HomeAssistantRest
 from ha_spark.integration_discovery import IntegrationDiscovery
@@ -1070,6 +1071,7 @@ async def notify_remapped_holds(settings: Settings, rest: HomeAssistantRest) -> 
                 settings, rest, "ha-spark degraded hold",
                 "Held control mapping changed; the original hold is retained. "
                 "Move to Observe before using the replacement mapping.",
+                "hold_remapped",
             )
         except Exception:  # noqa: BLE001 - notification failure must not block protection
             log.warning("Remapped hold notification failed")
@@ -1113,6 +1115,7 @@ async def _hold_degraded_notice(
             await send_notification(
                 settings, rest, "ha-spark degraded hold",
                 f"Retaining {cause} hold without fresh evidence; check its source.",
+                "hold_degraded",
             )
         except Exception:  # noqa: BLE001 - notice failure must not block protection
             log.warning("Degraded hold notification failed")
@@ -1157,6 +1160,7 @@ async def _release_refused_notice(
                 settings, rest, "ha-spark hold not released",
                 f"The {record.cause} hold has ended but the battery is still held: "
                 f"{reason}. Check the inverter power switch.",
+                "hold_not_released",
             )
         except Exception:  # noqa: BLE001 - notice failure must not block protection
             log.warning("Refused-release notification failed")
@@ -1486,6 +1490,7 @@ async def _notify_fallback_entered(settings: Settings, rest: HomeAssistantRest) 
         f"SoC integrity failure: fallback charging entered "
         f"(cause: {FALLBACK_CAUSE_SOC_INTEGRITY}); the configured cheap window is "
         "programmed at the configured fallback current",
+        "fallback_entered",
     )
 
 
@@ -1501,6 +1506,7 @@ async def _notify_fallback_left(settings: Settings, rest: HomeAssistantRest) -> 
         "Fallback charging ownership ended: the owner is leaving Optimise"
         if leaving_optimise else
         "SoC integrity recovered: fallback charging left; normal programming resumed",
+        "fallback_left",
     )
 
 
@@ -1969,6 +1975,7 @@ async def _mode_lifecycle(
                                 "Switching to Observe dropped a hold on an inverter that is "
                                 "no longer configured. Its power switch may still be Off; "
                                 "check it and turn it On yourself if it should run.",
+                                "hold_dropped",
                             )
                 if step == "verify_fresh_plan":
                     # The normal tick runs the fresh plan and protection every
@@ -2303,6 +2310,7 @@ async def _run_paired(
     startup_reconciled = False
     native_apply = NativeApply(state.commands)
     activity.start()
+    set_observer(activity.notification)
     try:
         while True:
             settings = state.settings  # hot-reloaded by POST /api/config
@@ -2335,7 +2343,9 @@ async def _run_paired(
                 ) as rest:
                     for fault in current_faults - faults:
                         log.warning("%s; hardware writes refused", fault)
-                        await send_notification(settings, rest, "ha-spark authority fault", fault)
+                        await send_notification(
+                            settings, rest, "ha-spark authority fault", fault, "authority_fault",
+                        )
                     await notify_remapped_holds(settings, rest)
                     if retired:
                         # Pin the snapshot so a heartbeat during the flush cannot change
@@ -2912,6 +2922,7 @@ async def _run_paired(
                                 settings, rest, "ha-spark hold kept on shutdown",
                                 f"ha-spark stopped with the inverter held Off: {kept}. "
                                 "It is reconciled on the next start.",
+                                "hold_kept_on_shutdown",
                             )
                         except Exception:  # noqa: BLE001 - a notice never blocks shutdown
                             log.warning("Shutdown hold notification failed")
@@ -2922,4 +2933,5 @@ async def _run_paired(
         channel.authority = None
         channel.link_view = None
         channel.authority_observer = None
+        set_observer(None)
         await activity.stop()

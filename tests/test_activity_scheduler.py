@@ -16,6 +16,7 @@ from ha_spark.config import Settings
 from ha_spark.daemon_channel import submit_socket
 from ha_spark.energy import scheduler
 from ha_spark.energy.activity import ActivityRecorder
+from ha_spark.ha import notices
 from ha_spark.integration_discovery import IntegrationDiscovery
 from ha_spark.transitions import PreconditionReport
 from tests.authority_helpers import seed_authority, seed_settings
@@ -159,7 +160,11 @@ async def test_optimise_entry_is_recorded_at_its_own_save(tmp_path, monkeypatch,
         assert reply.error == ("authority persistence failed" if save_fails else None)
         monkeypatch.setattr(authority, "_durable_write", durable_write)
         await wait_for(lambda: store.state.committed_mode == "optimise", "Optimise committed")
-        await wait_for(lambda: rows(settings.db_path), "Optimise entry recorded")
-    assert [json.loads(row[-1]) for row in rows(settings.db_path)] == [
+        assert notices._observer == state.activity.notification
+        await wait_for(lambda: any(row[1] == "optimise" for row in rows(settings.db_path)),
+                       "Optimise entry recorded")
+    assert notices._observer is None
+    mode_rows = [row for row in rows(settings.db_path) if row[1] != "authority_fault"]
+    assert [json.loads(row[-1]) for row in mode_rows] == [
         {"from": "observe", "to": "optimise", "requester": "cli", "seen": False},
     ]

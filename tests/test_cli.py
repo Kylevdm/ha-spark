@@ -130,7 +130,7 @@ def test_help_mentions_every_command_and_flags() -> None:
 
 @respx.mock
 def test_notify_test_sends_one_notice(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], observed_notices,
 ) -> None:
     settings = Settings(
         ha_url="http://ha.test", ha_token="t", notify_service="notify.mobile_app_x"
@@ -141,6 +141,7 @@ def test_notify_test_sends_one_notice(
     )
 
     assert cli.main(["notify-test"]) == 0
+    assert observed_notices == []
     assert route.call_count == 1
     assert "test" in route.calls[0].request.content.decode().lower()
     output = capsys.readouterr().out

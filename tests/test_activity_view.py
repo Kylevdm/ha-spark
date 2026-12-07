@@ -1,5 +1,6 @@
 """Activity projections and the ingress route against temporary SQLite stores."""
 
+import json
 import sqlite3
 from contextlib import closing
 from datetime import date, datetime, timedelta
@@ -258,6 +259,41 @@ async def test_activity_mode_rows_at_day_bounds_and_repeated_hour(state, tmp_pat
         empty_table = client.get(f"/api/activity?day={day}").json()
     assert empty_table["sources"]["activity"] == "ok" and empty_table["events"] == []
     assert inventory(tmp_path, path) == before
+
+
+@pytest.mark.parametrize(("kind", "fields", "local"), [
+    ("export", {"code": "armed", "window": {"start": "2025-10-26T00:30:00+00:00",
+                                            "end": "2025-10-26T01:30:00+00:00"}},
+     {"code": "armed", "window": {"start": "2025-10-26T01:30:00+01:00",
+                                   "end": "2025-10-26T01:30:00+00:00"}}),
+    ("command", {"command": "sync_clock", "outcome": "refused", "reason": None}, None),
+    ("notification", {"code": "v2l_request"}, None),
+])
+async def test_activity_event_shapes_and_invalid_rows(state, kind, fields, local):
+    day = date(2025, 10, 26)
+    start, _ = day_bounds(day, TIMEZONE)
+    path = state.settings.db_path
+    await ReadinessLedger(path).record(slot(start))
+    await AxleEventStore(path)._record((axle(start),), ())
+    recorder = ActivityRecorder(path, lambda: state.settings)
+    recorder.start()
+    recorder.put(ActivityEvent(start, kind, "code", "source_id", "Fixed text", fields))
+    await recorder.stop()
+    with client_for(state) as client:
+        url = f"/api/activity?day={day}"
+        valid = client.get(url).json()
+        assert valid["sources"] == dict.fromkeys(("readiness_slots", "axle_events", "activity"),
+                                                 "ok")
+        assert valid["events"] == [{"at": "2025-10-26T00:00:00+01:00", "kind": kind,
+                                    **(local or fields)}]
+        for raw in ("not json", json.dumps(fields | {"extra": "private_canary"}),
+                    json.dumps(fields | {next(iter(fields)): "invalid code"})):
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("UPDATE activity SET fields = ?", (raw,))
+            invalid = client.get(url)
+            assert invalid.status_code == 200 and "private_canary" not in invalid.text
+            assert invalid.json() == valid | {"events": [], "sources":
+                                              valid["sources"] | {"activity": "unavailable"}}
 
 
 @pytest.mark.parametrize("fields", ["activity_canary", '{"from":"observe","to":"protect",'

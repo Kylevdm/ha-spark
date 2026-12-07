@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 import aiosqlite
@@ -23,8 +23,10 @@ from ha_spark.energy.forecast import load_timezone
 from ha_spark.logging import get_logger
 
 if TYPE_CHECKING:
+    from ha_spark.api.commands import CommandResult, Kind
     from ha_spark.api.snapshot_v4 import Authority, Mode, SnapshotV4
     from ha_spark.authority import AuthorityState, RequesterKind
+    from ha_spark.ha.notices import NoticeKind
 
 log = get_logger(__name__)
 _PRUNE_INTERVAL = 24 * 60 * 60
@@ -71,6 +73,7 @@ class ActivityRecorder:
         self._overflow = False
         self._addon: AuthorityState | None = None
         self._native: Authority | None = None
+        self._export_ids: set[str] = set()
         self._task: asyncio.Task[None] | None = None
 
     def put(self, event: ActivityEvent) -> None:
@@ -120,6 +123,45 @@ class ActivityRecorder:
                 self._mode_change(received_at, authority.store_identity, authority.epoch,
                                   previous.mode, authority.mode, "unknown", seen=True)
         except Exception:  # noqa: BLE001 - capture must not change the heartbeat reply
+            log.warning("Activity capture failed")
+
+    def native_export(self, v4: SnapshotV4 | None) -> None:
+        try:
+            if v4 is None or v4.owner != "integration":
+                return
+            ids: set[str] = set()
+            for entry in v4.export:
+                for row in entry.transitions:
+                    if row.id not in ids and row.id not in self._export_ids:
+                        self.put(ActivityEvent(
+                            row.at, "export", row.kind, f"export:{row.id}", "Export",
+                            {"code": row.kind, "window": {
+                                "start": row.event.start.isoformat(),
+                                "end": row.event.end.isoformat(),
+                            }},
+                        ))
+                    ids.add(row.id)
+            self._export_ids = ids
+        except Exception:  # noqa: BLE001 - capture must not change the heartbeat reply
+            log.warning("Activity capture failed")
+
+    def command_result(self, kind: Kind, result: CommandResult) -> None:
+        try:
+            self.put(ActivityEvent(
+                datetime.now(UTC), "command", result.outcome,
+                f"command:{result.session_id}:{result.sequence}", "Command result",
+                {"command": kind, "outcome": result.outcome, "reason": result.reason},
+            ))
+        except Exception:  # noqa: BLE001 - capture must not change command acceptance
+            log.warning("Activity capture failed")
+
+    def notification(self, kind: NoticeKind) -> None:
+        try:
+            self.put(ActivityEvent(
+                datetime.now(UTC), "notification", kind, f"notification:{uuid4()}",
+                "Notification", {"code": kind},
+            ))
+        except Exception:  # noqa: BLE001 - capture must not affect the send
             log.warning("Activity capture failed")
 
     async def _write(self, event: ActivityEvent) -> None:

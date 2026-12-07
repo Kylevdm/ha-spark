@@ -4,11 +4,10 @@
 compares overnight plan and trusted actual percentages from the same slot rows,
 oldest first, with nulls for gaps. Learning evidence stays in storage.
 
-``events`` currently contains:
+``events`` contains:
 - {at, kind: "mode_change", from, to, requester: cli|ingress|system|unknown, seen: bool}
   Native changes have an unknown requester and are labelled "seen at" the receipt time.
 
-The remaining ticket 9 shapes (#860):
 - {at, kind: "export", code: ExportTransition.kind, window: {start, end}}
   The transition's event bounds identify its export window.
 - {at, kind: "command", command: code, outcome: CommandResult.outcome, reason: code|null}
@@ -23,13 +22,13 @@ import asyncio
 import math
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
 import aiosqlite
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
-from ha_spark.api.snapshot_v4 import Mode
+from ha_spark.api.snapshot_v4 import Mode, Window
 from ha_spark.energy.axle_events import AxleEvent, AxleEventStore, _key
 from ha_spark.energy.db_path import table_present
 from ha_spark.energy.readiness_ledger import ReadinessLedger, SlotRecord
@@ -48,7 +47,31 @@ class ModeChange(BaseModel):
     seen: bool
 
 
-_EVENT_FIELDS: dict[str, type[BaseModel]] = {"mode_change": ModeChange}
+ActivityCode = Annotated[str, Field(pattern=r"^[a-z0-9_]{1,64}$")]
+
+
+class ExportFields(BaseModel):
+    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
+    code: ActivityCode
+    window: Window
+
+
+class CommandFields(BaseModel):
+    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
+    command: ActivityCode
+    outcome: ActivityCode
+    reason: ActivityCode | None
+
+
+class NotificationFields(BaseModel):
+    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
+    code: ActivityCode
+
+
+_EVENT_FIELDS: dict[str, type[BaseModel]] = {
+    "mode_change": ModeChange, "export": ExportFields, "command": CommandFields,
+    "notification": NotificationFields,
+}
 
 
 def _aware(instant: datetime) -> datetime:
@@ -206,8 +229,13 @@ async def read_events(
             if _key(instant) != stamp:
                 raise ValueError("invalid Activity timestamp")
             fields = _EVENT_FIELDS[kind].model_validate_json(raw)
-            events.append({"at": instant.astimezone(tz).isoformat(), "kind": kind,
-                           **fields.model_dump(mode="json", by_alias=True)})
+            payload = fields.model_dump(mode="json", by_alias=True)
+            if isinstance(fields, ExportFields):
+                payload["window"] = {
+                    "start": fields.window.start.astimezone(tz).isoformat(),
+                    "end": fields.window.end.astimezone(tz).isoformat(),
+                }
+            events.append({"at": instant.astimezone(tz).isoformat(), "kind": kind, **payload})
     except Exception:  # noqa: BLE001 - only this source degrades; no row contents in logs
         log.warning("Activity read failed")
         return None
