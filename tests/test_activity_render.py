@@ -131,6 +131,85 @@ def test_activity_glance_spine_and_filters(browser, preview_origin, width):
         page.close()
 
 
+@pytest.mark.parametrize("preview_origin", ["activity-mode", "activity-mode-seen"], indirect=True)
+@pytest.mark.parametrize("width", [390, 1024, 1280])
+def test_activity_mode_cards_rows_and_filters(browser, preview_origin, width):
+    scenario, origin = preview_origin
+    payload = fixture_payload(scenario, "activity")
+    events = payload["events"]
+    page = browser.new_page(viewport={"width": width, "height": 860}, service_workers="block")
+    errors = []
+    page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.route("**/*", lambda route: (
+        route.continue_() if route.request.url.startswith(f"{origin}/") else route.abort()
+    ))
+    url = f"{origin}/api/activity"
+    page.route(url, lambda route: route.fulfill(json=payload | {"events": [
+        {"kind": "activity_canary", "at": events[0]["at"]},
+        *[event | {"code": "activity_canary"} for event in events],
+    ]}))
+    try:
+        page.goto(f"{origin}/#/activity")
+        glance = page.get_by_role("region", name="Day at a glance")
+        glance.wait_for()
+        assert f"Mode changes: {len(events)}" in glance.inner_text()
+        assert "What happened: unavailable" not in glance.inner_text()
+        assert "marks a mode change" in glance.inner_text()
+        assert glance.locator(".activity-ribbon > :nth-child(19).is-marked").count() == 1
+        cards = glance.locator(".activity-card").all()
+        assert len(cards) == len(events) + len(payload["axle_events"])
+        assert [card.get_attribute("data-kind") for card in cards] == (
+            ["mode", None] + ["mode"] * (len(events) - 1)
+        )
+
+        if width <= 1024:
+            page.get_by_role("button", name="See more", exact=True).click()
+        spine = page.locator("#activity-spine")
+        spine.wait_for()
+        assert page.evaluate("document.documentElement.scrollWidth") == width
+        mode_rows = spine.locator('.activity-row[data-kind="mode"]')
+        assert mode_rows.count() == len(events)
+        mode_cards = glance.locator('.activity-card[data-kind="mode"]')
+        requesters = {"cli": "command line", "ingress": "Home Assistant", "system": "ha-spark",
+                      "unknown": "unknown"}
+        for event, card, row in zip(events, mode_cards.all(), mode_rows.all(), strict=True):
+            at = event["at"][11:16]
+            for item in (card, row):
+                words = item.inner_text()
+                assert "Mode change" in words
+                assert f"{event['from'].capitalize()} → {event['to'].capitalize()}" in words
+                assert f"Requester: {requesters[event['requester']]}" in words
+                assert (f"Seen at {at}" in words) == event["seen"]
+                assert "applied" not in words.casefold()
+            assert row.locator("time").inner_text() == at
+        assert "activity_canary" not in page.locator("main").inner_text()
+        assert_no_dumps(page, "activity")
+        shot = render.SHOTS / scenario / f"activity-mode-rows-{width}.png"
+        shot.parent.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=shot, full_page=True)
+
+        chips = spine.get_by_role("group", name="Filter activity")
+        chips.get_by_role("button", name="Mode", exact=True).click()
+        assert spine.locator(".activity-row").count() == mode_rows.count() == len(events)
+        for label in ("Export", "Commands", "Notifications"):
+            chips.get_by_role("button", name=label, exact=True).click()
+            assert f"{label}: unavailable" in spine.inner_text()
+            assert not spine.locator(".activity-row").count()
+            assert "Nothing recorded this day." not in spine.inner_text()
+
+        page.unroute(url)
+        page.route(url, lambda route: route.fulfill(json=payload | {"events": []}))
+        page.reload()
+        if width <= 1024:
+            page.get_by_role("button", name="See more", exact=True).click()
+        chips.get_by_role("button", name="Mode", exact=True).click()
+        assert "Nothing recorded this day." in spine.inner_text()
+        assert not errors, "\n".join(errors)
+    finally:
+        page.close()
+
+
 @pytest.mark.parametrize("preview_origin", ["base"], indirect=True)
 def test_failed_page_read_removes_old_day_and_refresh_retries(browser, preview_origin):
     _, origin = preview_origin

@@ -136,6 +136,7 @@ from ha_spark.devices.inverters.solis import (
     validated_fallback_current_a,
 )
 from ha_spark.devices.outcomes import ActionLine, ActionOutcome, is_verified, legacy_action_line
+from ha_spark.energy.activity import ActivityRecorder
 from ha_spark.energy.axle_events import AxleEventRecorder
 from ha_spark.energy.carbon import CarbonRefresher
 from ha_spark.energy.derived_base_load import (
@@ -1856,6 +1857,11 @@ async def run_forever(settings: Settings, *, poll_seconds: int = 60) -> None:
         await channel.__aexit__(None, None, None)
 
 
+def _observe_authority(channel: DaemonChannel) -> None:
+    if channel.authority_observer is not None and channel.authority is not None:
+        channel.authority_observer(channel.authority.state)
+
+
 async def _accept_mode(
     settings: Settings, channel: DaemonChannel, pending: Pending,
     measurement: SocMeasurement | None, now: datetime, *, soc_programming_held: bool,
@@ -1901,11 +1907,13 @@ async def _accept_mode(
     old_mode = store.state.committed_mode if known and store.state else "authority_unknown"
     if decision.confirm_observe:
         store.confirm_observe(kind)
+        _observe_authority(channel)
     elif decision.state is store.state:
         return Reply(authority=channel.authority_status())
     else:
         assert decision.state is not None
         store.save(decision.state)
+        _observe_authority(channel)
     assert store.state is not None
     log.info("Operating mode requester=%s old=%s target=%s epoch=%d",
              pending.ingress_user or "cli", old_mode, request.target, store.state.epoch)
@@ -2050,6 +2058,7 @@ async def _mode_lifecycle(
                 if transition.target != "optimise":
                     updates["fallback"] = FallbackState()
             store.save(current.model_copy(update=updates))
+            _observe_authority(channel)
             if current.fallback.active and "fallback" in updates:
                 async with HomeAssistantRest(
                     settings.ha_rest_url, settings.auth_token, timeout=settings.ha_timeout,
@@ -2167,6 +2176,9 @@ async def _run_paired(
     warn_deprecated_notify_target(settings)
     state = AppState(settings=settings, options_path=OPTIONS_PATH, executor=channel,
                      settings_service=service)
+    activity = ActivityRecorder(settings.db_path, lambda: state.settings)
+    state.activity = activity
+    channel.authority_observer = activity.addon_state
     channel.link_view = lambda: state.integration_link_view(for_socket=True)
     server = _ingress_server(state) if discovery is None else _ingress_server(state, discovery)
     authority = AuthorityStore(settings)
@@ -2175,6 +2187,8 @@ async def _run_paired(
     except (OSError, ValueError):
         authority.save_failed = True
         log.warning("Authority persistence failed; hardware writes refused")
+    channel.authority = authority
+    _observe_authority(channel)
     context = execution_context()
     context.authority = authority
     # #692: one in-memory session poller for the daemon's lifetime. It keeps
@@ -2184,7 +2198,6 @@ async def _run_paired(
     context.session_cache = SessionCache()
     # The accepted limits record; the heartbeat replaces it on every change.
     context.limits_record = state.integration_link.topology
-    channel.authority = authority
     faults: set[str] = set()
     serve_task: asyncio.Task[None] | None = None
     try:
@@ -2273,6 +2286,7 @@ async def _run_paired(
     pending = None
     startup_reconciled = False
     native_apply = NativeApply(state.commands)
+    activity.start()
     try:
         while True:
             settings = state.settings  # hot-reloaded by POST /api/config
@@ -2296,6 +2310,7 @@ async def _run_paired(
                 current_faults.add("authority save failure")
                 try:
                     authority.retry_pending()
+                    _observe_authority(channel)
                 except (OSError, ValueError):
                     log.warning("Authority save retry failed; hardware writes refused")
             try:
@@ -2883,3 +2898,5 @@ async def _run_paired(
         context.planned_epoch.set(None)
         channel.authority = None
         channel.link_view = None
+        channel.authority_observer = None
+        await activity.stop()

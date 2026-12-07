@@ -447,7 +447,7 @@ dialog { max-width: min(36rem, 95vw); background: var(--surface); color: var(--t
     padding: .5rem 0;
     font-size: .9rem;
 }
-.activity-row time { color: var(--muted); font-variant-numeric: tabular-nums; }
+.activity-row time, .activity-card time { color: var(--muted); font-variant-numeric: tabular-nums; }
 @media (width > 64rem) {
     .activity-layout { display: grid; grid-template-columns: 1fr 1fr; align-items: start; gap: 1rem; }
     .activity-spine:not(.is-open) { display: block; }

@@ -31,6 +31,7 @@ from ha_spark.agent.api_clients import CLIENT_NAME_PATTERN, ApiClientStore, ApiC
 from ha_spark.api.contract import AuthorityInputs, IntegrationLink, link_view
 from ha_spark.api.site_pairing import REPLACE_TEXT, ReplaceReason
 from ha_spark.authority import (
+    AuthorityState,
     AuthorityStore,
     authority_view,
     load_authority,
@@ -173,6 +174,7 @@ class DaemonChannel:
         self.path = resolve_data_dir(settings) / "ha_spark.sock"
         self.authority: AuthorityStore | None = None
         self.link_view: Callable[[], dict[str, object]] | None = None
+        self.authority_observer: Callable[[AuthorityState | None], None] | None = None
         self.native_request: Callable[[Request, str | None], Awaitable[Reply | None]] | None = None
         self.native_status: Callable[[], dict[str, Any] | None] | None = None
         self.pair_replace: Callable[[str, str], Awaitable[ReplaceReason | None]] | None = None
@@ -214,6 +216,7 @@ class DaemonChannel:
     async def __aexit__(self, *args: object) -> None:
         # A startup cancelled before its finally ran must not leave a departed AppState bound.
         self.link_view = None
+        self.authority_observer = None
         self.native_request = None
         self.native_status = None
         self.pair_replace = None

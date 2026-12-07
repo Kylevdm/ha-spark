@@ -27,6 +27,10 @@ export const ACTIVITY_TEXT = {
     slots: "Half-hour asks",
     axle: "Axle events",
     whatHappened: "What happened",
+    modeChange: "Mode change",
+    modeChanges: "Mode changes",
+    seenAt: "Seen at",
+    requester: "Requester",
     unavailable: "unavailable",
     readFailed: "Activity unavailable.",
     loading: "Loading activity…",
@@ -40,7 +44,7 @@ export const ACTIVITY_TEXT = {
     seeMore: "See more",
     seeLess: "See less",
     ribbon: "Each sliver is one half-hour. Colours show the plan’s ask; gaps have no record. "
-        + "Faded slivers were in Observe. A dot marks an Axle event’s start.",
+        + "Faded slivers were in Observe. A dot marks a mode change or an Axle event’s start.",
     midnight: "00:00",
     dayEnd: "24:00",
     window: "window",
@@ -101,20 +105,37 @@ export function axleParts(axle, day, dates) {
     ].filter(part => part != null);
 }
 
-export function countItems({sources, slots, axle_events}) {
+const modeEvents = ({events = []}) => events.filter(event => event.kind === "mode_change");
+
+export function modeChangeParts(event) {
+    return [
+        `${modeWord(event.from)} → ${modeWord(event.to)}`,
+        `${T.requester}: ${requesterWords(event.seen ? "unknown" : event.requester)}`,
+    ];
+}
+
+export function modeChangeTime(event) {
+    return event.seen ? `${T.seenAt} ${clock(event.at)}` : clock(event.at);
+}
+
+export function countItems(payload) {
+    const {sources, slots, axle_events} = payload;
     const asks = sources.readiness_slots === "ok"
         ? Object.entries(T.countLabels).map(([ask, label]) =>
             [label, slots.filter(slot => slot.ask === ask).length, tableWords(ASK_TONES, ask)])
         : [[T.slots, T.unavailable]];
     return [...asks, [T.axle, sources.axle_events === "ok" ? axle_events.length : T.unavailable],
-        [T.whatHappened, T.unavailable]];
+        sources.activity === "ok" ? [T.modeChanges, modeEvents(payload).length]
+            : [T.whatHappened, T.unavailable]];
 }
 
-export function dayCells({day, slots, axle_events}) {
+export function dayCells(payload) {
+    const {day, slots, axle_events} = payload;
     const start = Date.parse(day.start);
     const index = instant => Math.floor((Date.parse(instant) - start) / HALF_HOUR_MS);
     const byIndex = new Map(slots.map(slot => [index(slot.slot_start), slot]));
-    const markers = new Set(axle_events.map(event => index(event.start)));
+    const markers = new Set([...axle_events.map(event => index(event.start)),
+        ...modeEvents(payload).map(event => index(event.at))]);
     return Array.from({length: (Date.parse(day.end) - start) / HALF_HOUR_MS}, (_, i) => {
         const slot = byIndex.get(i);
         return {tone: tableWords(ASK_TONES, slot?.ask), marker: markers.has(i),
@@ -136,6 +157,9 @@ function Ribbon({payload}) {
 }
 
 function Glance({payload, dates}) {
+    const cards = [...payload.axle_events.map(axle => ({at: axle.start, axle})),
+        ...modeEvents(payload).map(mode => ({at: mode.at, mode}))]
+        .sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
     const unrecorded = payload.sources.readiness_slots === "ok"
         ? payload.slots.filter(slot => slot.ask === "charge_unrecorded").length : 0;
     return html`<section class="activity-glance" aria-labelledby="activity-glance">
@@ -149,10 +173,14 @@ function Glance({payload, dates}) {
                 <strong>${unrecorded}</strong> ${unrecorded === 1 ? "half-hour" : "half-hours"} with
                 charge rate not recorded</li>`}
         </ul>
-        ${payload.slots.length + payload.axle_events.length === 0
+        ${payload.slots.length + payload.axle_events.length + (payload.events?.length ?? 0) === 0
             && Object.values(payload.sources).includes("ok") && html`<p>${T.nothingRecorded}</p>`}
-        ${payload.axle_events.length > 0 && html`<ul class="activity-cards">
-            ${payload.axle_events.map((axle, i) => {
+        ${cards.length > 0 && html`<ul class="activity-cards">
+            ${cards.map(({at, axle, mode}, i) => {
+                if (mode) return html`<li key=${i} class="activity-card" data-kind="mode">
+                    <strong>${T.modeChange} · <time datetime=${at}>${modeChangeTime(mode)}</time></strong>
+                    <p>${modeChangeParts(mode).join(" · ")}</p>
+                </li>`;
                 const [window, ...details] = axleParts(axle, payload.day.date, dates);
                 return html`<li key=${i} class="activity-card">
                     <strong>${T.axle} · ${window}</strong>
@@ -181,6 +209,9 @@ function groupHours(payload, filter, dates) {
     if (filter === "all" || filter === "axle") {
         rows.push(...payload.axle_events.map(axle => ({at: axle.start, axle})));
     }
+    if (filter === "all" || filter === "mode") {
+        rows.push(...modeEvents(payload).map(mode => ({at: mode.at, mode})));
+    }
     const hours = new Map();
     for (const row of rows.sort((a, b) => Date.parse(b.at) - Date.parse(a.at))) {
         // The offset is part of the key so the repeated autumn hour gets two groups.
@@ -203,9 +234,15 @@ function Spine({payload, open, filter, setFilter, dates}) {
     if ((filter === "all" || filter === "axle") && sources.axle_events !== "ok") {
         notices.push(T.axle);
     }
-    if (!["plan", "axle"].includes(filter)) notices.push(T.whatHappened);
+    if (!["plan", "axle"].includes(filter)) {
+        if (sources.activity !== "ok") notices.push(T.whatHappened);
+        else if (["export", "command", "notification"].includes(filter)) {
+            notices.push(T.chips[filter]);
+        }
+    }
     const available = (filter === "all" || filter === "plan") && sources.readiness_slots === "ok"
-        || (filter === "all" || filter === "axle") && sources.axle_events === "ok";
+        || (filter === "all" || filter === "axle") && sources.axle_events === "ok"
+        || (filter === "all" || filter === "mode") && sources.activity === "ok";
     return html`<section class=${`activity-spine${open ? " is-open" : ""}`}
         id="activity-spine" aria-labelledby="activity-spine-heading">
         <h2 id="activity-spine-heading">${T.spine}</h2>
@@ -216,15 +253,18 @@ function Spine({payload, open, filter, setFilter, dates}) {
                 onClick=${() => setFilter(key)}>${label}</button>`)}
         </div>
         ${notices.map(label => html`<p key=${label}>${label}: ${T.unavailable}</p>`)}
-        ${available && hours.length === 0 && html`<p>${T.nothingRecorded}</p>`}
+        ${available && hours.length === 0 && (filter !== "all" || !payload.events?.length)
+            && html`<p>${T.nothingRecorded}</p>`}
         ${hours.map(({label, offset, rows}) => html`<div key=${label + offset} class="activity-hour">
             <h3>${label}${hours.some(hour => hour.label === label && hour.offset !== offset)
                 ? ` (${offset})` : null}</h3>
-            <ul>${rows.map(({at, slot, axle}, i) => slot ? html`<${PlanAsk} key=${i} slot=${slot}/>`
-                : html`<li key=${i} class="activity-row" data-kind="axle">
+            <ul>${rows.map(({at, slot, axle, mode}, i) => slot ? html`<${PlanAsk} key=${i} slot=${slot}/>`
+                : html`<li key=${i} class="activity-row" data-kind=${mode ? "mode" : "axle"}>
                     <time datetime=${at}>${clock(at)}</time>
-                    <div><strong>${T.axle}</strong>
-                        <div>${axleParts(axle, payload.day.date, dates).join(" · ")}</div></div>
+                    <div><strong>${mode ? T.modeChange : T.axle}</strong>
+                        ${mode?.seen && html`<div>${modeChangeTime(mode)}</div>`}
+                        <div>${(mode ? modeChangeParts(mode)
+                            : axleParts(axle, payload.day.date, dates)).join(" · ")}</div></div>
                 </li>`)}</ul>
         </div>`)}
     </section>`;

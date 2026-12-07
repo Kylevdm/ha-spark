@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from ha_spark.api.activity_view import activity_payload, axle_rows, slot_payload, slot_rows
 from ha_spark.api.server import AppState, build_app
+from ha_spark.energy.activity import ActivityEvent, ActivityRecorder
 from ha_spark.energy.axle_events import AxleEvent, AxleEventStore
 from ha_spark.energy.readiness_ledger import ReadinessLedger, SlotRecord
 from ha_spark.energy.slot_measurements import day_bounds
@@ -89,7 +90,8 @@ def test_calendar_paging(offset, first_offset, available, older, newer):
     day = TODAY + timedelta(days=offset)
     start, end = day_bounds(day, TIMEZONE)
     first = START + timedelta(days=first_offset) if first_offset is not None else None
-    view = activity_payload(day, start, end, FIXED_TIME, TZ, [] if available else None, first, [])
+    view = activity_payload(day, start, end, FIXED_TIME, TZ,
+                            [] if available else None, first, [], None)
     assert view["day"]["older"] == older and view["day"]["newer"] == newer
 
 
@@ -99,7 +101,7 @@ def test_calendar_paging(offset, first_offset, available, older, newer):
 ])
 def test_clock_change_day(day, hours, start_offset, end_offset):
     start, end = day_bounds(day, TIMEZONE)
-    bounds = activity_payload(day, start, end, end, TZ, [], None, [])["day"]
+    bounds = activity_payload(day, start, end, end, TZ, [], None, [], None)["day"]
     assert bounds["start"] == f"{day}T00:00:00{start_offset}"
     assert bounds["end"] == f"{day + timedelta(days=1)}T00:00:00{end_offset}"
     assert datetime.fromisoformat(bounds["end"]) - datetime.fromisoformat(bounds["start"]) == (
@@ -189,6 +191,59 @@ async def test_activity_route_respects_each_source_and_never_writes(tmp_path, st
     )
     assert sorted(record.getMessage() for record in caplog.records
                   if record.name == "ha_spark.api.activity_view") == sorted(expected_warnings)
+
+
+async def test_activity_mode_rows_at_day_bounds_and_repeated_hour(state, tmp_path):
+    day = date(2025, 10, 26)
+    start, end = day_bounds(day, TIMEZONE)
+    path = Path(state.settings.db_path)
+    recorder = ActivityRecorder(str(path), lambda: state.settings)
+    fields = {"from": "observe", "to": "protect", "requester": "unknown", "seen": True}
+    for i, at in enumerate((start - timedelta(microseconds=1), start,
+                            start + timedelta(hours=1, minutes=30),
+                            start + timedelta(hours=2), end)):
+        await recorder._write(ActivityEvent(at, "mode_change", "protect", f"row-{i}",
+                                            "Mode change", fields))
+    await recorder._write(ActivityEvent(start, "future_kind", "ignored", "future", "", None))
+    before = inventory(tmp_path, path)
+    with client_for(state) as client:
+        view = client.get(f"/api/activity?day={day}").json()
+        empty = client.get("/api/activity").json()
+    assert view["sources"]["activity"] == empty["sources"]["activity"] == "ok"
+    assert empty["events"] == []
+    assert view["day"]["older"] is None
+    assert view["events"] == [{"at": at, "kind": "mode_change", **fields} for at in (
+        "2025-10-26T01:00:00+00:00", "2025-10-26T01:30:00+01:00", "2025-10-26T00:00:00+01:00",
+    )]
+    assert inventory(tmp_path, path) == before
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("DELETE FROM activity")
+    before = inventory(tmp_path, path)
+    with client_for(state) as client:
+        empty_table = client.get(f"/api/activity?day={day}").json()
+    assert empty_table["sources"]["activity"] == "ok" and empty_table["events"] == []
+    assert inventory(tmp_path, path) == before
+
+
+@pytest.mark.parametrize("fields", ["activity_canary", '{"from":"observe","to":"protect",'
+                                    '"requester":"cli","seen":false,"extra":"activity_canary"}',
+                                    '{"from":"observe","to":"protect","requester":"cli","seen":0}'])
+async def test_corrupt_activity_degrades_only_this_source(state, caplog, fields):
+    path = state.settings.db_path
+    await ReadinessLedger(path).record(slot())
+    await AxleEventStore(path)._record((axle(),), ())
+    recorder = ActivityRecorder(path, lambda: state.settings)
+    await recorder._write(ActivityEvent(START, "mode_change", "protect", "source", "", None))
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("UPDATE activity SET fields = ?", (fields,))
+    with client_for(state) as client:
+        response = client.get("/api/activity")
+    view = response.json()
+    assert view["sources"] == {"activity": "unavailable", "readiness_slots": "ok",
+                               "axle_events": "ok"}
+    assert not view["events"] and view["slots"] and view["axle_events"]
+    assert caplog.messages.count("Activity read failed") == 1
+    assert "activity_canary" not in response.text + caplog.text
 
 
 async def test_available_empty_day_and_navigation(state):

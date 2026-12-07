@@ -892,6 +892,13 @@ can read the files without changing them. In repair only `show` and `import`
 are available; import reads and supplies the current repair token automatically.
 Exports are secret-free backups, not backups of credentials.
 
+Activity keeps its recorded events indefinitely by default. To limit retention,
+use `ha-spark config set activity_retention=90d` or the owner `POST /api/config`.
+Use a number from 1 to 9999 followed by `d` (days), `m` (calendar months), or
+`y` (calendar years), for example `90d`, `6m` or `2y`. The daily cleanup uses the
+household time zone. An empty value keeps everything from then on; pruned rows
+cannot be recovered.
+
 ### Configuration repair
 
 Missing or unreadable files after initialisation, a mismatched pair with no

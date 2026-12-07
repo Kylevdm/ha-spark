@@ -70,6 +70,35 @@ assert.equal(T.nothingWritten, 'Nothing was written');
 """)
 
 
+def test_mode_change_words_and_receipt_time():
+    run_node("""
+const {modeChangeParts, modeChangeTime} = activity;
+const event = {kind: 'mode_change', from: 'optimise', to: 'observe',
+               at: '2026-01-16T09:12:00+00:00', code: 'private_canary', seen: false};
+for (const [requester, words] of [['cli', 'command line'], ['ingress', 'Home Assistant'],
+                                   ['system', 'ha-spark'], ['unknown', 'unknown']]) {
+    const change = {...event, requester};
+    assert.deepEqual(modeChangeParts(change), ['Optimise → Observe', `Requester: ${words}`]);
+    assert.equal(modeChangeTime(change), '09:12');
+}
+const seen = {...event, seen: true, requester: 'private_canary', to: 'private_canary'};
+assert.deepEqual(modeChangeParts(seen), ['Optimise → Unknown', 'Requester: unknown']);
+assert.equal(modeChangeTime(seen), 'Seen at 09:12');
+""")
+
+
+def test_mode_count_and_ribbon_ignore_other_kinds():
+    payload = json.dumps(fixture_payload("activity-mode", "activity"))
+    run_node(f"const payload = {payload};" + """
+payload.events.push({kind: 'private_canary', at: '2026-01-16T12:12:00+00:00'});
+assert.deepEqual(activity.countItems(payload).at(-1), ['Mode changes', 3]);
+const cells = activity.dayCells(payload);
+assert.ok(cells[18].marker);  // 09:12 mode change
+assert.ok(cells[17].marker);  // 08:30 Axle event
+assert.ok(!cells[24].marker);  // unsupported event
+""")
+
+
 @pytest.mark.parametrize(("scenario", "values"), [
     ("base", [5, 2, 1, 2, 1, "unavailable"]),
     ("activity-noaxle", [5, 2, 1, 2, "unavailable", "unavailable"]),

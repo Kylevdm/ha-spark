@@ -1,5 +1,6 @@
 """Public daemon requests drive durable owner handovers."""
 import asyncio
+import json
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -7,12 +8,13 @@ from pathlib import Path
 import pytest
 import respx
 
-from ha_spark import cli
+from ha_spark import authority, cli
 from ha_spark.authority import AuthorityStore, HoldDevice, HoldRecord, Transition
 from ha_spark.daemon_channel import submit_socket
 from ha_spark.devices.execution import execution_context
 from ha_spark.devices.outcomes import ActionLine, ActionOutcome
 from ha_spark.transitions import PreconditionReport
+from tests.test_activity_recorder import rows
 from tests.test_daemon_executor import await_result, running_daemon, settings_at, wait_for
 
 
@@ -100,6 +102,7 @@ async def test_daemon_protect_and_observe_handover(tmp_path: Path, monkeypatch, 
     caplog.set_level("INFO")
     try:
         async with running_daemon(settings, tmp_path, monkeypatch) as (state, _, device, _):
+            await wait_for(lambda: state.loop_tick is not None, "initial tick completed")
             current = state.executor.authority.state
             reply = await submit_socket(
                 settings, "mode", target="protect", expected_epoch=current.epoch,
@@ -127,6 +130,14 @@ async def test_daemon_protect_and_observe_handover(tmp_path: Path, monkeypatch, 
             assert "requester=cli old=observe target=protect" in audit[0]
             assert "requester=owner old=protect target=observe" in audit[1]
             assert "SECRET" not in " ".join(audit)
+            assert state.executor.authority.save_fallback(active=True, cause="soc_integrity")
+            await asyncio.wait_for(state.activity._queue.join(), 10)
+        saved = rows(settings.db_path)
+        assert [json.loads(row[-1]) for row in saved] == [
+            {"from": "observe", "to": "protect", "requester": "cli", "seen": False},
+            {"from": "protect", "to": "observe", "requester": "ingress", "seen": False},
+        ]
+        assert b"owner" not in await asyncio.to_thread(Path(settings.db_path).read_bytes)
     finally:
         execution_context().authority = prior
 
@@ -197,6 +208,7 @@ async def test_cli_confirm_unknown_observe_has_no_device_writes(tmp_path, monkey
             device.release_holds.assert_not_awaited()
             assert await asyncio.to_thread(cli.main, ["mode", "confirm-observe"]) == 1
             assert "mode set observe" in capsys.readouterr().out
+        assert rows(settings.db_path) == []
     finally:
         execution_context().authority = prior
 
@@ -221,7 +233,8 @@ async def test_failed_authority_save_never_grants_protect(tmp_path, monkeypatch)
             def fail(*args):
                 raise OSError("not logged")
 
-            monkeypatch.setattr("ha_spark.authority._durable_write", fail)
+            durable_write = authority._durable_write
+            monkeypatch.setattr(authority, "_durable_write", fail)
             reply = await state.executor.submit_mode("protect", epoch)
             assert reply.error == "authority persistence failed"
             assert store.state.committed_mode == "observe"
@@ -229,6 +242,15 @@ async def test_failed_authority_save_never_grants_protect(tmp_path, monkeypatch)
             assert store.save_failed
             assert store.state.transition is None
             device.release_holds.assert_not_awaited()
+            assert state.activity._queue.empty() and rows(settings.db_path) == []
+            monkeypatch.setattr(authority, "_durable_write", durable_write)
+            await wait_for(lambda: store.state.committed_mode == "protect", "mode save retry")
+            await asyncio.wait_for(state.activity._queue.join(), 10)
+        saved = rows(settings.db_path)
+        assert len(saved) == 1
+        assert json.loads(saved[0][-1]) == {
+            "from": "observe", "to": "protect", "requester": "cli", "seen": False,
+        }
     finally:
         execution_context().authority = prior
 
@@ -303,6 +325,12 @@ async def test_restart_resumes_stored_observe_handover(tmp_path, monkeypatch):
             assert result.transition is None
             assert result.epoch >= epoch + 2
             device.release_holds.assert_awaited()
+            await asyncio.wait_for(state.activity._queue.join(), 10)
+        saved = rows(settings.db_path)
+        assert len(saved) == 1
+        assert json.loads(saved[0][-1]) == {
+            "from": "protect", "to": "observe", "requester": "system", "seen": False,
+        }
     finally:
         execution_context().authority = prior
 
