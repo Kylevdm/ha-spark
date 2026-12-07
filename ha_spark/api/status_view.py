@@ -133,10 +133,16 @@ def status_payload(
     operating_mode = mode_word if isinstance(mode_word, str) else None
     owner = link.get("authority_owner")
     link_state = link.get("state")
-    # Unknown authority or an integration-owned site out of touch with the
-    # integration means nothing is being applied; never shown as applied.
-    applied = operating_mode in ("observe", "protect", "optimise") and not (
-        owner == "integration" and link_state != "connected"
+    # Nothing is being applied while the authority mode is unknown, an authority
+    # save has failed, the ownership handshake is still pending or unknown, or
+    # an integration-owned site is out of touch with the integration: the same
+    # authority facts `AppState.agent_mode` reads as unknown, never shown as
+    # applied. An owner word outside the settled pair fails closed too.
+    applied = (
+        operating_mode in ("observe", "protect", "optimise")
+        and authority.get("save_failed") is not True
+        and owner in ("addon", "integration")
+        and not (owner == "integration" and link_state != "connected")
     )
     plan_view: dict[str, Any] | None
     if block is None:

@@ -85,6 +85,8 @@ def test_get_plan_null_without_a_plan(tmp_path: Path) -> None:
 def test_get_plan_returns_sensor_entities(tmp_path: Path) -> None:
     state = _state(tmp_path)
     state.set_plan(_plan())
+    # The daemon publishes the tick's observation verdict with the plan.
+    state.soc_observation_ok = True
     with _client(state) as client:
         body = client.get("/api/plan").json()
     by_id = {e["entity_id"]: e for e in body["plan"]}

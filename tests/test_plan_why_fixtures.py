@@ -19,7 +19,8 @@ from tests.test_planner import cfg
 from tests.test_ui_preview import fixture_payload
 from tests.ui_preview import FIXED_TIME, TIMEZONE
 
-SCENARIOS = ("base", "native", "why-normal", "why-export", "why-untrusted")
+SCENARIOS = ("base", "native", "why-normal", "why-export", "why-untrusted",
+             "observation-untrusted")
 
 
 def scenario_plan(scenario):
@@ -61,7 +62,15 @@ def scenario_plan(scenario):
         plan = compute_plan(inputs, config, schedule)
     forecast = LoadForecast(sum(load), None, "fixture")
     run = PlanRun(plan, inputs, config, schedule, "fixture", forecast, tz=tz)
-    timeline = timeline_payload(StoredPlanRun(run, False), "observe", at)
+    # "observation-untrusted" is a plan computed from a trusted reading whose
+    # current observation has since failed: only the flag masks it, never a
+    # change to the stored plan or run.
+    observed = (SocMeasurement(SocStatus.STALE, at)
+                if scenario == "observation-untrusted" else None)
+    timeline = timeline_payload(
+        StoredPlanRun(run, False), "observe", at,
+        soc_observation_ok=observed is None, observed=observed,
+    )
     assert timeline is not None
     return {"plan": [], "generated_at": at.isoformat(), "timeline": timeline}
 

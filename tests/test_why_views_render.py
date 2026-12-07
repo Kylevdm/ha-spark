@@ -1,4 +1,9 @@
-"""The three Why views on the real, read-only ingress preview."""
+"""The three Why views on the real, read-only ingress preview.
+
+"observation-untrusted" is the render check for a plan computed from a
+trusted reading whose current observation has since failed: Plan shows the
+masked state exactly as a plan made with an untrusted SoC.
+"""
 
 import re
 from collections import Counter
@@ -15,7 +20,8 @@ from tests.test_ui_render import preview_origin as preview_origin
 from tests.ui_preview import FIXED_TIME, TIMEZONE
 
 pytestmark = pytest.mark.ui
-SCENARIOS = ("why-normal", "why-export", "why-untrusted", "why-preview")
+SCENARIOS = ("why-normal", "why-export", "why-untrusted", "why-preview",
+             "observation-untrusted")
 
 
 def text_nodes(locator):

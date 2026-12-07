@@ -43,7 +43,7 @@ export const ACTIVITY_TEXT = {
     askLabel: "Asked for at the start of the half-hour",
     askNote: "These are the plan’s asks, not a record of what was written.",
     modeNotRecorded: "mode not recorded",
-    nothingWritten: "Nothing was written",
+    nothingWritten: "Nothing was written while in Observe",
     nothingRecorded: "Nothing recorded this day.",
     slots: "Half-hour asks",
     axle: "Axle events",
