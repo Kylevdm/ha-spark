@@ -44,6 +44,9 @@ class NativeSlots:
         # Set once a Slot 1 block whose discharge half is zero carries the five
         # further matching reads, so a later retire never confirms it twice.
         self.zero_half_confirmed = False
+        # Set once a block gets past its reads and refusals to change the device, so a
+        # failure that only lost a read can be told from a write that may have landed.
+        self.write_attempted = False
         # Export permission, rechecked before any write carrying a discharge half;
         # without one such a write is refused.
         self.discharge_check: Callable[[], WriteReason | None] | None = None
@@ -102,6 +105,7 @@ class NativeSlots:
             reason = self.charge_check() if self.charge_check is not None else "mode"
         if reason is not None:
             return IntentResult(outcome="refused", reason=reason)
+        self.write_attempted = True
         if address == SLOT2_REG:
             # A handed-over switch goes Off before the window standing in for it changes;
             # while that Off fails and a hold is wanted, the window stays.

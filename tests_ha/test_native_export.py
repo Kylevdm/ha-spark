@@ -971,6 +971,64 @@ async def test_cleanup_verified_is_logged_only_after_a_verified_zero(
     assert "cleanup_verified" in [row.kind for row in writer.authority.state.export_transitions]  # type: ignore[union-attr]
 
 
+@pytest.mark.parametrize("path", ["apply", "clear"])
+@pytest.mark.parametrize("cleared", [True, False])
+async def test_a_failed_cleanup_is_logged_only_against_an_uncleared_record(
+    writer: SparkCoordinator, native_transport: FakeSolisDevice,
+    monkeypatch: pytest.MonkeyPatch, freezer: FrozenDateTimeFactory,
+    cleared: bool, path: str,
+) -> None:
+    # #867: days later a lost read must not abort an export already cleared.
+    allow_export(writer, monkeypatch, native_transport)
+    await arm(writer)
+    await writer._async_dispatch_command(apply_command(writer, [window_intent()], sequence=2))
+    none = [{"kind": "export", "inverter_id": "inv1", "request": "none"}]
+    if cleared:
+        await writer._async_dispatch_command(apply_command(writer, none, sequence=3))
+    read = native_transport.read_holding
+
+    async def failing(address: int, *args: Any, **kwargs: Any) -> Any:
+        if address == 43143:
+            return SimpleNamespace(error="timeout", registers=())
+        return await read(address, *args, **kwargs)
+
+    # Before the clock moves, so no background retry can clear the record first.
+    monkeypatch.setattr(native_transport, "read_holding", failing)
+    freezer.move_to(NOW + timedelta(days=4))
+    state = writer.authority.state
+    assert state is not None
+    assert (state.export_records[0].state == "cleared") is cleared
+    if cleared:
+        # Acknowledged rows are pruned once their event has ended.
+        await writer.authority.async_save(state.model_copy(update={"export_transitions": ()}))
+    allow_export(writer, monkeypatch, native_transport)
+    if path == "apply":
+        result = await writer._async_dispatch_command(apply_command(writer, none, sequence=4))
+        assert result.outcome == "unverified"
+    else:
+        assert (await writer.writes.async_clear_export(
+            "inv1", epoch=state.epoch)).outcome == "failed"
+    if cleared:
+        assert transition_kinds(writer) == []
+    else:
+        assert ("aborted", "failed") in transition_kinds(writer)
+
+
+async def test_a_malformed_export_that_clears_a_live_record_still_logs_its_abort(
+    writer: SparkCoordinator, native_transport: FakeSolisDevice,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The abort names the record that was uncleared when the pass began.
+    allow_export(writer, monkeypatch, native_transport)
+    await arm(writer)
+    await writer._async_dispatch_command(apply_command(writer, [window_intent()], sequence=2))
+    await writer._async_dispatch_command(apply_command(
+        writer, [{"kind": "export", "inverter_id": "inv1", "request": "window"}], sequence=3))
+    state = writer.authority.state
+    assert state is not None and state.export_records[0].state == "cleared"
+    assert ("aborted", "invalid_intent") in transition_kinds(writer)
+
+
 async def test_untrusted_soc_aborts_without_a_read_or_write(
     writer: SparkCoordinator, native_transport: FakeSolisDevice,
     monkeypatch: pytest.MonkeyPatch,

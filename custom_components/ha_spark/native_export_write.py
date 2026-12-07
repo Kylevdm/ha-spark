@@ -306,12 +306,16 @@ class NativeExportWrites:
             return
         await self._save_abort(inverter_id, event, now, reason, cleared=cleared)
 
-    def _latest_event(self, inverter_id: str) -> EventIdentity | None:
+    def _uncleared_event(self, inverter_id: str) -> EventIdentity | None:
+        """The event a failure with no event of its own is logged against (#867).
+
+        A cleared record has no obligation left, so nothing is logged against it.
+        """
         state = self.coordinator.authority.state
         if state is None:
             return None
         record = latest_record(state.export_records, inverter_id)
-        return None if record is None else record.event
+        return None if record is None or record.state == "cleared" else record.event
 
     async def _mark_cleared(self, inverter_id: str, now: datetime) -> bool:
         """A verified clear is the only thing that retires a record."""
@@ -640,6 +644,8 @@ class NativeExportWrites:
                 half = [0, 0, 0, 0]
                 refusal: WriteReason | None = None
                 event: EventIdentity | None = malformed_event
+                # Read before this pass's own cleanup can mark the record cleared.
+                uncleared = self._uncleared_event(inverter.id)
                 supervision: ExportSupervision | None = None
                 if isinstance(request, ExportWindow):
                     event = self._resolved_event(request)
@@ -818,7 +824,7 @@ class NativeExportWrites:
                         # A failed cleanup is terminal; only the failed arm's own
                         # unread window stays retryable.
                         await self._log_refusal(
-                            inverter.id, event or self._latest_event(inverter.id), now,
+                            inverter.id, event or uncleared, now,
                             None if deferred else ("invalid_intent" if malformed else
                                                    failure or refusal or cleanup.outcome),
                             cleared=False, held=arm_unverified and arm_failed_slot)
@@ -839,7 +845,7 @@ class NativeExportWrites:
                         outcome=cleanup.outcome, reason=cleanup.reason)
                 if not keep and not deferred:
                     await self._log_refusal(
-                        inverter.id, event or self._latest_event(inverter.id), now,
+                        inverter.id, event or uncleared, now,
                         "invalid_intent" if malformed else failure or refusal,
                         cleared=cleanup.outcome in ("applied", "unchanged"),
                         held=arm_unverified and cleanup.outcome in ("applied", "unchanged"))
@@ -886,14 +892,14 @@ class NativeExportWrites:
             if removal and (not self.coordinator.running or self.coordinator.native.closed):
                 # A removal after unload cannot write: the obligation stays and
                 # its abort is visible once the store has loaded again.
-                await self._save_abort(inverter_id, self._latest_event(inverter_id), now,
+                await self._save_abort(inverter_id, self._uncleared_event(inverter_id), now,
                                        reason, cleared=False)
             return IntentResult(outcome="refused", reason=reason)
         from .native_slots import NativeSlots
 
         slots = NativeSlots(self, inverter, epoch, mismatches,
                             transition=transition, cleanup=cleanup)
-        event = self._latest_event(inverter_id)
+        event = self._uncleared_event(inverter_id)
         result = await self._cleanup_locked(inverter, slots, now, zero_slots=transition)
         if result.outcome in ("unverified", "failed"):
             # A cancel whose clear or zero confirm failed is a terminal abort.
