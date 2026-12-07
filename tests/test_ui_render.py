@@ -339,6 +339,42 @@ def test_date_format_save_updates_activity_and_computed_at_without_reloading(
 
 
 @pytest.mark.parametrize("preview_origin", ["base"], indirect=True)
+@pytest.mark.parametrize("zone,next_label,computed_label", [
+    ("Asia/Kolkata", "21:30 today", "Computed at 16-01-2026 at 17:30"),
+    ("Pacific/Kiritimati", "06:00 today", "Computed at 17-01-2026 at 02:00"),
+])
+def test_home_and_plan_use_config_household_timezone(
+    browser: pw.Browser, preview_origin: tuple[str, str], zone: str,
+    next_label: str, computed_label: str,
+) -> None:
+    _, origin = preview_origin
+    page = browser.new_page(timezone_id=TIMEZONE, locale="en-GB", service_workers="block")
+
+    def household_config(route: pw.Route) -> None:
+        # Change only the real preview route's payload; the app still loads config normally.
+        response = route.fetch()
+        payload = response.json()
+        payload["settings"]["timezone"] = zone
+        route.fulfill(response=response, json=payload)
+
+    try:
+        page.route("**/*", lambda route: route.continue_()
+                   if route.request.url.startswith(f"{origin}/") else route.abort())
+        page.route(f"{origin}/api/config", household_config)
+        page.clock.set_fixed_time(FIXED_TIME)
+        page.goto(f"{origin}/#/home", wait_until="networkidle")
+        next_time = page.locator(".home-plan time")
+        next_time.wait_for()
+        actual_next = next_time.inner_text()
+        page.get_by_role("link", name="Plan").click()
+        computed = page.get_by_text("Computed at", exact=False)
+        computed.wait_for()
+        assert (actual_next, computed.inner_text()) == (next_label, computed_label)
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("preview_origin", ["base"], indirect=True)
 def test_failed_health_read_hides_previous_authority(
     browser: pw.Browser, preview_origin: tuple[str, str],
 ) -> None:

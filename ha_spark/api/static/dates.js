@@ -11,8 +11,8 @@ export function dateFormat(value) {
         ? value : DEFAULT_DATE_FORMAT;
 }
 
-// Apply only to instants known to be UTC, and only with an explicit household
-// zone from the API. Missing/invalid zones leave the UTC calendar and clock as
+// Apply to ISO instants with an offset, and only with an explicit household
+// zone from the API. Missing/invalid zones leave the calendar and clock as
 // written. Never use this on timestamps already resolved to household time.
 export function utcToHousehold(instant, timeZone) {
     if (!timeZone || !instant || !Number.isFinite(Date.parse(instant))) return instant;

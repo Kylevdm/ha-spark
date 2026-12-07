@@ -405,7 +405,7 @@ export function Home({health, refresh, dates}) {
                     <${Row} label="Now">${HOME_TEXT.noPlan}<//>
                     <${Row} label="Next">${HOME_TEXT.nextWillAppear}<//>
                 </dl>` : html`<${PlanRows} plan=${plan} now=${loadedAt ?? new Date()}
-                    greyed=${greyed} dates=${dates} timeZone=${status.household_timezone}/>`}
+                    greyed=${greyed} dates=${dates} timeZone=${dates.timeZone}/>`}
                 <${SiteRows} status=${status}/>
                 <p class="home-update">
                     ${loadedAt == null ? null

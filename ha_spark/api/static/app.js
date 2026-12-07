@@ -93,7 +93,8 @@ function Plan({health, config, onConfig, configFailed, dates}) {
                 selected=${selectedAnnotation} select=${selectAnnotation} dates=${dates}/>`}
         </section>
         <p>Computed at <time datetime=${payload.generated_at}>${formatDateTime(
-            payload.generated_at, dates.format, dates.now) || "—"}</time></p>
+            utcToHousehold(payload.generated_at, dates.timeZone),
+            dates.format, dates.now) || "—"}</time></p>
         <${PlanParts} health=${health} timeline=${timeline} markers=${markers}
             config=${config} onConfig=${onConfig} configFailed=${configFailed} dates=${dates}
             anchorView=${annotated || ledger ? whyView : null} chartAside=${ledger ? html`<${WhyLedger} why=${why}/>` : null}/>
@@ -124,6 +125,7 @@ function App() {
     const dates = {
         format: dateFormat(config?.settings.date_format),
         now: utcToHousehold(new Date().toISOString(), config?.settings.timezone),
+        timeZone: config?.settings.timezone,
     };
     const refresh = useCallback(async () => {
         try {
