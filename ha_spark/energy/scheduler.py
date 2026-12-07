@@ -2142,6 +2142,18 @@ async def _run_forever(
             await discovery.withdraw()
 
 
+def _slot_native_mode(channel: DaemonChannel) -> str:
+    try:
+        if channel.native_status is not None:
+            status = channel.native_status()
+            mode = status.get("mode") if status is not None else None
+            if isinstance(mode, str) and mode in ("observe", "protect", "optimise"):
+                return mode
+    except Exception:
+        log.warning("Readiness native mode read failed")
+    return "unknown"
+
+
 async def _run_paired(
     settings: Settings, channel: DaemonChannel, *, poll_seconds: int,
     discovery: IntegrationDiscovery | None,
@@ -2235,6 +2247,10 @@ async def _run_paired(
     last_draw_replan_slot: datetime | None = None
     last_plan: ChargePlan | None = None
     last_revision: PlanRevision | None = None
+    # Records only (#861): never planned from, compared or applied.
+    recorded_revision: PlanRevision | None = None
+    overnight_revision: PlanRevision | None = None
+    overnight_day: date | None = None
     last_readiness_slot: datetime | None = None
     readiness_evaluated: date | None = None
     readiness_task: asyncio.Task[None] | None = None
@@ -2360,6 +2376,9 @@ async def _run_paired(
                     await _charger_supports_live_rate(settings)
                 )
             now = datetime.now(tz)
+            previous_revision = recorded_revision
+            if now.date() != overnight_day:
+                overnight_day, overnight_revision = now.date(), recorded_revision
             # #692: every daemon tick drives the session readers, independent of
             # replanning. The cache enforces the half-hour interval, so a tick
             # between plan slots still refreshes a due source instead of waiting
@@ -2623,6 +2642,7 @@ async def _run_paired(
                     last_run_slot = _slot_start(now)
                     last_plan = plan
                     last_revision = result.revision
+                    recorded_revision = result.revision
                     reapply = False
                     if plan.charge_intent is not None and plan.charge_intent.hold_trusted:
                         last_trusted_holds = plan.charge_intent.holds
@@ -2733,6 +2753,9 @@ async def _run_paired(
                     if authority.known and authority.state is not None else "authority_unknown",
                     measurement,
                     ev_hold_active=ev_hold_state.active,
+                    previous=previous_revision,
+                    overnight=overnight_revision,
+                    native_mode=_slot_native_mode(channel) if native else None,
                 )
             if not native and guard_enabled and in_window(now.time(), window_start, window_end):
                 try:

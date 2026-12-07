@@ -22,9 +22,17 @@
       "hold_state": "not_held",
       "import_rate": 0.075,
       "export_rate": 0.15,
-      "event_rate": null
+      "event_rate": null,
+      "native_mode": "observe"
     }
   ],
   "axle_events": [],
-  "events": []
+  "events": [],
+  "soc": [
+    {
+      "at": "2026-01-15T23:30:00+00:00",
+      "planned_pct": null,
+      "actual_pct": 31.0
+    }
+  ]
 }

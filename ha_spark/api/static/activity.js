@@ -3,6 +3,7 @@ import {html, useEffect, useState}
 import {formatDate} from "./dates.js";
 import {modeWord} from "./header.js";
 import {REQUESTERS} from "./mode.js";
+import {recordedSoc} from "./plan/soc.js";
 
 const ASKS = {charge: "Charge", charge_unrecorded: "Charge rate not recorded",
     export: "Export", hold: "Hold", none: "No change", other: "Ask not recorded"};
@@ -47,6 +48,11 @@ export const ACTIVITY_TEXT = {
         + "Faded slivers were in Observe. A dot marks a mode change or an Axle event’s start.",
     midnight: "00:00",
     dayEnd: "24:00",
+    overnightPlan: "Overnight plan",
+    actual: "Actual",
+    socLabel: "Overnight plan and actual SoC",
+    socKey: "Overnight plan is dashed; Actual is solid. Gaps have no complete pair. Scale 0–100%.",
+    largestGap: "Largest gap",
     window: "window",
     accepted: "Accepted",
     cancelled: "Cancelled",
@@ -62,6 +68,12 @@ const T = ACTIVITY_TEXT;
 
 export function modeWords(code) {
     return code === "authority_unknown" || code == null ? T.modeNotRecorded : modeWord(code);
+}
+
+export function rowMode(slot) {
+    return slot?.operating_mode === "authority_unknown"
+        && ["observe", "protect", "optimise"].includes(slot.native_mode)
+        ? slot.native_mode : slot?.operating_mode;
 }
 
 export function requesterWords(code) {
@@ -139,7 +151,7 @@ export function dayCells(payload) {
     return Array.from({length: (Date.parse(day.end) - start) / HALF_HOUR_MS}, (_, i) => {
         const slot = byIndex.get(i);
         return {tone: tableWords(ASK_TONES, slot?.ask), marker: markers.has(i),
-            observe: slot?.operating_mode === "observe"};
+            observe: rowMode(slot) === "observe"};
     });
 }
 
@@ -156,6 +168,45 @@ function Ribbon({payload}) {
     </figure>`;
 }
 
+export function socStrip(payload) {
+    const start = Date.parse(payload.day.start);
+    const end = Date.parse(payload.day.end);
+    const {status, segments} = recordedSoc(payload, start, end - 1);
+    const gap = p => Math.abs(p.planned_pct - p.actual_pct);
+    const largest = segments.flat().reduce((max, p) => !max || gap(p) > gap(max) ? p : max, null);
+    return {
+        status, last: segments.at(-1)?.at(-1), largest,
+        gap: largest ? gap(largest) : null,
+        cells: (end - start) / HALF_HOUR_MS,
+        traces: ["planned", "actual"].map(kind => ({kind, paths: segments.map(segment => {
+            const points = segment.map(p => `${Math.floor((p.epoch - start) / HALF_HOUR_MS) + 0.5} `
+                + `${100 - p[`${kind}_pct`]}`);
+            return {epoch: segment[0].epoch, lone: points.length === 1,
+                d: `M${points[0]} L${(points.length === 1 ? points : points.slice(1)).join(" L")}`};
+        })})),
+    };
+}
+
+function SocStrip({payload}) {
+    const {status, cells, traces, last, largest, gap} = socStrip(payload);
+    if (status !== "ok") return html`<p class="activity-note">${T.socLabel} ${status}.</p>`;
+    const summary = `${T.overnightPlan} ${Math.round(last.planned_pct)}% · `
+        + `${T.actual} ${Math.round(last.actual_pct)}% at ${clock(last.at)}`;
+    return html`<figure class="activity-soc">
+        <svg viewBox=${`0 0 ${cells} 100`} preserveAspectRatio="none" role="img" aria-label=${T.socLabel}>
+            ${traces.map(({kind, paths}) => html`<g key=${kind} class=${`soc-${kind}`}>
+                ${paths.map(({epoch, lone, d}) => html`<path key=${epoch} d=${d}
+                    class=${lone ? "soc-trace is-lone" : "soc-trace"} vector-effect="non-scaling-stroke"/>`)}
+            </g>`)}
+        </svg>
+        <div class="activity-axis" aria-hidden="true"><span>${T.midnight}</span><span>${T.dayEnd}</span></div>
+        <figcaption>${summary}<br/>
+            ${T.largestGap}: ${+gap.toFixed(1)} percentage points at ${clock(largest.at)}<br/>
+            <span class="activity-note">${T.socKey}</span>
+        </figcaption>
+    </figure>`;
+}
+
 function Glance({payload, dates}) {
     const cards = [...payload.axle_events.map(axle => ({at: axle.start, axle})),
         ...modeEvents(payload).map(mode => ({at: mode.at, mode}))]
@@ -165,6 +216,7 @@ function Glance({payload, dates}) {
     return html`<section class="activity-glance" aria-labelledby="activity-glance">
         <h2 id="activity-glance">${T.glance}</h2>
         <${Ribbon} payload=${payload}/>
+        <${SocStrip} payload=${payload}/>
         <ul class="activity-counts">${countItems(payload).map(([label, value, tone]) => html`
             <li key=${label}>${tone && html`<span class=${`activity-swatch ${tone}`}
                 aria-hidden="true"></span>`}${label}: <strong>${value}</strong></li>`)}
@@ -191,11 +243,12 @@ function Glance({payload, dates}) {
 }
 
 function PlanAsk({slot}) {
+    const mode = rowMode(slot);
     return html`<li class="activity-row" data-kind="plan">
         <time datetime=${slot.slot_start}>${clock(slot.slot_start)}</time>
         <div><strong>${T.askLabel}</strong>
             <div>${askParts(slot).join(" · ")}</div>
-            <div>${modeWords(slot.operating_mode)}${slot.operating_mode === "observe"
+            <div>${modeWords(mode)}${mode === "observe"
                 ? ` · ${T.nothingWritten}` : null}</div>
         </div>
     </li>`;
@@ -304,7 +357,8 @@ export function Activity({dates}) {
         <h1>${T.title}</h1>
         <p class="activity-note">${T.lede}</p>
         ${failed ? html`<p role="status">${T.readFailed}
-            <button type="button" onClick=${() => requestDay(requested.day)}>${T.refresh}</button></p>`
+            <button type="button" onClick=${() => requestDay(requested.day)}>${T.refresh}</button></p>
+            <p class="activity-note">${T.socLabel} ${T.unavailable}.</p>`
         : payload == null ? html`<p role="status">${T.loading}</p>` : html`
             <div class="activity-day" role="group" aria-label=${T.dayNav}>
                 <button type="button" disabled=${payload.day.older == null}
