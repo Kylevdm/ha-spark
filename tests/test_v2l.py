@@ -363,7 +363,9 @@ async def test_notify_calls_notify_service() -> None:
 
 
 @respx.mock
-async def test_run_v2l_tick_integrates_without_state_push_and_notifies(tmp_path: Path) -> None:
+async def test_run_v2l_tick_integrates_without_state_push_and_notifies(
+    tmp_path: Path, observed_notices,
+) -> None:
     s = Settings(
         ha_url="http://ha.test",
         ha_token="token",
@@ -402,10 +404,19 @@ async def test_run_v2l_tick_integrates_without_state_push_and_notifies(tmp_path:
     assert any(p.endswith("/services/notify/mobile_app_x") for p in paths)
     assert not any(p.startswith("/api/states/") for p in paths)
     assert not pushes.called
+    assert observed_notices == ["v2l_unplug"]
+    await run_v2l_tick(s, datetime(2026, 6, 28, 1, 6, 0), power_entity=s.v2l_power_entity)
+    assert posts.call_count == 1
+    assert observed_notices == ["v2l_unplug"]
 
 
+@pytest.mark.parametrize(("power", "kind", "flag"), [
+    ("2000", "v2l_unplug", "notified_unplug"), ("0", "v2l_plug_in", "notified_plug_in"),
+])
 @respx.mock
-async def test_run_v2l_tick_uses_shared_notify_service(tmp_path: Path) -> None:
+async def test_run_v2l_tick_uses_shared_notify_service(
+    tmp_path: Path, observed_notices, power, kind, flag,
+) -> None:
     s = Settings(
         ha_url="http://ha.test",
         ha_token="token",
@@ -416,22 +427,28 @@ async def test_run_v2l_tick_uses_shared_notify_service(tmp_path: Path) -> None:
     )
     respx.get(f"{BASE}/states/sensor.car_v2l_power").mock(
         return_value=httpx.Response(
-            200, json={"entity_id": "sensor.car_v2l_power", "state": "2000", "attributes": {}}
+            200, json={"entity_id": "sensor.car_v2l_power", "state": power, "attributes": {}}
         )
     )
     notify_route = respx.post(f"{BASE}/services/notify/mobile_app_phone").mock(
-        return_value=httpx.Response(200, json=[])
+        side_effect=[httpx.Response(500), httpx.Response(200, json=[])],
     )
     save_session(
         s,
         V2LSession(
-            day="2026-06-28", active=True, last_sample_ts="2026-06-28T01:01:00"
+            day="2026-06-28", active=True, last_sample_ts="2026-06-28T01:01:00",
+            kwh_delivered=0.2,
         ),
     )
 
-    await run_v2l_tick(s, datetime(2026, 6, 28, 1, 5, 0), power_entity=s.v2l_power_entity)
-
-    assert notify_route.called
+    await run_v2l_tick(s, datetime(2026, 6, 28, 1, 5), power_entity=s.v2l_power_entity)
+    assert notify_route.call_count == 1
+    assert observed_notices == [] and not getattr(load_session(s), flag)
+    await run_v2l_tick(s, datetime(2026, 6, 28, 1, 6), power_entity=s.v2l_power_entity)
+    assert observed_notices == [kind] and getattr(load_session(s), flag)
+    await run_v2l_tick(s, datetime(2026, 6, 28, 1, 7), power_entity=s.v2l_power_entity)
+    assert notify_route.call_count == 2
+    assert observed_notices == [kind]
 
 
 @respx.mock
@@ -730,7 +747,9 @@ def test_needed_uses_configured_clock_without_geometry_and_omits_unknown_time(
 
 
 @respx.mock
-async def test_needed_once_per_stage_per_local_day_across_restart(tmp_path, monkeypatch):
+async def test_needed_once_per_stage_per_local_day_across_restart(
+    tmp_path, monkeypatch, observed_notices,
+):
     settings, plan = _needed_settings(tmp_path), _needed_plan()
     route = respx.post(f"{BASE}/services/notify/mobile_app_phone").respond(json=[])
     async with HomeAssistantRest(BASE, "token") as rest:
@@ -749,10 +768,11 @@ async def test_needed_once_per_stage_per_local_day_across_restart(tmp_path, monk
         assert route.call_count == 2
         await run_v2l_needed(settings, rest, plan, _MORNING + timedelta(days=1))
         assert route.call_count == 3
+        assert observed_notices == ["v2l_needed"] * 3
 
 
 @respx.mock
-async def test_failed_needed_send_retries_within_stage(tmp_path: Path) -> None:
+async def test_failed_needed_send_retries_within_stage(tmp_path: Path, observed_notices) -> None:
     settings, plan = _needed_settings(tmp_path), _needed_plan()
     route = respx.post(f"{BASE}/services/notify/mobile_app_phone").respond(500)
     path = tmp_path / "ha_spark_v2l_needed.json"
@@ -760,11 +780,13 @@ async def test_failed_needed_send_retries_within_stage(tmp_path: Path) -> None:
         with pytest.raises(httpx.HTTPError):
             await run_v2l_needed(settings, rest, plan, _MORNING)
         assert not path.exists()
+        assert observed_notices == []
         path.write_text("{not valid json")
         route.respond(json=[])
         await run_v2l_needed(settings, rest, plan, _MORNING + timedelta(minutes=30))
     assert route.call_count == 2
     assert json.loads(path.read_text()) == {"morning": "2026-06-08"}
+    assert observed_notices == ["v2l_needed"]
 
 
 @respx.mock
@@ -973,7 +995,7 @@ async def test_run_v2l_topup_sends_again_once_the_shortfall_grows(tmp_path: Path
 
 
 @respx.mock
-async def test_failed_topup_send_is_retried(tmp_path: Path) -> None:
+async def test_failed_topup_send_is_retried(tmp_path: Path, observed_notices) -> None:
     s = _topup_settings(tmp_path)
     route = respx.post(f"{BASE}/services/notify/mobile_app_phone").mock(
         side_effect=[httpx.Response(500), httpx.Response(200, json=[])]
@@ -984,7 +1006,10 @@ async def test_failed_topup_send_is_retried(tmp_path: Path) -> None:
     async with HomeAssistantRest(BASE, "token") as rest:
         await run_v2l_topup(s, rest, plan, _EVENT, evening)
         assert load_topup(s, event_id(_EVENT)).last_sent_kwh is None
+        assert observed_notices == []
+        await run_v2l_topup(s, rest, plan, _EVENT, evening)
         await run_v2l_topup(s, rest, plan, _EVENT, evening)
 
     assert route.call_count == 2
     assert load_topup(s, event_id(_EVENT)).last_sent_kwh == pytest.approx(1.1)
+    assert observed_notices == ["v2l_request"]

@@ -2,14 +2,30 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime
 
 import httpx
 import pytest
 
 from ha_spark.config import Settings
+from ha_spark.ha.notices import NoticeKind, set_observer
 from tests.authority_helpers import cleanup_authority
+
+
+@pytest.fixture
+def observed_notices() -> Iterator[list[NoticeKind]]:
+    kinds: list[NoticeKind] = []
+
+    def observe(kind: NoticeKind) -> None:
+        kinds.append(kind)
+        raise RuntimeError("capture_canary")  # A broken observer cannot interrupt a send.
+
+    set_observer(observe)
+    try:
+        yield kinds
+    finally:
+        set_observer(None)
 
 
 @pytest.fixture(autouse=True)

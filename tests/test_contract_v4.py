@@ -1,7 +1,9 @@
 """Contract v4 intake is display-only and rejected snapshots have no side effects."""
 
+import asyncio
 import json
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -27,10 +29,12 @@ from ha_spark.authority import AuthorityStore, load_authority
 from ha_spark.config import Settings
 from ha_spark.devices.execution import execution_context
 from ha_spark.energy.activity import ActivityRecorder
+from ha_spark.energy.native_export_notices import notify_export_transitions
 from ha_spark.energy.topology import Topology
 from ha_spark.energy.topology_record import LoadedTopology
 from ha_spark.integration_discovery import IntegrationDiscovery
-from tests.test_activity_recorder import rows
+from tests.test_activity_recorder import event, rows
+from tests.test_export_notices_native import FakeRest
 
 FIXTURES = Path(__file__).parent / "fixtures" / "contract"
 NOW = datetime(2026, 10, 24, 12, tzinfo=UTC)
@@ -250,7 +254,7 @@ def test_activity_only_captures_mode_differences_at_accepted_receipt(
     monkeypatch.setattr(server, "_heartbeat_now", lambda: received_at)
     capture = ActivityRecorder(state.settings.db_path, lambda: state.settings)
     state.activity = capture
-    body = fixture("site_snapshot_v4_max")
+    body = fixture("site_snapshot_v4_max") | {"export": []}  # Exercise mode capture alone.
     authority = body["authority"] | {"mode": "observe", "manual_session": None}
     epoch = authority["epoch"]
 
@@ -310,6 +314,101 @@ def test_activity_capture_failure_leaves_heartbeat_reply_unchanged(
     assert with_failure.json() == without.json()
     assert "Activity capture failed" in caplog.messages
     assert "activity_failure_canary" not in caplog.text
+
+
+@pytest.mark.usefixtures("retired_addon")
+def test_export_capture_precedes_notice_and_deduplicates_receipts(client, state, monkeypatch):
+    state.settings = state.settings.model_copy(update={"notify_service": "test_service"})
+    body = fixture("site_snapshot_v4_max")
+    body["authority"]["store_state"] = "save_failed"
+    transitions = [row for entry in body["export"] for row in entry["transitions"]]
+    transitions[7]["kind"] = "unverified"
+    for i, row in enumerate(transitions):
+        row["at"] = (NOW - timedelta(seconds=2) + timedelta(microseconds=i)).isoformat()
+    expected = {f"export:{row['id']}": row for row in transitions}
+    capture = ActivityRecorder(state.settings.db_path, lambda: state.settings)
+    state.activity = capture
+    put = Mock(wraps=capture.put)
+    monkeypatch.setattr(capture, "put", put)
+    rejected = post(client, body | {"api_version": 99})
+    assert rejected.status_code == 409
+    assert post(client, body | {"authority_owner": "addon"}).status_code == 200
+    put.assert_not_called()
+    assert post(client, body).status_code == 200
+    assert put.call_count == len(expected)
+    assert state.acknowledged_exports == set()
+    rest = FakeRest(failures=1)
+    notice_pass = partial(notify_export_transitions, state.settings, rest, state.integration_link,
+                          acknowledged=state.acknowledged_exports,
+                          planned_for=lambda _: (None, None))
+    client.portal.call(notice_pass)
+    assert not state.acknowledged_exports and rest.failures == 0
+    assert post(client, body).status_code == 200
+    assert put.call_count == len(expected)
+    client.portal.call(capture.start)
+    client.portal.call(capture.stop)
+    recorded = rows(state.settings.db_path)
+    assert len(recorded) == len(expected)
+    for at, code, source, text, fields in recorded:
+        row = expected[source]
+        assert datetime.fromisoformat(at) == datetime.fromisoformat(row["at"])
+        assert (code, text) == (row["kind"], "Export")
+        assert json.loads(fields) == {"code": code, "window": {
+            key: row["event"][key] for key in ("start", "end")
+        }}
+    restarted = ActivityRecorder(state.settings.db_path, lambda: state.settings)
+    state.activity = restarted
+    assert post(client, body).status_code == 200
+    client.portal.call(restarted.start)
+    client.portal.call(restarted.stop)
+    assert rows(state.settings.db_path) == recorded
+    client.portal.call(notice_pass)
+    assert state.acknowledged_exports == {row["id"] for row in transitions}
+
+
+@pytest.mark.usefixtures("retired_addon")
+@pytest.mark.parametrize("failure", ["raises", "full", "blocked", "directory"])
+def test_export_capture_cannot_change_heartbeat_or_acknowledgements(
+    client, state, tmp_path, monkeypatch, failure,
+):
+    body = fixture("site_snapshot_v4_max")
+    transition = body["export"][0]["transitions"][0]
+    # An already acknowledged transition stays acknowledged, even on the recorder's first receipt.
+    state.acknowledged_exports.add(transition["id"])
+    before = post(client, body)
+    assert before.status_code == 200
+    assert before.json()["export_acks"] == [transition["id"]]
+    path = tmp_path if failure == "directory" else tmp_path / "activity.db"
+    capture = ActivityRecorder(str(path), lambda: state.settings)
+    state.activity = capture
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def blocked(_):
+        entered.set()
+        await release.wait()
+
+    if failure == "raises":
+        monkeypatch.setattr(capture, "put", Mock(side_effect=RuntimeError("capture_canary")))
+    elif failure == "blocked":
+        monkeypatch.setattr(capture, "_write", blocked)
+        capture.put(event("blocked"))
+        client.portal.call(capture.start)
+        client.portal.call(partial(asyncio.wait_for, entered.wait(), timeout=2))
+    elif failure == "full":
+        for i in range(capture._queue.maxsize):
+            capture.put(event(f"full:{i}"))
+        assert capture._queue.full()
+    else:
+        client.portal.call(capture.start)
+    try:
+        after = post(client, body)
+        assert (after.status_code, after.json()) == (before.status_code, before.json())
+        assert state.acknowledged_exports == {transition["id"]}
+        if failure == "blocked":
+            assert not release.is_set() and capture._queue.qsize() == 64
+    finally:
+        client.portal.call(release.set)
+        client.portal.call(capture.stop)
 
 
 def test_equal_timestamp_is_accepted(client):

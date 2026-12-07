@@ -565,7 +565,9 @@ async def test_unchanged_export_program_skips_modbus_writes(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_accepted_export_notification_is_sent_once_for_replanning(tmp_path) -> None:
+async def test_accepted_export_notification_is_sent_once_for_replanning(
+    tmp_path, observed_notices,
+) -> None:
     rest = FakeRest()
     device = _device(rest, tmp_path, notify_service="mobile_app_phone")
     intent = _intent(_export())
@@ -577,6 +579,7 @@ async def test_accepted_export_notification_is_sent_once_for_replanning(tmp_path
     assert len(notifications) == 1
     assert notifications[0][2]["title"] == "Axle export accepted"
     assert "Required preparation" in notifications[0][2]["message"]
+    assert observed_notices == ["export_accepted"]
 
 
 @pytest.mark.asyncio

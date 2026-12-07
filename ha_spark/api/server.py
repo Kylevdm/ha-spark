@@ -1302,9 +1302,11 @@ def _integration_app(state: AppState, integration: IntegrationDiscovery) -> Fast
     async def command_result(request: Request) -> JSONResponse:
         try:
             result = CommandResult.model_validate(await command_body(request, 16384))
-            state.commands.accept(result)
+            command = state.commands.accept(result)
         except Exception:  # never expose a stream, validation or handler exception
             return JSONResponse({"error": "invalid command request"}, status_code=400)
+        if state.activity is not None and command is not None:
+            state.activity.command_result(command.kind, result)
         return JSONResponse({"accepted": True}, headers={"Cache-Control": "no-store"})
 
     @app.post("/integration/heartbeat")
@@ -1426,6 +1428,7 @@ def _integration_app(state: AppState, integration: IntegrationDiscovery) -> Fast
             )
             if state.activity is not None:
                 state.activity.native_snapshot(v4, now)
+                state.activity.native_export(v4)
             # Planning inputs for the daemon and in-process agent previews (#542). A
             # changed record supersedes the limits any in-flight write was planned
             # under; never an authority change.

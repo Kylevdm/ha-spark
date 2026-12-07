@@ -154,6 +154,8 @@ def test_activity_mode_cards_rows_and_filters(browser, preview_origin, width):
         glance = page.get_by_role("region", name="Day at a glance")
         glance.wait_for()
         assert f"Mode changes: {len(events)}" in glance.inner_text()
+        for label in ("Export windows", "Command results", "Notifications"):
+            assert f"{label}: 0" in glance.inner_text()
         assert "What happened: unavailable" not in glance.inner_text()
         assert "marks a mode change" in glance.inner_text()
         assert glance.locator(".activity-ribbon > :nth-child(19).is-marked").count() == 1
@@ -194,9 +196,9 @@ def test_activity_mode_cards_rows_and_filters(browser, preview_origin, width):
         assert spine.locator(".activity-row").count() == mode_rows.count() == len(events)
         for label in ("Export", "Commands", "Notifications"):
             chips.get_by_role("button", name=label, exact=True).click()
-            assert f"{label}: unavailable" in spine.inner_text()
+            assert "unavailable" not in spine.inner_text()
             assert not spine.locator(".activity-row").count()
-            assert "Nothing recorded this day." not in spine.inner_text()
+            assert "Nothing recorded this day." in spine.inner_text()
 
         page.unroute(url)
         page.route(url, lambda route: route.fulfill(json=payload | {"events": []}))
@@ -205,6 +207,75 @@ def test_activity_mode_cards_rows_and_filters(browser, preview_origin, width):
             page.get_by_role("button", name="See more", exact=True).click()
         chips.get_by_role("button", name="Mode", exact=True).click()
         assert "Nothing recorded this day." in spine.inner_text()
+        assert not errors, "\n".join(errors)
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("preview_origin", ["activity-events", "activity-events-native"],
+                         indirect=True)
+@pytest.mark.parametrize("width", [390, 1024, 1280])
+def test_activity_export_command_and_notification_cards(browser, preview_origin, width):
+    scenario, origin = preview_origin
+    payload = fixture_payload(scenario, "activity")
+    native = scenario == "activity-events-native"
+    page = browser.new_page(viewport={"width": width, "height": 860}, service_workers="block")
+    errors = []
+    page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.route("**/*", lambda route: (
+        route.continue_() if route.request.url.startswith(f"{origin}/") else route.abort()
+    ))
+    try:
+        page.goto(f"{origin}/#/activity")
+        glance = page.get_by_role("region", name="Day at a glance")
+        glance.wait_for()
+        text = glance.inner_text()
+        assert f"Export windows: {2 if native else 1}" in text
+        assert f"Command results: {0 if native else 3}" in text
+        assert f"Notifications: {0 if native else 2}" in text
+        exports = glance.locator('.activity-card[data-kind="export"]').all()
+        assert "Export window 10:00–11:00" in exports[-1].inner_text()
+        assert exports[-1].locator("p").all_inner_texts()[:2] == [
+            "09:56 Export armed", "10:00 Export started",
+        ]
+        if native:
+            assert "10:23 Export stopped over the site limit" in exports[-1].inner_text()
+            assert "18:15 Export accepted" in exports[0].inner_text()
+            assert "23:45" in exports[0].inner_text() and "00:15" in exports[0].inner_text()
+        else:
+            assert "11:01 Cleanup verified" in exports[0].inner_text()
+            commands = glance.locator('.activity-card[data-kind="command"]')
+            assert commands.count() == 1
+            assert commands.locator("strong").inner_text() == "Command result · 09:14"
+            assert commands.locator("p").inner_text() == "Clock sync · Refused"
+            notices = glance.locator('.activity-card[data-kind="notification"]')
+            assert notices.count() == 1
+            assert notices.locator("strong").inner_text() == "Notifications"
+            assert notices.locator("p").all_inner_texts() == [
+                "V2L request, 20:00", "Other notification, 19:42",
+            ]
+        if width <= 1024:
+            page.get_by_role("button", name="See more", exact=True).click()
+        spine = page.locator("#activity-spine")
+        spine.wait_for()
+        assert page.evaluate("document.documentElement.scrollWidth") == width
+        assert "applied" not in page.locator("main").inner_text().casefold()
+        assert "future_notice" not in page.locator("main").inner_text()
+        assert_no_dumps(page, "activity")
+        shot = render.SHOTS / scenario / f"activity-events-{width}.png"
+        shot.parent.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=shot, full_page=True)
+        for label, kind in (("Export", "export"), ("Commands", "command"),
+                            ("Notifications", "notification")):
+            spine.get_by_role("button", name=label, exact=True).click()
+            expected = [event["at"][11:16] for event in payload["events"] if event["kind"] == kind]
+            activity_rows = spine.locator(".activity-row")
+            assert activity_rows.evaluate_all("rows => rows.map(r => r.dataset.kind)") == (
+                [kind] * len(expected)
+            )
+            assert activity_rows.locator("time").all_inner_texts() == expected
+            assert ("Nothing recorded this day." in spine.inner_text()) == (not expected)
         assert not errors, "\n".join(errors)
     finally:
         page.close()
