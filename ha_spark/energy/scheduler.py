@@ -122,7 +122,11 @@ from ha_spark.authority import (
     RequesterKind,
     retirement_status,
 )
-from ha_spark.config import Settings, actuation_settings_changed
+from ha_spark.config import (
+    Settings,
+    actuation_settings_changed,
+    only_display_settings_changed,
+)
 from ha_spark.daemon_channel import DaemonChannel, Pending, Reply, action_lines
 from ha_spark.devices import Capability, Device, inverter_device
 from ha_spark.devices.execution import (
@@ -2298,6 +2302,7 @@ async def _run_paired(
     # overwrote Slot 1, so the next replan must apply even an unchanged plan.
     reapply = False
     last_settings = settings
+    last_generation: int | None = context.config_generation
     target_w: float | None = None
     last_signal_at: datetime | None = None
     monitor = SocMonitor.load(settings)
@@ -2367,14 +2372,22 @@ async def _run_paired(
             if settings is not last_settings:
                 if actuation_settings_changed(last_settings, settings):
                     monitor.invalidate_fallback_confirmation()
-                # Never reuse a previous plan's command across a hot reload.
-                last_plan = None
-                baseline_sessions = ()
-                last_revision = None
-                last_applied_plan = None
-                last_trusted_holds = None
-                target_w = None
+                # Never reuse a previous plan's command across a hot reload. A
+                # display-only save plans nothing new, so dropping the plan would
+                # idle the holds until the next slot. The generation also catches
+                # an actuation change saved and reverted between two ticks.
+                generation = context.planned_generation.get()
+                if generation != last_generation or not only_display_settings_changed(
+                    last_settings, settings
+                ):
+                    last_plan = None
+                    baseline_sessions = ()
+                    last_revision = None
+                    last_applied_plan = None
+                    last_trusted_holds = None
+                    target_w = None
                 last_settings = settings
+                last_generation = generation
             # This tick's new plan starts at the boundary, after the slot that closed.
             closed_slot_revision = last_revision
             tz = load_timezone(settings.timezone)

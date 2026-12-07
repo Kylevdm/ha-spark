@@ -22,6 +22,9 @@ def test_api_date_format_uses_the_revisioned_write_path(tmp_path, monkeypatch):
     context = execution_context()
     monkeypatch.setattr(context, "config_generation", context.config_generation)
     service = seed_settings(tmp_path, {})
+    replans: list[bool] = []
+    service.request_replan = lambda: replans.append(True)
+    generation = context.config_generation
     state = AppState(service.settings, service.options_path, settings_service=service)
     with owner_client(state) as client:
         before = client.get("/api/config").json()
@@ -46,6 +49,7 @@ def test_api_date_format_uses_the_revisioned_write_path(tmp_path, monkeypatch):
         assert after["settings"]["date_format"] == "dmy_slash"
         assert after["revision"] == revision + 1
         assert state.settings.date_format == "dmy_slash"
+        assert replans == [] and context.config_generation == generation
 
 
 @pytest.mark.skipif(NODE is None, reason="Node is not installed")

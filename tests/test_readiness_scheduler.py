@@ -252,7 +252,8 @@ def capture_daemon(tmp_path, monkeypatch):
             computed[now.astimezone(UTC)] = rev
             if poison_view:
                 rev = replace(rev, run=replace(rev.run, plan=BrokenView(rev.run.plan)))
-            return scheduler.RunResult(computed[now.astimezone(UTC)].run.plan, None, revision=rev)
+            plan = computed[now.astimezone(UTC)].run.plan
+            return scheduler.RunResult(plan, plan, revision=rev)
 
         monkeypatch.setattr(scheduler, "_ingress_server", ingress)
         monkeypatch.setattr(scheduler, "soc_monitor_tick", AsyncMock(side_effect=measurement))
@@ -268,8 +269,10 @@ def capture_daemon(tmp_path, monkeypatch):
                 now = ticks[index]
                 if now in save:
                     service = state.settings_service
-                    service.save({"carbon_region": 1 if index == 1 else 2},
-                                 service.revision, "test")
+                    changes = (save[now] if isinstance(save, dict)
+                               else [{"carbon_region": 1 if index == 1 else 2}])
+                    for change in changes:
+                        service.save(change, service.revision, "test")
             await advance(seconds)
 
         with monkeypatch.context() as script:
@@ -281,6 +284,33 @@ def capture_daemon(tmp_path, monkeypatch):
         return computed, mocked.await_args_list
 
     return settings, run
+
+
+@respx.mock
+@pytest.mark.parametrize(("changes", "keeps_plan"), [
+    ([{"carbon_region": 1}], True),
+    ([{"activity_retention": "90d"}], True),
+    ([{"date_format": "iso"}], True),
+    ([{"min_soc": 35.0}], False),
+    ([{"date_format": "iso", "min_soc": 35.0}], False),
+    # Saved and reverted between two ticks: the values match, the fence moved.
+    ([{"min_soc": 35.0}, {"min_soc": None}, {"date_format": "iso"}], False),
+])
+async def test_only_a_display_save_keeps_the_loops_plan(capture_daemon, changes, keeps_plan):
+    settings, run = capture_daemon
+    changes = [{k: settings.min_soc if v is None else v for k, v in c.items()} for c in changes]
+    first = datetime(2026, 1, 16, 10, 2, tzinfo=LONDON)
+    saved = first + timedelta(minutes=2)
+    computed, runs = await run([first, saved, saved + timedelta(minutes=2)],
+                               save={saved: changes})
+    # A planning tick applies its own plan; the others reconcile holds against it.
+    plans = [call.args[1] for call in scheduler.reconcile_tick.await_args_list]
+    planned = [computed[at.astimezone(UTC)].run.plan
+               for at in ((first,) if keeps_plan else (first, saved))]
+    assert len(runs) == len(planned)  # a display-only save never replans or applies
+    assert [id(plan) for plan in plans] == [id(planned[-1])] * (2 if keeps_plan else 1)
+    if not keeps_plan:  # nothing is reused across the reload
+        assert runs[-1].kwargs["previous_plan"] is None
 
 
 @respx.mock

@@ -415,7 +415,8 @@ class Settings(BaseSettings):
         return init_settings, env_settings, dotenv_settings
 
     date_format: Annotated[
-        Literal["dmy_dash", "dmy_slash", "iso", "long"], _metadata("addon"),
+        Literal["dmy_dash", "dmy_slash", "iso", "long"],
+        _metadata("addon", display_only=True),
     ] = "dmy_dash"
 
     # Display-only grid carbon; never an actuation input.
@@ -865,6 +866,16 @@ def actuation_settings_changed(previous: Settings, current: Settings) -> bool:
     }
     fields.update(name for name in Settings.model_fields if name.endswith("_entity"))
     return any(getattr(previous, name) != getattr(current, name) for name in fields)
+
+
+def only_display_settings_changed(previous: Settings, current: Settings) -> bool:
+    """Whether every difference is display-only, so a plan made under ``previous`` stands."""
+    metadata = field_metadata()
+    return all(
+        name in metadata and metadata[name]["display_only"]
+        for name in Settings.model_fields
+        if getattr(previous, name) != getattr(current, name)
+    )
 
 
 def load_settings(*, validate: bool = True) -> Settings:

@@ -1,0 +1,1 @@
+- Saving a display-only setting (date format, carbon region or activity retention) no longer drops the current plan or replans, so battery holds keep being managed. Before, saving the carbon region paused them until the next half-hour on sites where the add-on controls the inverter.
