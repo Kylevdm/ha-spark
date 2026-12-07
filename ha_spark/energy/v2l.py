@@ -29,7 +29,8 @@ from ha_spark.energy.forecast import load_timezone
 from ha_spark.energy.models import ChargePlan, FlexibilityEvent, align
 from ha_spark.energy.planner import V2L_NEEDED_KWH
 from ha_spark.energy.sources import _to_float, parse_time
-from ha_spark.ha.rest import HomeAssistantRest, notify
+from ha_spark.ha.notices import NoticeKind, send_notice
+from ha_spark.ha.rest import HomeAssistantRest
 from ha_spark.logging import get_logger
 
 log = get_logger(__name__)
@@ -139,6 +140,11 @@ def _minutes_after(now: time, cutoff: time) -> float:
     now_m = now.hour * 60 + now.minute
     cut_m = cutoff.hour * 60 + cutoff.minute
     return float((now_m - cut_m) % (24 * 60))
+
+
+_NOTICE_KINDS: dict[str, NoticeKind] = {
+    "notified_unplug": "v2l_unplug", "notified_plug_in": "v2l_plug_in",
+}
 
 
 def notification_service(settings: Settings) -> str:
@@ -355,7 +361,9 @@ async def run_v2l_needed(
         for stage, day, notice in notices:
             if sent.get(stage) == day or _needed_sent.get((path, stage)) == day:
                 continue
-            await notify(rest, notification_service(settings), notice.title, notice.message)
+            await send_notice(
+                rest, notification_service(settings), notice.title, notice.message, "v2l_needed",
+            )
             # Keep the in-process marker even if the disk write fails.
             sent[stage] = _needed_sent[path, stage] = day
             tmp = path.with_suffix(".json.tmp")
@@ -568,15 +576,17 @@ async def run_v2l_topup(
     ):
         notice = topup_notice(topup, event, now.astimezone(load_timezone(settings.timezone)))
         try:
-            await notify(rest, service, notice.title, notice.message)
+            await send_notice(rest, service, notice.title, notice.message, "v2l_request")
             record.last_sent_kwh = topup.shortfall_kwh
         except Exception:  # noqa: BLE001 - a failed send retries next plan
             log.warning("V2L top-up notify failed", exc_info=True)
     save_topup(settings, record)
 
 
-async def run_v2l_tick(settings: Settings, now: datetime) -> None:
-    """One V2L pass: read, integrate, notify, persist.
+async def run_v2l_tick(
+    settings: Settings, now: datetime, *, power_entity: str,
+) -> None:
+    """One V2L pass: read the power entity the caller selected, integrate, notify, persist.
 
     Best-effort and self-contained (opens its own REST client), mirroring
     ``scheduler.sample_signals``. An unreadable sensor logs and returns; it
@@ -587,16 +597,19 @@ async def run_v2l_tick(settings: Settings, now: datetime) -> None:
         settings.ha_rest_url, settings.auth_token, timeout=settings.ha_timeout
     ) as rest:
         try:
-            state = await rest.get_state(settings.v2l_power_entity)
-        except Exception as exc:  # noqa: BLE001 - never break the loop on bad data
-            log.warning("V2L: %s unreadable (%s); skipping", settings.v2l_power_entity, exc)
+            state = await rest.get_state(power_entity)
+        except Exception:  # noqa: BLE001 - never break the loop on bad data
+            log.warning("V2L: power sensor unreadable; skipping")
             return
         power_w = _to_float(state.state, 0.0)
         session = apply_sample(session, power_w, now)
 
         for notice in notifications(session, now, settings):
             try:
-                await notify(rest, notification_service(settings), notice.title, notice.message)
+                await send_notice(
+                    rest, notification_service(settings), notice.title, notice.message,
+                    _NOTICE_KINDS.get(notice.flag, "other"),
+                )
                 setattr(session, notice.flag, True)  # flag only on success
             except Exception:  # noqa: BLE001 - a failed send retries next tick
                 log.warning("V2L notify (%s) failed", notice.flag, exc_info=True)

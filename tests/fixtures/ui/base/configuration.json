@@ -1,0 +1,12 @@
+{
+  "revision": 0,
+  "status": "live",
+  "pending_restart_fields": [],
+  "settings": {
+    "carbon_region": 10,
+    "date_format": "dmy_dash",
+    "timezone": "Europe/London"
+  },
+  "inputs": [],
+  "metadata": {}
+}

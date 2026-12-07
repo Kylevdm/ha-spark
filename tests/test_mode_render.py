@@ -1,0 +1,293 @@
+"""Mode deck snapshots and existing owner requests against the read-only preview."""
+
+from collections.abc import Iterator
+
+import pytest
+
+from tests.test_ui_guard import assert_no_dumps
+from tests.test_ui_preview import fixture_payload
+from tests.ui_preview import FIXED_TIME, TIMEZONE
+
+pytestmark = pytest.mark.ui
+pw = pytest.importorskip("playwright.sync_api")
+# Reuse the offline preview's loopback server and browser setup.
+from tests.test_ui_render import SHOTS  # noqa: E402
+from tests.test_ui_render import browser as browser  # noqa: E402
+from tests.test_ui_render import preview_origin as preview_origin  # noqa: E402
+
+MODE_SCENARIOS = (
+    "base", "native", "mode-supervision", "mode-holds", "mode-transition",
+    "mode-export", "mode-unknown", "mode-manual",
+)
+
+
+@pytest.fixture
+def mode_page(browser: pw.Browser, preview_origin: tuple[str, str]) -> Iterator[pw.Page]:
+    _, origin = preview_origin
+    context = browser.new_context(timezone_id=TIMEZONE, locale="en-GB", service_workers="block")
+    errors = []
+
+    def guard(route):
+        if route.request.url.startswith(f"{origin}/"):
+            route.continue_()
+        else:
+            errors.append(f"Unexpected off-origin request: {route.request.url}")
+            route.abort()
+
+    context.route("**/*", guard)
+    page = context.new_page()
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.clock.set_fixed_time(FIXED_TIME)
+    page.add_init_script("window.prompt = () => { throw new Error('Unexpected prompt'); };")
+    try:
+        yield page
+    finally:
+        context.close()
+        assert not errors, "\n".join(errors)
+
+
+def open_mode(page: pw.Page, origin: str) -> pw.Locator:
+    page.goto(f"{origin}/#/mode")
+    main = page.get_by_role("main")
+    main.get_by_role("heading", name="Battery holds", exact=True).wait_for()
+    return main
+
+
+@pytest.mark.parametrize("preview_origin", MODE_SCENARIOS, indirect=True)
+@pytest.mark.parametrize("width", [390, 1024, 1280])
+def test_mode_deck_details(mode_page, preview_origin, width):
+    scenario, origin = preview_origin
+    errors = []
+    mode_page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
+    mode_page.set_viewport_size({"width": width, "height": 844 if width == 390 else 900})
+    main = open_mode(mode_page, origin)
+    details = main.locator("details")
+    assert not details.evaluate("node => node.open")
+    assert "Authority epoch" not in main.inner_text()
+    if fixture_payload(scenario, "mode").get("authority_owner") == "integration":
+        assert main.get_by_text("checked by the integration when you ask", exact=True).count() == 3
+        assert "not met" not in main.inner_text()
+        assert "checked by the integration when requested" not in main.text_content()
+        assert "Requester: unknown." in main.inner_text()
+    deck = main.locator(".mode-deck").bounding_box()
+    rail = main.get_by_role("region", name="Change operating mode").bounding_box()
+    assert deck is not None and rail is not None
+    if width > 1024:
+        assert deck["x"] + deck["width"] <= rail["x"] and deck["y"] == rail["y"]
+    else:
+        assert deck["x"] == rail["x"] and deck["y"] + deck["height"] <= rail["y"]
+    assert mode_page.locator("body").evaluate("body => body.scrollWidth") == width
+
+    if scenario == "mode-supervision":
+        assert main.get_by_role("button", name="End supervision", exact=True).count() == 2
+        assert "supervision_a" not in main.inner_text()
+        assert "inverter_a" in main.inner_text()
+    elif scenario == "mode-holds":
+        assert "Energy supplier dispatch" in main.inner_text()
+        assert "Trusted end:" in main.inner_text()
+        assert "Confirmed." in main.inner_text()
+        assert "Fallback charging is active: SoC reading not trusted." in main.inner_text()
+        assert "Some actions could not be verified." in main.inner_text()
+        assert "[FAILED]" not in main.inner_text()
+        assert "canary" not in main.text_content()
+    elif scenario == "mode-transition":
+        assert "A change to Protect is in progress." in main.inner_text()
+        assert "cancel_export" not in main.inner_text()
+    elif scenario == "mode-export":
+        assert main.get_by_label("inverter_a rated output (W)").is_visible()
+        assert main.get_by_role("button", name="Arm supervised export").is_enabled()
+        assert "export|" not in main.inner_text()
+    elif scenario == "mode-unknown":
+        assert "Fallback state is unknown." in main.inner_text()
+        assert "Fallback off" not in main.inner_text()
+        assert "Hold state is unknown." in main.inner_text()
+        assert "Transition state: unknown." in main.inner_text()
+        assert main.get_by_role("button", name="Confirm Observe").is_enabled()
+        assert not main.get_by_role("button", name="Request", exact=False).count()
+    elif scenario == "mode-manual":
+        assert "Manual control is active" in main.inner_text()
+        assert main.get_by_role("button", name="Request Protect").is_enabled()
+        assert not main.get_by_role("button", name="Resume").count()
+
+    main.get_by_text("Details", exact=True).click()
+    pw.expect(details).to_have_attribute("open", "")
+    content = details.inner_text()
+    assert "Authority epoch" in content
+    if scenario == "mode-supervision":
+        assert "supervision_a" in content and "supervision_b" in content
+    if scenario == "mode-holds":
+        assert "[FAILED] charging handover not verified" in content
+    if scenario == "mode-transition":
+        assert "cancel_export; write_fallback" in content
+    if scenario == "mode-export":
+        assert fixture_payload(scenario, "mode")["planned_export"]["id"] in content
+    assert_no_dumps(mode_page, "mode")
+    shot = SHOTS / scenario / f"mode-details-{width}.png"
+    shot.parent.mkdir(parents=True, exist_ok=True)
+    mode_page.screenshot(path=shot, full_page=True)
+    assert not errors
+
+
+def record_post(route, requests, status=200, body=None):
+    request = route.request
+    requests.append((request.method, request.headers["x-ha-spark-request"], request.post_data))
+    assert request.headers["content-type"] == "application/json"
+    route.fulfill(status=status, json={} if body is None else body)
+
+
+@pytest.mark.parametrize("preview_origin", ["mode-supervision"], indirect=True)
+def test_end_supervision_confirms_the_selected_id_without_prompt(mode_page, preview_origin):
+    _, origin = preview_origin
+    requests = []
+    mode_page.set_viewport_size({"width": 390, "height": 844})
+    mode_page.route("**/api/export/end", lambda route: record_post(route, requests))
+    main = open_mode(mode_page, origin)
+    end = main.get_by_role("listitem").filter(
+        has=mode_page.get_by_role("heading", name="inverter_b"),
+    )
+    button = end.get_by_role("button", name="End supervision")
+    button.click()
+    dialog = main.get_by_role("dialog", name="End supervision")
+    pw.expect(dialog).to_be_visible()
+    assert dialog.get_by_text("End this export supervision?", exact=False).is_visible()
+    assert not requests
+    mode_page.keyboard.press("Escape")
+    pw.expect(dialog).not_to_be_visible()
+    assert not requests
+    button.click()
+    shot = SHOTS / "mode-supervision" / "mode-end-confirm-390.png"
+    shot.parent.mkdir(parents=True, exist_ok=True)
+    mode_page.screenshot(path=shot, full_page=True)
+    dialog.get_by_role("button", name="Confirm end supervision").click()
+    pw.expect(main.get_by_role("status")).to_have_text(
+        "Supervision request accepted. Verify the record and device state below.",
+    )
+    assert requests == [("POST", "export", '{"supervision_id":"supervision_b"}')]
+    pw.expect(button).to_be_enabled()  # The GET still reports it; acceptance doesn't imply cleanup.
+    assert_no_dumps(mode_page, "mode")
+
+
+@pytest.mark.parametrize("preview_origin", ["mode-export"], indirect=True)
+def test_arm_supervision_keeps_the_existing_request(mode_page, preview_origin):
+    scenario, origin = preview_origin
+    requests = []
+    mode_page.route("**/api/export/supervise", lambda route: record_post(route, requests, 400, {
+        "error": "invalid_intent",
+    }))
+    main = open_mode(mode_page, origin)
+    main.get_by_label("inverter_a rated output (W)").fill("3600")
+    main.get_by_role("button", name="Arm supervised export").click()
+    pw.expect(main.get_by_role("status")).to_have_text("Refused: invalid_intent")
+    event = fixture_payload(scenario, "mode")["planned_export"]["id"]
+    expected = f'{{"event":"{event}","ratings_w":{{"inverter_a":3600}}}}'
+    assert requests == [("POST", "export", expected)]
+    pw.expect(main.get_by_role("button", name="Arm supervised export")).to_be_enabled()
+
+
+@pytest.mark.parametrize("preview_origin", ["base"], indirect=True)
+@pytest.mark.parametrize("target,code,error,message", [
+    ("Protect", 409, "stale_epoch", "Conflict: stale_epoch. Status reloaded. Review it and click "
+                                   "again; nothing is retried automatically."),
+    ("Optimise", 504, "pending", "Request queued; the outcome is not yet known. Reloading status."),
+    ("Optimise", 400, "preconditions_unmet", "Refused: preconditions_unmet"),
+])
+def test_mode_confirm_captures_displayed_epoch_even_after_refresh(
+    mode_page, preview_origin, target, code, error, message,
+):
+    scenario, origin = preview_origin
+    requests = []
+    payload = fixture_payload(scenario, "mode")
+    epoch = payload["epoch"]
+    detail = {"error": error, "reasons": ["First reason", "Second reason"], "detail": "More detail"}
+
+    def route_mode(route):
+        if route.request.method == "POST":
+            record_post(route, requests, code, detail)
+        else:
+            route.fulfill(json=payload)
+
+    mode_page.route("**/api/mode", route_mode)
+    main = open_mode(mode_page, origin)
+    main.get_by_text("Details", exact=True).click()
+    pw.expect(main.locator(".mode-details dd").first).to_have_text(str(epoch))
+    main.get_by_role("button", name=f"Request {target}").click()
+    dialog = main.get_by_role("dialog", name="Confirm operating mode")
+    expected = {
+        "Protect": "Enable Protect? ha-spark will apply and release battery-to-car holds. Your "
+                   "charging schedule remains yours; leaving Optimise first hands over the "
+                   "fallback charging schedule.",
+        "Optimise": "Enable Optimise? ha-spark will arm Axle export windows when configured. "
+                    "Export remains supervised: a person must be present for preparation and "
+                    "verified cleanup. Before enabling, disable any pre-existing automations or "
+                    "manual schedules that write the same devices.",
+    }
+    pw.expect(dialog.locator("p")).to_have_text(expected[target])
+    assert not requests
+    payload["epoch"] += 1
+    # Exercise a newer read while the modal is open (which blocks physical background clicks).
+    with mode_page.expect_response(f"{origin}/api/mode"):
+        main.get_by_role("button", name="Refresh status").dispatch_event("click")
+    pw.expect(main.locator(".mode-details dd").first).to_have_text(str(epoch + 1))
+    dialog.get_by_role("button", name="Confirm change").click()
+    status = main.get_by_role("status")
+    pw.expect(status).to_contain_text(message)
+    if code == 400:
+        assert status.get_by_role("listitem").all_inner_texts() == detail["reasons"]
+        assert status.get_by_text(detail["detail"]).is_visible()
+    else:
+        pw.expect(status).to_have_text(message)
+    expected_body = f'{{"target":"{target.lower()}","expected_epoch":{epoch}}}'
+    assert requests == [("POST", "mode", expected_body)]
+    pw.expect(main.get_by_role("button", name=f"Request {target}")).to_be_enabled()
+
+
+@pytest.mark.parametrize("preview_origin", ["mode-unknown"], indirect=True)
+def test_confirm_observe_uses_null_epoch_without_a_dialog(mode_page, preview_origin):
+    _, origin = preview_origin
+    requests = []
+    mode_page.route("**/api/mode", lambda route: record_post(route, requests)
+                    if route.request.method == "POST" else route.continue_())
+    main = open_mode(mode_page, origin)
+    main.get_by_role("button", name="Confirm Observe").click()
+    pw.expect(main.get_by_role("status")).to_have_text(
+        "Request accepted. Hardware state is shown by the transition and failures below.",
+    )
+    assert requests == [("POST", "mode", '{"target":"observe","expected_epoch":null}')]
+    assert not main.get_by_role("dialog").is_visible()
+
+
+@pytest.mark.parametrize("preview_origin", ["mode-export"], indirect=True)
+@pytest.mark.parametrize("failure", ["incomplete", "unavailable", "repair", "daemon"])
+def test_unavailable_authority_never_leaves_previous_controls(mode_page, preview_origin, failure):
+    scenario, origin = preview_origin
+    main = open_mode(mode_page, origin)
+    arm = main.get_by_role("button", name="Arm supervised export")
+    pw.expect(arm).to_be_enabled()
+    view = fixture_payload(scenario, "mode")
+    view.pop("preconditions")
+    health = fixture_payload(scenario, "health")
+    if failure == "repair":
+        view = {**fixture_payload("base", "mode"), "suspended": "configuration_repair"}
+        view.pop("preconditions")
+        health["configuration"] = {"status": "configuration_repair"}
+    elif failure == "daemon":
+        health["daemon"] = "unavailable"
+        health["authority"] = view
+    mode_page.route("**/api/health", lambda route: route.fulfill(json=health))
+    mode_page.route("**/api/mode", lambda route: route.fulfill(
+        status=503 if failure == "unavailable" else 200, json=view,
+    ))
+    main.get_by_role("button", name="Refresh status").click()
+    if failure == "daemon":
+        pw.expect(main.get_by_role("status")).to_have_text("daemon not running")
+        pw.expect(arm).to_be_disabled()
+    elif failure == "repair":
+        pw.expect(main.get_by_text("Configuration needs repair:", exact=False)).to_be_visible()
+        assert not arm.count()
+    else:
+        pw.expect(main.get_by_role("status")).to_have_text(
+            "Could not load current authority. Refresh before requesting a change.",
+        )
+        assert not arm.count()
+    assert not main.get_by_role("button", name="Request Optimise").count()
+    assert_no_dumps(mode_page, "mode")

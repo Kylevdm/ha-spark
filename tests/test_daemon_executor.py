@@ -17,8 +17,7 @@ import respx
 
 from ha_spark import cli
 from ha_spark.agent import tools
-from ha_spark.agent.mcp_server import build_mcp
-from ha_spark.api.server import AppState, build_app
+from ha_spark.api.server import AppState
 from ha_spark.config import Settings
 from ha_spark.daemon_channel import DaemonChannel, submit_socket
 from ha_spark.devices.inverters.solis import SolisDevice
@@ -65,7 +64,7 @@ def stub_statistics(monkeypatch: pytest.MonkeyPatch) -> None:
 def settings_at(path: Path, **kwargs: object) -> Settings:
     settings = Settings(  # type: ignore[arg-type]
         ha_url="http://ha.test", ha_token="SECRET", db_path=str(path / "t.db"),
-        agent_surface="on", agent_exposure="read_act", **kwargs,
+        agent_surface="on", **kwargs,
     )
     seed_settings(path, settings=settings)
     seed_authority(settings, "optimise")
@@ -79,20 +78,10 @@ async def invoke(caller: str, settings: Settings, state: AppState) -> object:
         return await cli._cmd_run(settings, once=True)
     if caller == "clock":
         return await cli._cmd_solis_sync_clock(settings)
-    if caller == "tool":
-        return await tools.run_plan(settings, executor=state.executor)
-    if caller == "mcp":
-        _, payload = await build_mcp(state).call_tool("run_plan", {})
-        return payload
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=build_app(state)), base_url="http://local"
-    ) as client:
-        response = await client.post("/agent/run")
-    assert response.status_code == 200
-    return response.json()
+    return await tools.run_plan(settings, executor=state.executor)
 
 
-CALLERS = ["apply", "once", "clock", "tool", "mcp", "route"]
+CALLERS = ["apply", "once", "clock", "tool"]
 
 
 @pytest.mark.parametrize("caller", CALLERS)

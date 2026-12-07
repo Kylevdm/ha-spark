@@ -106,7 +106,9 @@ def test_a_fresh_process_after_the_change_still_finds_it() -> None:
 # --- the sync ---
 
 
-async def test_a_due_sync_writes_reads_back_and_notifies_before_and_after() -> None:
+async def test_a_due_sync_writes_reads_back_and_notifies_before_and_after(
+    observed_notices,
+) -> None:
     rest = FakeRest()
     sync = DstClockSync()
 
@@ -118,10 +120,11 @@ async def test_a_due_sync_writes_reads_back_and_notifies_before_and_after() -> N
     assert "before: 60 min ahead" in str(notice["message"])
     assert "now 0 s ahead" in str(notice["message"])
     assert sync.due(_at(1)) is None
+    assert observed_notices == ["clock_synced"]
 
 
 async def test_a_failing_sync_retries_each_pass_notifies_once_and_stops_after_the_lookback(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, observed_notices,
 ) -> None:
     monkeypatch.setattr("ha_spark.devices.inverters.solis._READ_BACK_DELAY_SECONDS", 0)
     rest = FakeRest(takes_write=False)
@@ -134,6 +137,7 @@ async def test_a_failing_sync_retries_each_pass_notifies_once_and_stops_after_th
     (notice,) = rest.notices()
     assert notice["title"] == "Inverter clock sync failing"
     assert "since the clock change" in str(notice["message"])
+    assert observed_notices == ["clock_sync_failing"]
 
 
 async def test_a_retry_that_succeeds_is_not_repeated() -> None:

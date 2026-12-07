@@ -8,6 +8,7 @@ import respx
 
 from ha_spark.energy import energy_ledger
 from ha_spark.energy.energy_ledger import EnergyLedger, RateEvidence
+from ha_spark.energy.readiness_measurements import REQUIRED
 from tests.test_energy_ledger import CLOSE, HALF_HOUR, counter, settings_for
 from tests.test_readiness_ledger import START
 
@@ -224,6 +225,32 @@ async def test_implausible_five_minute_row_rejects_its_half_hour(
             second.components["grid_import"].provenance) == (6, "statistics_fill")
     assert caplog.messages == ["Energy ledger rejected an implausible interval"]
     assert "27800" not in caplog.text
+
+
+async def test_simultaneous_solis_spikes_reject_the_same_half_hour(tmp_path, monkeypatch):
+    settings = settings_for(tmp_path, timezone="UTC", **{
+        f"derive_{name}_entity": f"sensor.{name}" for name in REQUIRED if name != "grid_import"
+    })
+    rows = {}
+    for i, name in enumerate(REQUIRED):
+        first = five_minutes(START, change=0.125)
+        first[-1]["change"] = 28_000 + 100 * i
+        rows[f"sensor.{name}"] = first + five_minutes(CLOSE, change=0.125)
+    fake_recorder(
+        monkeypatch, dict.fromkeys(rows, "kWh"),
+        lambda entity, start: rows[entity] if start == START else [],
+    )
+    await energy_ledger.fill_closed_days(settings, SETTLED)
+
+    rejected, settled = await EnergyLedger(settings.db_path).slots(START, END)
+    assert (rejected.slot_start, settled.slot_start) == (START, CLOSE)
+    for name in REQUIRED:
+        flow = rejected.components[name]
+        assert (flow.kwh, flow.provenance, flow.reason) == (None, "absent", "rejected")
+        flow = settled.components[name]
+        assert (flow.kwh, flow.provenance) == (0.75, "statistics_fill")
+    assert rejected.house_load_kwh is rejected.base_load_kwh is None
+    assert settled.house_load_kwh == settled.base_load_kwh == 0.75
 
 
 async def test_an_off_tick_implausible_row_does_not_reject_its_half_hour(

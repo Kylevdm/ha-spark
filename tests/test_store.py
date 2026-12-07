@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
+
 from ha_spark.energy.models import ConsumptionInterval
-from ha_spark.energy.store import ConsumptionStore
+from ha_spark.energy.store import ConsumptionStore, read_consumption
 
 
 def _interval(hours_offset: int, kwh: float = 0.5) -> ConsumptionInterval:
@@ -59,3 +62,28 @@ async def test_creates_parent_directory(tmp_path: Path) -> None:
     async with ConsumptionStore(db) as store:
         count, _, _ = await store.summary()
     assert count == 0
+
+
+async def test_read_consumption_missing_database(tmp_path: Path) -> None:
+    db = tmp_path / "test.db"
+    interval = _interval(0)
+
+    assert await read_consumption(str(db), interval.start, interval.end) == []
+    assert not db.exists()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can search the directory")
+async def test_read_consumption_unsearchable_database_directory(tmp_path: Path) -> None:
+    directory = tmp_path / "data"
+    db = directory / "test.db"
+    interval = _interval(0)
+    async with ConsumptionStore(str(db)) as store:
+        await store.upsert([interval], "csv")
+
+    permissions = directory.stat().st_mode
+    directory.chmod(0o600)
+    try:
+        with pytest.raises(PermissionError):
+            await read_consumption(str(db), interval.start, interval.end)
+    finally:
+        directory.chmod(permissions)

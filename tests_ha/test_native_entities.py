@@ -15,7 +15,7 @@ from pytest_homeassistant_custom_component.common import async_fire_time_changed
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
 from custom_components.ha_spark.const import DOMAIN
-from custom_components.ha_spark.native_entities import BankSoC
+from custom_components.ha_spark.native_entities import BankSoC, NativeSensor
 from custom_components.ha_spark.solis_frames import POINTS, SOC_SETTLE_FRAMES
 from custom_components.ha_spark.solis_transport import ReadResult
 from tests_ha.fake_solis import FakeSolisDevice
@@ -95,6 +95,115 @@ async def test_native_energy_metadata_pacing_and_failure_isolation(
     count = len(native_transport.traffic)
     await ticks(hass, freezer, 3)
     assert len(native_transport.traffic) == count
+
+
+async def test_lifetime_totals_reject_zero_and_backward_frames(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker,
+    native_transport: FakeSolisDevice, freezer: FrozenDateTimeFactory,
+) -> None:
+    addresses = (33029, 33126, 33161, 33165, 33169, 33173, 33177, 33186, 33188)
+    assert {point.address for point in POINTS if point.lifetime} == set(addresses)
+    points = {point.address: point for point in POINTS}
+    native_transport.set_read_frames()
+    entry = await native_entry(hass, aioclient_mock)
+    coordinator = entry.runtime_data
+    native = coordinator.native
+    inverter = native.inverters["inv1"]
+    totals = [NativeSensor(coordinator, inverter, points[address]) for address in addresses]
+    period_sensors = [NativeSensor(coordinator, inverter, points[a]) for a in (33031, 33171)]
+    good_values = [28_000 + i * 100 for i in range(len(totals))]
+    zeros = [0] * len(totals)
+
+    async def poll_totals(values: list[int], period_word: int, *, accepted: bool) -> None:
+        for sensor, value in zip(totals, values, strict=True):
+            point = sensor.point
+            raw = round(value / point.scale)
+            native_transport.set_input(point.address, [raw >> 16, raw & 0xFFFF])
+        for sensor in period_sensors:
+            point = sensor.point
+            native_transport.set_input(point.address, [0] * (point.count - 1) + [period_word])
+        # Make every frame due, then poll each once at the normal one-second pace.
+        freezer.tick(timedelta(seconds=30))
+        await ticks(hass, freezer, 9)
+        for sensor, value in zip(totals, values, strict=True):
+            assert native.reading(inverter, sensor.point.frame.key) is not None
+            assert sensor.available == accepted, sensor.point.name
+            assert sensor.native_value == (value if accepted else None), sensor.point.name
+        for sensor in period_sensors:
+            assert sensor.available
+            assert sensor.native_value == period_word * sensor.point.scale
+
+    # A zero first reading is unknown even without a floor.
+    await poll_totals(zeros, 0, accepted=False)
+    await poll_totals(good_values, 10, accepted=True)
+    native_transport.connection_epoch += 1
+    for sensor in totals:
+        assert not sensor.available
+        assert sensor.native_value is None
+    # Zero words on the new connection are still valid for period resets.
+    await poll_totals(zeros, 0, accepted=False)
+    # A rejected zero keeps the floor: a backwards reading right after it stays unavailable.
+    await poll_totals([value - 1 for value in good_values], 0, accepted=False)
+    await poll_totals(good_values, 0, accepted=True)  # The next good frame can equal the floor.
+    native_transport.connection_epoch += 1  # A reconnect must not erase the floor.
+    await poll_totals([value - 1 for value in good_values], 0, accepted=False)
+    await poll_totals([value + 1 for value in good_values], 0, accepted=True)
+    await poll_totals(good_values, 0, accepted=False)
+
+
+async def test_lifetime_total_recovers_after_implausibly_high_frame(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker,
+    native_transport: FakeSolisDevice, freezer: FrozenDateTimeFactory,
+) -> None:
+    native_transport.set_read_frames()
+    entry = await native_entry(hass, aioclient_mock)
+    coordinator = entry.runtime_data
+    point = next(p for p in POINTS if p.address == 33169)
+    sensor = NativeSensor(coordinator, coordinator.native.inverters["inv1"], point)
+
+    async def poll(words: list[int]) -> None:
+        native_transport.set_input(point.address, words)
+        freezer.tick(timedelta(seconds=30))
+        await ticks(hass, freezer, 9)
+
+    await poll([0, 28_000])
+    assert sensor.available
+    assert sensor.native_value == 28_000
+    await poll([0xFFFF, 0xFFFF])
+    assert not sensor.available
+    assert sensor.native_value is None
+    await poll([0, 28_001])
+    assert sensor.available
+    assert sensor.native_value == 28_001
+
+
+async def test_lifetime_total_requires_a_new_frame_after_a_long_gap(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker,
+    native_transport: FakeSolisDevice, freezer: FrozenDateTimeFactory,
+) -> None:
+    native_transport.set_read_frames()
+    native_transport.set_input(33169, [0, 28_000])
+    entry = await native_entry(hass, aioclient_mock)
+    coordinator = entry.runtime_data
+    point = next(p for p in POINTS if p.address == 33169)
+    sensor = NativeSensor(coordinator, coordinator.native.inverters["inv1"], point)
+    await ticks(hass, freezer, 9)
+    assert sensor.native_value == 28_000
+
+    # Re-reading the accepted frame must not restart the elapsed-time allowance.
+    freezer.tick(timedelta(minutes=30))
+    assert sensor.native_value == 28_000
+    native_transport.set_input(point.address, [0, 28_101])
+    await ticks(hass, freezer, 9)
+    assert not sensor.available
+
+    # Waiting cannot make the rejected frame available, but a new frame can now
+    # report the same increase. The rejection must not have restarted the clock.
+    freezer.tick(timedelta(minutes=30))
+    assert sensor.native_value is None
+    await ticks(hass, freezer, 9)
+    assert sensor.available
+    assert sensor.native_value == 28_101
 
 
 async def test_enabled_previous_period_sensor_has_no_state_class(

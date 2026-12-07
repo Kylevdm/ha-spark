@@ -1,5 +1,9 @@
 # Configuration ownership and agent edits
 
+**Superseded in part, 2026-12-03 (0.47.0, #635):** The shared `agent_api_token`,
+`/data/agent_token` and the `agent_exposure` ladder are retired in favour of
+per-client API credentials at the `read` level.
+
 Status: accepted (2026-10-10), confirmed by the owner in [Config store: what leaves the Supervisor options, where it lives, and who edits it](https://github.com/Kylevdm/ha-spark/issues/253). Amended on 2026-10-12 by [#278](https://github.com/Kylevdm/ha-spark/issues/278) (approval on ingress, owner = any HA admin), and on 2026-10-15 by [#325](https://github.com/Kylevdm/ha-spark/issues/325) (protection evidence entities are integration-owned) and by [#314](https://github.com/Kylevdm/ha-spark/issues/314) (API clients with their own credentials). This is a v1 planning contract, not implemented behavior.
 
 The companion integration must execute protection and fallback while the add-on is unavailable. It therefore owns its device connections, validated device, bank, and site limits, fixed fallback charging schedule, and durable manual-control state. The add-on owns planning, tariff, UI, and agent settings. The ingress UI is the primary editor for both, but each field has one authoritative owner. This differs from a [Zigbee2MQTT-style add-on-owned device bridge](https://www.zigbee2mqtt.io/guide/usage/integrations/home_assistant.html) because the agreed fallback requirement survives an add-on outage.

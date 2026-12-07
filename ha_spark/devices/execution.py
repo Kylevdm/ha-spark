@@ -250,6 +250,18 @@ class ExecutionContext:
             self.planned_generation.reset(generation_token)
             self.planned_limits.reset(limits_token)
 
+    def limits_in_force(self, settings: Settings) -> LoadedTopology:
+        """The accepted limits record: this context's, else the durable record (#557).
+
+        The daemon sets the context record at startup, so only one-off commands
+        and tests read the durable record here.
+        """
+        if self.limits_record is not None:
+            return self.limits_record
+        from ha_spark.energy.topology_record import load_topology_record  # import cycle
+
+        return load_topology_record(settings)
+
     def limits_key(self) -> tuple[str, int | None]:
         """The current accepted limits identity (kind, revision)."""
         record = self.limits_record

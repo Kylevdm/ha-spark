@@ -13,9 +13,11 @@ from ha_spark.energy.topology import (
     charge_setpoint_a,
     effective_limits,
     is_running,
+    load_shares_sum_to_100,
     major_load_reserve_kw,
     setpoint_a,
     split_bank_allocation,
+    validate_charge_capacity,
     validate_topology,
 )
 
@@ -176,6 +178,29 @@ def _two_inverter_topology() -> Topology:
     topology = validate_topology(case["topology"])
     assert isinstance(topology, Topology)
     return topology
+
+
+@pytest.mark.parametrize(
+    "shares,expected",
+    [([], False), ([30, 70], True), ([50, 50.0000005], True), ([50, 50.000002], False)],
+)
+def test_load_shares_sum_to_100_uses_absolute_tolerance(
+    shares: list[float], expected: bool,
+) -> None:
+    assert load_shares_sum_to_100(shares) is expected
+
+
+def test_validate_charge_capacity_checks_effective_limits_inputs() -> None:
+    limits = effective_limits(_two_inverter_topology())
+    bank, connection = limits.banks[0], limits.connections[0]
+    validate_charge_capacity(bank, connection, charge_efficiency=0.9)
+    with pytest.raises(ValueError, match="^invalid_capacity_input$"):
+        validate_charge_capacity(bank, connection, charge_efficiency=float("nan"))
+    with pytest.raises(ValueError, match="^invalid_capacity_input$"):
+        validate_charge_capacity(bank, connection, charge_efficiency=0.9, base_load_kw=-1)
+    other_connection = connection.model_copy(update={"id": "other_grid"})
+    with pytest.raises(ValueError, match="^invalid_capacity_input$"):
+        validate_charge_capacity(bank, other_connection, charge_efficiency=0.9)
 
 
 def test_split_is_proportional_within_each_inverters_own_limit() -> None:

@@ -8,12 +8,17 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
-from ha_spark.ha.rest import HomeAssistantRest, notify
+from ha_spark.ha.notices import NoticeKind, send_notice
+from ha_spark.ha.rest import HomeAssistantRest
 from ha_spark.logging import get_logger
 
 log = get_logger(__name__)
 
 ExportTransition = Literal["accepted", "started", "cleanup", "clock", "aborted", "unverified"]
+_NOTICE_KINDS: dict[ExportTransition, NoticeKind] = {
+    "accepted": "export_accepted", "started": "export_started", "cleanup": "export_cleanup",
+    "clock": "export_clock", "aborted": "export_aborted", "unverified": "export_unverified",
+}
 
 
 @dataclass(frozen=True)
@@ -156,7 +161,10 @@ async def send_once(
     if not service or await store.sent(notice.event_id, notice.transition):
         return False
     try:
-        await notify(rest, service, notice.title, notice.message)
+        await send_notice(
+            rest, service, notice.title, notice.message,
+            _NOTICE_KINDS.get(notice.transition, "other"),
+        )
     except Exception:  # noqa: BLE001 - notification failure must not affect control
         log.warning("Axle export notification failed (%s)", notice.transition)
         return False

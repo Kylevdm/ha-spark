@@ -106,7 +106,9 @@ async def parse_offline(
     elif _contains(text, "solar", "forecast"):
         answer = _solar_line(plan, run.forecast.target_date)
     else:
-        answer = format_plan(plan, load_source, forecast_date=run.forecast.target_date, tz=run.tz)
+        answer = format_plan(
+            plan, load_source, forecast_date=run.forecast.target_date, tz=run.tz, why=run.why,
+        )
     if source.kind == "native":
         answer += "\n" + NATIVE_PREVIEW_NOTE
     return IntentResult(answer, matched=True)

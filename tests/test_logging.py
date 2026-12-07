@@ -2,6 +2,7 @@
 
 import logging
 
+import aiosqlite
 import httpx
 import respx
 
@@ -17,6 +18,22 @@ def test_debug_keeps_frame_and_wire_traces_off():
         assert logging.getLogger("httpcore").getEffectiveLevel() == logging.INFO
     finally:
         logging.getLogger().setLevel(root)
+
+
+async def test_debug_logs_no_sql_parameters(caplog):
+    sentinel = "sql-bound-parameter-canary"
+    # Start with aiosqlite inheriting DEBUG so setup has to apply the pin.
+    caplog.set_level(logging.NOTSET, logger="aiosqlite")
+    # basicConfig is a no-op under pytest's handlers: set DEBUG explicitly.
+    caplog.set_level(logging.DEBUG)
+    setup_logging("DEBUG")
+    async with aiosqlite.connect(":memory:") as db, db.execute("SELECT ?", (sentinel,)) as cur:
+        assert await cur.fetchone() == (sentinel,)
+    assert all(
+        sentinel not in record.getMessage() and sentinel not in repr(record.args)
+        for record in caplog.records
+    )
+    assert logging.getLogger("aiosqlite").getEffectiveLevel() >= logging.INFO
 
 
 async def test_info_logs_no_request_url(caplog):

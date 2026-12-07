@@ -1,0 +1,8 @@
+{
+  "status": 500,
+  "body": {
+    "error": "replan failed",
+    "outcome": "not_applied",
+    "reason": "a device action was refused"
+  }
+}

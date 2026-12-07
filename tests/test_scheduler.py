@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -30,18 +32,25 @@ from ha_spark.energy.models import (
     SLOTS_PER_DAY,
     ChargeIntent,
     ChargePlan,
+    DaytimePurchase,
+    FreeSession,
     LoadForecast,
+    PlannerInputs,
 )
-from ha_spark.energy.plan_run import PlanRun, StoredPlanRun
+from ha_spark.energy.octopus import HappyHourBooking, HappyHourReading
+from ha_spark.energy.plan_run import PlanRun, StoredPlanRun, current_plan
+from ha_spark.energy.plan_view import build_plan_why
 from ha_spark.energy.scheduler import (
     SIGNAL_SAMPLE_INTERVAL,
     charge_current_changed,
+    draw_replan_due,
     guard_tick,
     run_once,
     sample_signals,
     setpoint_changed,
     should_run,
 )
+from ha_spark.energy.session_allowance import SessionAllowanceCounter, SessionAllowanceStore
 from ha_spark.energy.soc_integrity import SocMeasurement, SocStatus
 from ha_spark.energy.soc_monitor import SocMonitor
 from ha_spark.energy.solar_source import SolarSource
@@ -50,6 +59,7 @@ from tests.authority_helpers import legacy_settings as Settings
 from tests.authority_helpers import run_daemon as run_forever
 from tests.authority_helpers import seed_authority
 from tests.solar_source_helpers import entities_source
+from tests.test_activity_recorder import rows as activity_rows
 
 pytestmark = pytest.mark.usefixtures("legacy_solis_hub")
 
@@ -293,6 +303,63 @@ def test_should_run_uses_local_slot_start() -> None:
     assert should_run(datetime(2026, 6, 11, 0, 0), datetime(2026, 6, 10, 23, 30)) is True
 
 
+def test_draw_replan_due_only_during_a_trusted_dispatch_hold() -> None:
+    start = datetime(2026, 11, 28, 8, 0, tzinfo=UTC)
+    end = start + timedelta(hours=1)
+    now = start + timedelta(minutes=2)
+    intent = replace(_INTENT, holds=((start, end),))
+    plan = _plan(intent)
+
+    assert draw_replan_due(plan, start, None)
+    assert draw_replan_due(plan, now, None)
+    assert not draw_replan_due(None, now, None)
+    assert not draw_replan_due(plan, start - timedelta(minutes=1), None)
+    assert not draw_replan_due(plan, end, None)
+    assert not draw_replan_due(_plan(replace(intent, hold_trusted=False)), now, None)
+    # A boundary plan that saw the car (or Eco+ diversion) still gets its one recheck.
+    assert draw_replan_due(replace(plan, ev_charging=True), now, None)
+    assert not draw_replan_due(plan, now, start)
+    assert draw_replan_due(plan, now + timedelta(minutes=30), start)
+
+
+def test_draw_replan_due_compares_offset_free_holds_on_the_wall_clock() -> None:
+    london = ZoneInfo("Europe/London")
+    start = datetime(2026, 6, 28, 8, 0)
+    plan = _plan(replace(_INTENT, holds=((start, start + timedelta(minutes=30)),)))
+    assert draw_replan_due(plan, datetime(2026, 6, 28, 8, 2, tzinfo=london), None)
+    assert not draw_replan_due(plan, datetime(2026, 6, 28, 8, 32, tzinfo=london), None)
+
+
+def test_draw_replan_due_treats_the_repeated_hour_as_a_new_slot() -> None:
+    london = ZoneInfo("Europe/London")
+    first = datetime(2026, 10, 25, 1, 5, tzinfo=london)
+    second = datetime(2026, 10, 25, 1, 5, fold=1, tzinfo=london)
+    plan = _plan(replace(_INTENT, holds=(
+        (datetime(2026, 10, 25, 0, 0, tzinfo=UTC), datetime(2026, 10, 25, 2, 0, tzinfo=UTC)),
+    )))
+    latch = datetime(2026, 10, 25, 0, 0, tzinfo=UTC)  # first 01:00 local, BST
+    assert not draw_replan_due(plan, first, latch)
+    assert draw_replan_due(plan, second, latch)
+
+
+@pytest.mark.parametrize("refused", [False, True])
+def test_draw_replan_due_checks_only_dispatch_purchases_covering_now(refused: bool) -> None:
+    start = datetime(2026, 11, 28, 8, 0, tzinfo=UTC)
+    end = start + timedelta(minutes=30)
+    purchase = DaytimePurchase(
+        (0, 1), start, end, "dispatch", "started", "test", 0.08, 1.0, "test",
+        refused=refused,
+    )
+    plan = replace(
+        _plan(replace(_INTENT, holds=((start, end + timedelta(minutes=30)),))),
+        daytime_purchases=(purchase,),
+    )
+    assert not draw_replan_due(plan, start, None)
+    assert draw_replan_due(plan, end, None)
+    other_purchase = replace(plan, daytime_purchases=(replace(purchase, overlay="dynamic_price"),))
+    assert draw_replan_due(other_purchase, start, None)
+
+
 def test_setpoint_change_ignores_fresh_soc_observation() -> None:
     from ha_spark.energy.scheduler import setpoint_changed
 
@@ -373,7 +440,7 @@ def _patch_run_once_io(
         if isinstance(plan, Exception):
             raise plan
         return SimpleNamespace(
-            plan=plan,
+            plan=plan, why=build_plan_why(plan),
             inputs=SimpleNamespace(
                 ev_hold_charging=None, solar_slots=None, solar_slots_known=None,
                 geometry=None, now=None,
@@ -707,7 +774,7 @@ async def test_run_once_skips_unchanged_command_after_fresh_soc(
 
     async def fake_current_plan(_s: Settings, _rest: object, **_kw: object) -> object:
         return SimpleNamespace(
-            plan=current,
+            plan=current, why=build_plan_why(current),
             inputs=SimpleNamespace(
                 ev_hold_charging=None, solar_slots=None, solar_slots_known=None,
                 geometry=None, now=None,
@@ -761,7 +828,7 @@ async def test_run_once_retries_after_untrusted_previous_plan(
 
     async def fake_current_plan(_s: Settings, _rest: object, **_kw: object) -> object:
         return SimpleNamespace(
-            plan=current,
+            plan=current, why=build_plan_why(current),
             inputs=SimpleNamespace(
                 ev_hold_charging=None, solar_slots=None, solar_slots_known=None,
                 geometry=None, now=None,
@@ -817,9 +884,7 @@ async def test_dynamic_plan_parity_between_scheduler_and_agent_plan(
 
     monkeypatch.setattr(sources, "predict_home_load", fake_load)
 
-    # Pin the clock so both plan computations share the exact same ``now``.
-    # A few minutes before a half-hour boundary makes a straddle regression
-    # obvious: the two paths would then build horizons of different lengths.
+    # Pin the clock and store the daemon's run, so the agent reads that exact horizon.
     now = datetime(2026, 6, 10, 12, 25, tzinfo=UTC)
 
     class _FixedDatetime(datetime):
@@ -829,6 +894,7 @@ async def test_dynamic_plan_parity_between_scheduler_and_agent_plan(
 
     monkeypatch.setattr(sources, "datetime", _FixedDatetime)
     monkeypatch.setattr(scheduler, "datetime", _FixedDatetime)
+    monkeypatch.setattr("ha_spark.authority.datetime", _FixedDatetime)
     monkeypatch.setattr("ha_spark.energy.soc_monitor.datetime", _FixedDatetime)
 
     # One wide live-rate point spanning the whole horizon at a distinctive price,
@@ -858,7 +924,8 @@ async def test_dynamic_plan_parity_between_scheduler_and_agent_plan(
         tariff_provider="dynamic", dynamic_rates_entity="sensor.dynamic_rates",
     )
 
-    plan = (await run_once(s, source=entities_source(s))).plan
+    run = await run_once(s, source=entities_source(s))
+    plan = run.plan
     # The dynamic schedule actually flowed through the daemon's plan.
     assert plan.model == "slots"
     # The live horizon runs from the current half-hour, so its length follows the clock.
@@ -868,7 +935,8 @@ async def test_dynamic_plan_parity_between_scheduler_and_agent_plan(
     # 0.99 dynamic prices (unlike planned_cost, which costs at the representative
     # cheap/standard rates). Under the old bug get_plan would report the fixed
     # fallback's baseline here, diverging from the daemon's.
-    result = await tools.get_plan(s)
+    result = tools.get_plan(s, plan, run.plan_run, now, "observe")
+    assert result.plan is not None
     baseline_cost = next(
         e["state"] for e in result.plan if e["entity_id"] == "sensor.ha_spark_baseline_cost"
     )
@@ -1004,6 +1072,58 @@ def _patch_loop(
     return _StopLoop
 
 
+@pytest.mark.parametrize("draw_replan_fails", [False, True])
+async def test_run_forever_replans_once_when_the_car_starts_drawing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, draw_replan_fails: bool,
+) -> None:
+    settings = ConfigSettings(
+        ha_url="http://ha.test", ha_token="t", db_path=str(tmp_path / "db"),
+        ev_status_entity="sensor.ev_status",
+    )
+    assert seed_authority(settings, "observe").handover("pending_integration") == "retired"
+    start = datetime(2026, 11, 28, 8, 0, tzinfo=UTC)
+    end = start + timedelta(minutes=30)
+    plan = _plan(replace(_INTENT, holds=((start, end),)))
+    ticks = [start + timedelta(minutes=m) for m in (0, 1, 2, 3, 5, 6, 7, 30, 31)]
+    now = start
+    planned_at: list[datetime] = []
+    read_at: list[datetime] = []
+
+    def on_tick(tick: datetime) -> None:
+        nonlocal now
+        now = tick
+
+    async def fake_run_once(_s: ConfigSettings, **kwargs: object) -> scheduler.RunResult:
+        assert kwargs["native_apply"] is not None
+        planned_at.append(now)
+        if draw_replan_fails and now == ticks[4]:
+            raise RuntimeError("plan failed")
+        # Keep the same plan even after a replan, so only the slot latch can stop a retry.
+        return scheduler.RunResult(plan, None)
+
+    async def read_ev(_s: ConfigSettings, _rest: HomeAssistantRest) -> bool | None:
+        read_at.append(now)
+        if now == ticks[1]:
+            raise OSError("EV status read failed")
+        if now == ticks[2]:
+            return None
+        return now >= ticks[4]
+
+    reconcile = AsyncMock()
+    monkeypatch.setattr(scheduler, "reconcile_tick", reconcile)
+    monkeypatch.setattr(scheduler, "sample_signals", AsyncMock())
+    monkeypatch.setattr(scheduler, "run_once", fake_run_once)
+    monkeypatch.setattr(scheduler, "read_ev_hold_status", read_ev)
+    stop = _patch_loop(monkeypatch, ticks, on_tick=on_tick)
+
+    with pytest.raises(stop):
+        await run_forever(settings, poll_seconds=0)
+
+    assert planned_at == [start, ticks[4], end]
+    assert read_at == ticks[1:5]
+    reconcile.assert_not_awaited()
+
+
 async def test_run_forever_polls_session_sources_every_half_hour(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1018,12 +1138,16 @@ async def test_run_forever_polls_session_sources_every_half_hour(
     free_calls: list[datetime] = []
     happy_calls: list[datetime] = []
 
-    async def fake_free(_s: Settings, *, now: datetime | None = None) -> FreeElectricityRead:
+    async def fake_free(
+        _s: Settings, _client: httpx.AsyncClient, *, now: datetime | None = None,
+    ) -> FreeElectricityRead:
         at = now or datetime.now(UTC)
         free_calls.append(at)
         return FreeElectricityRead("no_session", at)
 
-    async def fake_happy(_s: Settings, *, now: datetime | None = None) -> HappyHourReading:
+    async def fake_happy(
+        _s: Settings, _client: httpx.AsyncClient, *, now: datetime | None = None,
+    ) -> HappyHourReading:
         at = now or datetime.now(UTC)
         happy_calls.append(at)
         return HappyHourReading(at, ())
@@ -1074,6 +1198,158 @@ async def test_run_forever_polls_session_sources_every_half_hour(
     assert [b - a for a, b in zip(free_calls, free_calls[1:], strict=False)] == [
         timedelta(minutes=30)
     ] * 47
+
+
+@pytest.mark.parametrize("native", [False, True])
+@respx.mock
+async def test_minute_ticks_arm_on_the_hour_happy_hour_before_first_plan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    native: bool,
+) -> None:
+    settings = Settings(
+        ha_url="http://ha.test", ha_token="t", db_path=str(tmp_path / "db"),
+        octopus_api_key="sk_test", octopus_account_number="A-1234ABCD",
+        derive_grid_import_entity="sensor.grid_import", free_electricity_enabled=False,
+    )
+    if native:
+        assert seed_authority(settings, "observe").handover("pending_integration") == "retired"
+    start = datetime(2026, 6, 13, 10, tzinfo=UTC)
+    end = start + timedelta(hours=1)
+    ticks = [start + timedelta(minutes=m) for m in (-29, *range(-11, 0), 1)]
+    now = ticks[0]
+    supplier_polls = []
+    meter_reads = []
+    plans = []
+    sampler_calls = []
+    sampling = False
+
+    def on_tick(tick: datetime) -> None:
+        nonlocal now
+        now = tick
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> datetime:
+            return now.astimezone(tz)
+
+    async def happy(
+        _s: ConfigSettings, _client: httpx.AsyncClient, *, now: datetime,
+    ) -> HappyHourReading:
+        supplier_polls.append(now)
+        return HappyHourReading(now, (HappyHourBooking("booked", start, end),))
+
+    def meter(_request: httpx.Request) -> httpx.Response:
+        if sampling:
+            meter_reads.append(now)
+        value = 100 + (now - start).total_seconds() / 60000
+        return httpx.Response(200, json={
+            "entity_id": "sensor.grid_import", "state": str(value),
+            "attributes": {"unit_of_measurement": "kWh"}, "last_reported": now.isoformat(),
+        })
+
+    async def plan_once(s: ConfigSettings, **_kw: object) -> scheduler.RunResult:
+        if now >= start:
+            async with SessionAllowanceStore(s.db_path, read_only=True) as store:
+                row = await store.load("booked")
+            assert row is not None and row.baseline_at == start - timedelta(minutes=1)
+        async with HomeAssistantRest(s.ha_rest_url, s.auth_token) as rest:
+            run = await current_plan(
+                s, rest, soc=SocMeasurement(SocStatus.OK, now, 20, now),
+                source=entities_source(s),
+            )
+        plans.append((now, run))
+        return scheduler.RunResult(run.plan, run.plan, plan_run=StoredPlanRun(run, False))
+
+    sample = scheduler._sample_happy_hour_baselines
+    update = SessionAllowanceCounter.update
+
+    async def fail_first_sample(self, sessions, **kwargs):
+        if kwargs["now"] == start - timedelta(minutes=10):
+            raise OSError("private disk error")
+        return await update(self, sessions, **kwargs)
+
+    async def track_sampler(*args) -> None:
+        nonlocal sampling
+        sampler_calls.append(args[2])
+        sampling = True
+        try:
+            await sample(*args)
+        finally:
+            sampling = False
+
+    respx.get("http://ha.test/api/states/sensor.grid_import").mock(side_effect=meter)
+    respx.route(url__startswith="http://ha.test").respond(404)
+    monkeypatch.setattr(sources, "datetime", Clock)
+    monkeypatch.setattr(sources, "fetch_happy_hours", happy)
+    monkeypatch.setattr(sources, "predict_home_load", AsyncMock(return_value=LoadForecast(
+        total_kwh=24, slots=(0.5,) * 48, source="test",
+    )))
+    monkeypatch.setattr(scheduler, "run_once", plan_once)
+    for name in ("sample_signals", "record_closed_days", "record_slot", "fill_closed_days"):
+        monkeypatch.setattr(scheduler, name, AsyncMock())
+    monkeypatch.setattr(scheduler, "reconcile_tick", AsyncMock(
+        return_value=scheduler.ReconcileResult([], None),
+    ))
+    monkeypatch.setattr(scheduler, "_sample_happy_hour_baselines", track_sampler)
+    monkeypatch.setattr(SessionAllowanceCounter, "update", fail_first_sample)
+    stop = _patch_loop(monkeypatch, ticks, on_tick=on_tick)
+    with pytest.raises(stop):
+        await run_forever(settings)
+
+    assert [at for at, _ in plans] == [ticks[0], ticks[-1]]
+    assert supplier_polls == [ticks[0], ticks[-1]]
+    assert meter_reads == ticks[2:-1]
+    assert len(sampler_calls) == 10
+    assert caplog.messages.count("Happy Hour baseline sampling failed; will retry next tick") == 1
+    assert "private disk error" not in caplog.text
+    assert plans[-1][1].inputs.happy_hour_remaining_kwh == {"booked": pytest.approx(15.998)}
+    assert any(p.overlay == "happy_hour" for p in plans[-1][1].plan.daytime_purchases)
+    assert all(call.request.method == "GET" for call in respx.calls)
+
+
+@pytest.mark.parametrize("source_failure", [False, True])
+@pytest.mark.parametrize("third_energy", [0.0, 1.0])
+async def test_run_once_logs_each_missed_happy_hour(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, source_failure: bool,
+    third_energy: float,
+) -> None:
+    settings = Settings(ha_url="http://ha.test", ha_token="t")
+    caplog.set_level(logging.INFO, logger=scheduler.__name__)
+    start = datetime(2026, 6, 13, 10, tzinfo=UTC)
+    hour = timedelta(hours=1)
+    sessions = tuple(FreeSession("happy_hour", f"private-id-{i}", start + i * hour,
+                                 start + (i + 1) * hour) for i in range(3))
+    plan = _plan_at(100.0)
+    cfg = replace(sources.build_config(settings, settings.battery_voltage_v), target_cap=90.0)
+    inputs = PlannerInputs(
+        soc=plan.soc, solar_tomorrow_kwh=0, predicted_home_load_kwh=24,
+        now=start + timedelta(minutes=1), horizon_start=start, free_sessions=sessions,
+        happy_hour_trusted=True, happy_hour_remaining_kwh={sessions[1].session_id: 16.0},
+        happy_hour_source_reason="grid import entity is unreadable" if source_failure else None,
+        happy_hour_session_reasons={} if source_failure else {
+            sessions[0].session_id: "no trustworthy start baseline",
+        },
+    )
+    # A fill or a zero-energy hold in the third booking suppresses its miss line.
+    plan = replace(plan, daytime_purchases=(DaytimePurchase(
+        (4, 5), start + 2 * hour, start + 2.5 * hour, "happy_hour", "booked",
+        sessions[2].session_id, 0.0, third_energy, "admitted purchase",
+    ),))
+    _patch_run_once_io(monkeypatch, plan, _AmpsDevice({90.0: 0}, 50.0))
+    monkeypatch.setattr(scheduler, "current_plan", AsyncMock(return_value=PlanRun(
+        plan, inputs, cfg, sources.build_schedule(settings, inputs, cfg), "test",
+        LoadForecast(total_kwh=24, slots=None, source="test"), tz=ZoneInfo("Europe/London"),
+    )))
+    await run_once(settings, source=entities_source(settings))
+    lines = [line for line in caplog.messages if line.startswith("Happy Hour ")]
+    first = ("grid import entity is unreadable" if source_failure
+             else "no trustworthy start baseline")
+    second = ("grid import entity is unreadable" if source_failure
+              else "no headroom (battery full)")
+    assert lines == [
+        f"Happy Hour 2026-06-13 11:00–12:00: no purchase; {first}",
+        f"Happy Hour 2026-06-13 12:00–13:00: no purchase; {second}",
+    ]
 
 
 async def test_run_forever_records_control_loop_tick(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1584,6 +1860,11 @@ async def test_agent_predictions_logs_proactive_decisions(
     respx.route(method="GET").mock(return_value=httpx.Response(404))
     respx.route(method="POST").mock(return_value=httpx.Response(200, json={}))
 
+    from tests.test_solar_forecasts import _frozen_clock
+
+    now = datetime(2026, 6, 10, 12, tzinfo=UTC)
+    monkeypatch.setattr("ha_spark.authority.datetime", _frozen_clock(now))
+    monkeypatch.setattr("ha_spark.energy.orchestrator.datetime", _frozen_clock(now))
     s = Settings(
         ha_url="http://ha.test", ha_token="t", authority_mode="observe",
         db_path=str(tmp_path / "ledger.db"), timezone="UTC",
@@ -1591,7 +1872,7 @@ async def test_agent_predictions_logs_proactive_decisions(
     # Seed low occupancy so a suggestion fires, and no away context.
     async with ForecastLedger(s.db_path) as ledger:
         for d in range(14, 0, -1):
-            day = datetime.now(UTC) - timedelta(days=d)
+            day = now - timedelta(days=d)
             await ledger.record_signal(
                 day.replace(hour=12, minute=0, second=0, microsecond=0),
                 "occupancy_home_frac", 0.05,
@@ -2332,15 +2613,20 @@ async def test_loop_fallback_entry_saves_the_store_before_the_write_and_notifies
     assert result.state.epoch == store.state.epoch + 2
     assert len(_fallback_notices("ha-spark fallback entered")) == 1
     assert _fallback_notices("ha-spark fallback left") == []
+    assert [row[1] for row in activity_rows(settings.db_path)] == ["fallback_entered"]
 
 
+@pytest.mark.parametrize("status", [200, 500])
 @respx.mock
 async def test_loop_fallback_exit_clears_the_store_and_notifies_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int,
 ) -> None:
     """(#422) Exit: the store's fallback active + cause clear and the epoch
     bumps only after the recovered plan applied and read back, with one exit
     notice."""
+    respx.post("http://ha.test/api/services/persistent_notification/create").respond(
+        status, json=[],
+    )
     respx.route(method="POST").mock(return_value=httpx.Response(200, json={}))
     stop, _runs, settings = _patch_recovery_loop(
         tmp_path, monkeypatch, [0, 1, 2, 3],
@@ -2359,6 +2645,9 @@ async def test_loop_fallback_exit_clears_the_store_and_notifies_once(
     assert result.state.epoch == 4
     assert len(_fallback_notices("ha-spark fallback entered")) == 1
     assert len(_fallback_notices("ha-spark fallback left")) == 1
+    assert [row[1] for row in activity_rows(settings.db_path)] == (
+        ["fallback_entered", "fallback_left"] if status == 200 else []
+    )
 
 
 @pytest.mark.parametrize("mode", ["observe", "protect"])
@@ -3207,7 +3496,7 @@ async def test_run_once_reconciles_an_untrusted_plan_against_the_trusted_holds(
 
     async def fake_current_plan(_s: Settings, _rest: object, **_kw: object) -> object:
         return SimpleNamespace(
-            plan=current,
+            plan=current, why=build_plan_why(current),
             inputs=SimpleNamespace(
                 ev_hold_charging=None, solar_slots=None, solar_slots_known=None,
                 geometry=None, now=None,
@@ -4049,7 +4338,7 @@ async def test_run_once_applies_the_ev_hold_on_a_replan_tick(
 
     async def fake_current_plan(_s: Settings, _rest: object, **_kw: object) -> object:
         return SimpleNamespace(
-            plan=plan,
+            plan=plan, why=build_plan_why(plan),
             inputs=SimpleNamespace(
                 ev_hold_charging=True,
                 evidence_freshness={"ev_status": _fresh(datetime(2026, 6, 10, 12, 0, tzinfo=UTC))},
@@ -4972,7 +5261,7 @@ async def test_invalid_soc_never_blocks_the_ev_hold_switch_write(
 
     async def fake_current_plan(_s: Settings, _rest: object, **_kw: object) -> object:
         return SimpleNamespace(
-            plan=plan,
+            plan=plan, why=build_plan_why(plan),
             inputs=SimpleNamespace(
                 ev_hold_charging=True,
                 evidence_freshness={"ev_status": _fresh(at)},
@@ -5467,13 +5756,17 @@ async def _run_forever_until_cancelled(
     shutdown_at: datetime = datetime(2026, 6, 10, 23, 5),
     authority_mode: str = "optimise",
     holds: tuple[HoldRecord, ...] = (),
+    notice_db: Path | None = None,
 ) -> list[tuple[object, ...]]:
     """One slot tick, then a cancel (as SIGTERM delivers it) with ``shutdown_at`` left
     on the clock for the ``finally``. Returns the notifications sent."""
     notices: list[tuple[object, ...]] = []
+    send = scheduler.send_notification
 
-    async def notify(*args: object) -> None:
+    async def notify(*args) -> None:
         notices.append(args)
+        if notice_db is not None:
+            await send(*args)
 
     monkeypatch.setattr(scheduler, "send_notification", notify)
 
@@ -5504,6 +5797,7 @@ async def _run_forever_until_cancelled(
     s = Settings(
         ha_url="http://ha.test", ha_token="t", plan_run_time="22:00",
         authority_mode=authority_mode,
+        **({"db_path": str(notice_db)} if notice_db is not None else {}),
     )
     with pytest.raises(asyncio.CancelledError):
         await run_forever(s, poll_seconds=0)
@@ -5530,8 +5824,10 @@ async def test_run_forever_without_a_plan_has_nothing_to_relinquish(
     assert device.safe_states == 0
 
 
+@pytest.mark.parametrize("status", [200, 500])
+@respx.mock
 async def test_shutdown_inside_a_known_hold_leaves_the_hold_in_place(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, status: int,
 ) -> None:
     """A restart mid-dispatch must not drain the battery into the car (#143 §1).
 
@@ -5539,16 +5835,27 @@ async def test_shutdown_inside_a_known_hold_leaves_the_hold_in_place(
     next process picks the hold up within a minute.
     """
     device = _RelinquishRecordingDevice()
+    db = tmp_path / "ledger.db"
+    respx.get(url__regex=r"http://ha.test/api/.*").respond(200, json=[])
+    route = respx.post("http://ha.test/api/services/persistent_notification/create")
+    route.respond(status, json=[])
+    respx.route(method="POST").respond(200, json=[])
     notices = await _run_forever_until_cancelled(
         monkeypatch,
         device,
         plan=_plan(replace(_INTENT, holds=(_HOLD,))),
         shutdown_at=datetime(2026, 6, 10, 22, 20),
+        notice_db=db,
     )
 
     assert device.safe_states == 0
     assert device.safe_windows == 1
     assert len(notices) == 1 and "dispatch" in str(notices[0][3])
+    assert notices[0][4] == "hold_kept_on_shutdown"
+    assert route.call_count == 1
+    assert [row[1] for row in activity_rows(str(db))] == (
+        ["hold_kept_on_shutdown"] if status == 200 else []
+    )
 
 
 @pytest.mark.parametrize("pending_release", [False, True])

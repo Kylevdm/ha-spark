@@ -1,0 +1,410 @@
+"""Capture the real ingress UI against the offline scenarios (pytest -m ui)."""
+
+from __future__ import annotations
+
+import socket
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from threading import Thread
+from urllib.parse import urlsplit
+
+import pytest
+
+from tests.test_ui_guard import assert_no_dumps
+from tests.ui_preview import FIXED_TIME, HOST, PREVIOUS_WEEK, TIMEZONE, preview_server, scenarios
+
+pytestmark = pytest.mark.ui
+pw = pytest.importorskip("playwright.sync_api")
+SHOTS = Path(__file__).resolve().parents[1] / "build" / "ui-shots"
+LANDMARKS = {
+    "home": "Home",
+    "activity": "Activity",
+    "mode": "Battery holds",
+    "statistics": "Hourly history",
+    "statistics-week": "Daily history",
+    "statistics-half-hour": "Half-hour history",
+}
+SCREENS = ("home", "plan", "activity", "mode", "statistics", "settings")
+
+
+def assert_navigation(page: pw.Page, width: int) -> None:
+    nav = page.get_by_role("navigation", name="Main navigation")
+    links = nav.get_by_role("link")
+    # Any new screen must also get a render case (and thus go through the guard).
+    assert links.evaluate_all("links => links.map(link => link.hash)") == [
+        f"#/{screen}" for screen in SCREENS
+    ]
+    box = nav.bounding_box()
+    workspace = page.locator(".workspace").bounding_box()
+    assert box is not None and workspace is not None
+    if width < 768:
+        assert box["x"] == workspace["x"] == 0 and box["width"] == width
+        assert workspace["y"] == box["y"] + box["height"]
+        assert links.evaluate_all("""links => links.every(link => {
+            const range = document.createRange();
+            range.selectNodeContents(link);
+            return range.getClientRects().length === 1;
+        })""")
+    else:
+        assert box["y"] == workspace["y"] == 0 and box["width"] == 160
+        assert workspace["x"] == box["x"] + box["width"]
+
+
+def assert_header(page: pw.Page, scenario: str) -> None:
+    header = page.get_by_role("banner")
+    mode = {"header-fallback": "Optimise", "header-unknown": "Unknown"}.get(scenario, "Observe")
+    assert header.locator(".header-bar strong").inner_text() == mode
+    notice = header.locator(".header-notice p").all_inner_texts()
+    if scenario in {"header-fallback", "header-unknown"}:
+        assert "Fallback off" not in header.inner_text()
+    else:
+        assert "Fallback off" in header.inner_text()
+    if scenario == "header-fallback":
+        assert notice == ["Fallback charging is active: SoC reading not trusted; other cause."]
+    else:
+        assert notice == {
+            "header-transition": ["A change to Optimise is in progress."],
+            "header-unknown": ["No changes are applied until the operating mode is known.",
+                               "The authority store could not be saved, so writes are blocked."],
+        }.get(scenario, [])
+    assert "canary" not in header.text_content()
+
+
+@pytest.fixture(scope="module")
+def browser() -> Iterator[pw.Browser]:
+    with pw.sync_playwright() as playwright:
+        try:
+            chromium = playwright.chromium.launch()
+        except pw.Error:
+            pytest.skip("Chromium could not launch; run `playwright install chromium`")
+        try:
+            yield chromium
+        finally:
+            chromium.close()
+
+
+@pytest.fixture(scope="module", params=scenarios())
+def preview_origin(
+    request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory, browser: pw.Browser,
+) -> Iterator[tuple[str, str]]:
+    # Depend on Chromium so unprovisioned hosts skip before opening a listener.
+    scenario: str = request.param
+    directory = tmp_path_factory.mktemp(f"ui-preview-{scenario}")
+    server = preview_server(directory, scenario, 0)
+    with socket.socket() as listener:
+        # Reserve the kernel-selected port and hand over the same socket (no bind race).
+        listener.bind((HOST, 0))
+        port = listener.getsockname()[1]
+        thread = Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+        thread.start()
+        try:
+            deadline = time.monotonic() + 10
+            while not server.started:
+                if not thread.is_alive() or time.monotonic() >= deadline:
+                    pytest.fail("Fixture preview did not start on loopback")
+                time.sleep(0.01)
+            yield scenario, f"http://{HOST}:{port}"
+        finally:
+            server.should_exit = True
+            thread.join(timeout=10)
+            assert not thread.is_alive(), "Fixture preview did not shut down"
+
+
+@pytest.mark.parametrize("screen", [*SCREENS, "statistics-week", "statistics-half-hour"])
+@pytest.mark.parametrize("width", [390, 1024, 1280])
+def test_render(
+    browser: pw.Browser, preview_origin: tuple[str, str], screen: str, width: int,
+) -> None:
+    scenario, origin = preview_origin
+    errors: list[str] = []
+    context = browser.new_context(
+        viewport={"width": width, "height": 844 if width == 390 else 900},
+        device_scale_factor=2 if width == 390 else 1,
+        timezone_id=TIMEZONE, locale="en-GB", service_workers="block",
+    )
+
+    def is_local(url: str) -> bool:
+        parts = urlsplit(url)
+        return f"{parts.scheme}://{parts.netloc}" == origin
+
+    def guard(route: pw.Route) -> None:
+        if is_local(route.request.url):
+            route.continue_()
+        else:
+            route.abort()
+
+    def check_request(request: pw.Request) -> None:
+        if not is_local(request.url):
+            errors.append(f"Off-origin request: {request.method} {request.url}")
+
+    def check_console(message: pw.ConsoleMessage) -> None:
+        if message.type == "error":
+            errors.append(f"Console error: {message.text}")
+
+    def check_response(response: pw.Response) -> None:
+        if urlsplit(response.url).path.startswith("/api/") and response.status >= 400:
+            errors.append(f"API response {response.status}: {response.url}")
+
+    try:
+        context.route("**/*", guard)
+        context.on("request", check_request)
+        context.on("requestfailed", lambda r: errors.append(f"Failed request: {r.url} {r.failure}"))
+        context.on("response", check_response)
+        page = context.new_page()
+        page.on("console", check_console)
+        page.on("pageerror", lambda e: errors.append(f"Page exception: {e}"))
+        page.clock.set_fixed_time(FIXED_TIME)
+        hash_route = "statistics" if screen.startswith("statistics-") else screen
+        page.goto(f"{origin}/#/{hash_route}", wait_until="networkidle")
+        if screen == "statistics-week":
+            page.get_by_role("heading", name="Hourly history", exact=True).wait_for()
+            page.get_by_role("button", name="Week", exact=True).click()
+            page.get_by_role("heading", name="Daily history", exact=True).wait_for()
+            # The fixture clock is a weekday: Week opens a partial current week.
+            # Capture the previous complete week so all seven days have data.
+            with page.expect_response(f"{origin}/api/history?range=week&at={PREVIOUS_WEEK}"):
+                page.get_by_role("button", name="Previous", exact=True).click()
+        if screen == "statistics-half-hour":
+            page.get_by_role("heading", name="Hourly history", exact=True).wait_for()
+            page.get_by_role("button", name="Half-hourly", exact=True).click()
+        if screen == "plan":
+            page.get_by_text("Measured solar so far:", exact=False).wait_for()
+            page.locator(".carbon-legend").wait_for()
+            page.get_by_role("heading", name="Why this plan", exact=True).wait_for()
+            page.get_by_role("heading", name="Forecast for this plan", exact=True).wait_for()
+            assert "saving" not in page.locator("main").inner_text().casefold()
+            if scenario == "why-untrusted":
+                assert page.locator(".why-answer-summary").inner_text() == (
+                    "SoC is not trusted, so the plan's figures are hidden."
+                )
+                assert "Target SoC" not in page.locator(".why-answer").inner_text()
+                assert "£" not in page.locator(".why-forecast").inner_text()
+        elif screen == "settings":
+            page.get_by_text("Last run ", exact=False).wait_for()
+        else:
+            page.get_by_role("heading", name=LANDMARKS[screen], exact=True).wait_for()
+        page.wait_for_load_state("networkidle")
+        assert_no_dumps(page, hash_route)
+        assert_navigation(page, width)
+        if scenario in {"base", "native", "header-fallback", "header-transition", "header-unknown"}:
+            assert_header(page, scenario)
+        if screen == "plan":
+            labels = page.locator(".lane-label").all_text_contents()
+            assert {"charge", "hold", "export", "skip"} <= set(labels)
+            assert "v2l" not in [label.lower() for label in labels]
+        if screen == "statistics-half-hour":
+            key = page.locator(".stats-chart-key")
+            assert key.is_visible()
+            assert all(words in key.inner_text() for words in (
+                "G = Gap", "F = Statistics fill", "D = Distributed across missed boundaries",
+                "H = Lower resolution (hourly)", "U = Unpriced half-hour",
+            ))
+        if scenario in {"soc-full", "soc-untrusted"} and screen in {"plan", "activity"}:
+            chart = page.locator(".soc-recorded" if screen == "plan" else ".activity-soc svg")
+            expected_runs = 1 if scenario == "soc-full" else 3
+            planned = chart.locator(".soc-planned .soc-trace")
+            actual = chart.locator(".soc-actual .soc-trace")
+            assert planned.count() == actual.count() == expected_runs
+            dash = "line => getComputedStyle(line).strokeDasharray"
+            assert planned.first.evaluate(dash) != "none"
+            assert actual.first.evaluate(dash) == "none"
+            key = page.locator(".soc-key" if screen == "plan" else ".activity-soc figcaption")
+            assert all(label in key.inner_text() for label in ("Overnight plan", "Actual"))
+            assert page.evaluate("document.documentElement.scrollWidth") == width
+            if screen == "plan" and width == 390:
+                page.locator(".chart-scroll").evaluate(
+                    "el => { el.scrollLeft = el.querySelector('.now-marker').x1.baseVal.value "
+                    "- el.clientWidth + 25; }",
+                )
+        shot = SHOTS / scenario / f"{screen}-{width}.png"
+        shot.parent.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=shot, full_page=True)
+        if scenario == "soc-full" and width == 390 and screen in {"plan", "activity"}:
+            page.emulate_media(color_scheme="dark")
+            page.screenshot(path=shot.with_name(f"{screen}-{width}-dark.png"), full_page=True)
+            page.emulate_media(color_scheme="light")
+        if screen == "plan":
+            page.get_by_role("button", name="Ledger", exact=True).click()
+            ledger = page.locator(".why-ledger")
+            ledger.wait_for()
+            if scenario == "why-export":
+                assert "post-event reserve" in ledger.inner_text()
+            if scenario in {"native", "why-preview"}:
+                assert "The native preview is for display only; it is not applied." in (
+                    ledger.inner_text()
+                )
+            page.screenshot(path=shot.with_name(f"plan-ledger-{width}.png"), full_page=True)
+        if (scenario, screen, width) == ("base", "plan", 1024):
+            # Switching views can scroll the page; the layout check measures from the top.
+            page.evaluate("window.scrollTo(0, 0)")
+            for boundary in (767, 768):
+                page.set_viewport_size({"width": boundary, "height": 900})
+                assert_navigation(page, boundary)
+    finally:
+        context.close()
+        assert not errors, "\n".join(errors)
+
+
+@pytest.mark.parametrize("preview_origin", ["soc-full"], indirect=True)
+@pytest.mark.parametrize("failure", ["activity", "history"])
+def test_plan_recorded_soc_and_other_sources_fail_independently(browser, preview_origin, failure):
+    _, origin = preview_origin
+    page = browser.new_page(viewport={"width": 390, "height": 844}, service_workers="block")
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.on("console", lambda msg: errors.append(msg.text)
+            if msg.type == "error" and not msg.text.startswith(
+                "Failed to load resource: the server responded with a status of 500",
+            ) else None)
+    requests = []
+
+    def stub(route):
+        if not route.request.url.startswith(f"{origin}/"):
+            route.abort()
+            return
+        path = urlsplit(route.request.url).path
+        if path == f"/api/{failure}":
+            requests.append(path)
+            route.fulfill(status=500, json={"error": "unavailable"})
+        else:
+            route.continue_()
+
+    try:
+        page.route("**/*", stub)
+        page.clock.set_fixed_time(FIXED_TIME)
+        page.goto(f"{origin}/#/plan", wait_until="networkidle")
+        assert requests == [f"/api/{failure}"]
+        assert page.locator(".carbon-legend").is_visible()
+        if failure == "activity":
+            assert page.get_by_text("Measured solar so far:", exact=False).is_visible()
+            assert page.get_by_text("Overnight plan and actual SoC unavailable.").is_visible()
+            assert page.locator(".soc-recorded").count() == 0
+        else:
+            assert page.get_by_text("History unavailable. Reload to try again.").is_visible()
+            assert page.locator(".soc-key").is_visible()
+            assert page.locator(".soc-recorded .soc-trace").count() == 2
+    finally:
+        page.close()
+    assert not errors, errors
+
+
+@pytest.mark.parametrize("preview_origin", ["base"], indirect=True)
+def test_date_format_save_updates_activity_and_computed_at_without_reloading(
+    browser: pw.Browser, preview_origin: tuple[str, str],
+) -> None:
+    _, origin = preview_origin
+    page = browser.new_page(timezone_id="Pacific/Kiritimati", service_workers="block")
+    reads = []
+    writes = []
+
+    def config(route: pw.Route) -> None:
+        if route.request.method == "GET":
+            reads.append(route.request.url)
+            route.continue_()
+        else:
+            writes.append((route.request.post_data_json,
+                           route.request.headers.get("x-ha-spark-request")))
+            route.fulfill(json={"status": "live", "revision": 1, "changed": ["date_format"]})
+
+    try:
+        page.route("**/*", lambda route: route.continue_()
+                   if route.request.url.startswith(f"{origin}/") else route.abort())
+        page.route(f"{origin}/api/config", config)
+        page.clock.set_fixed_time(FIXED_TIME)
+        page.goto(f"{origin}/#/activity")
+        day = page.locator('.activity-day time[datetime="2026-01-16"]')
+        pw.expect(day).to_have_text("16-01-2026")
+        page.get_by_role("link", name="Plan").click()
+        computed = page.get_by_text("Computed at", exact=False)
+        pw.expect(computed).to_have_text("Computed at 16-01-2026 at 12:00")
+        page.get_by_role("link", name="Settings").click()
+        picker = page.get_by_role("combobox", name="Date format", exact=True)
+        pw.expect(picker).to_have_value("dmy_dash")
+        assert picker.locator("option").all_text_contents() == [
+            "16-01-2026", "16/01/2026", "2026-01-16", "Friday 16 January",
+        ]
+        picker.select_option("long")
+        page.get_by_role("button", name="Save date format").click()
+        page.get_by_text("Date format saved.", exact=True).wait_for()
+        assert writes == [({"changes": {"date_format": "long"}, "expected_revision": 0}, "config")]
+        page.get_by_role("link", name="Activity").click()
+        pw.expect(day).to_have_text("Friday 16 January")
+        page.get_by_role("link", name="Plan").click()
+        pw.expect(computed).to_have_text("Computed at Friday 16 January at 12:00")
+        assert computed.locator("time").get_attribute("datetime") == FIXED_TIME.isoformat()
+        assert reads == [f"{origin}/api/config"]
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("preview_origin", ["base"], indirect=True)
+@pytest.mark.parametrize("zone,next_label,computed_label", [
+    ("Asia/Kolkata", "21:30 today", "Computed at 16-01-2026 at 17:30"),
+    ("Pacific/Kiritimati", "06:00 today", "Computed at 17-01-2026 at 02:00"),
+])
+def test_home_and_plan_use_config_household_timezone(
+    browser: pw.Browser, preview_origin: tuple[str, str], zone: str,
+    next_label: str, computed_label: str,
+) -> None:
+    _, origin = preview_origin
+    page = browser.new_page(timezone_id=TIMEZONE, locale="en-GB", service_workers="block")
+
+    def household_config(route: pw.Route) -> None:
+        # Change only the real preview route's payload; the app still loads config normally.
+        response = route.fetch()
+        payload = response.json()
+        payload["settings"]["timezone"] = zone
+        route.fulfill(response=response, json=payload)
+
+    try:
+        page.route("**/*", lambda route: route.continue_()
+                   if route.request.url.startswith(f"{origin}/") else route.abort())
+        page.route(f"{origin}/api/config", household_config)
+        page.clock.set_fixed_time(FIXED_TIME)
+        page.goto(f"{origin}/#/home", wait_until="networkidle")
+        next_time = page.locator(".home-plan time")
+        next_time.wait_for()
+        actual_next = next_time.inner_text()
+        page.get_by_role("link", name="Plan").click()
+        computed = page.get_by_text("Computed at", exact=False)
+        computed.wait_for()
+        assert (actual_next, computed.inner_text()) == (next_label, computed_label)
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("preview_origin", ["base"], indirect=True)
+def test_failed_health_read_hides_previous_authority(
+    browser: pw.Browser, preview_origin: tuple[str, str],
+) -> None:
+    _, origin = preview_origin
+    page = browser.new_page(service_workers="block")
+    try:
+        page.route("**/*", lambda route: (
+            route.continue_() if route.request.url.startswith(f"{origin}/") else route.abort()
+        ))
+        page.clock.set_fixed_time(FIXED_TIME)
+        page.goto(f"{origin}/#/plan")
+        page.get_by_text("Measured solar so far:", exact=False).wait_for()
+        header = page.get_by_role("banner")
+        assert header.locator(".header-bar strong").inner_text() == "Observe"
+
+        health = f"{origin}/api/health"
+        page.route(health, lambda route: route.fulfill(status=503, json={"error": "unavailable"}))
+        page.get_by_role("link", name="Settings").click()
+        refresh = header.get_by_role("button", name="Refresh status")
+        refresh.wait_for()
+        assert "Could not load current authority" in header.inner_text()
+        assert "Observe" not in header.text_content()
+        assert not page.locator("main").text_content().strip()
+        assert page.locator("main > *").count() == 0
+        assert_no_dumps(page, "settings")
+
+        page.unroute(health)
+        refresh.click()
+        page.get_by_text("Last run ", exact=False).wait_for()
+        assert header.locator(".header-bar strong").inner_text() == "Observe"
+        assert not refresh.count()
+    finally:
+        page.close()

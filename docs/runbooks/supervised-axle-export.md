@@ -53,8 +53,7 @@ window by hand or use a parallel automation to write the inverter.
    identity and gateway ownership claim. Their rated outputs must together
    fit the site export limit. An enabled inverter export limit is not a
    native device export bound, and ha-spark never writes it.
-3. Keep the supervision id from **Export supervision** ready
-   for **End supervision**. Native export runs only in Optimise with live
+3. Keep **End supervision** on the Mode screen ready. Native export runs only in Optimise with live
    supervision, never in Protect, Observe, fallback or temporary manual
    control. A new supervision does not clear a stop latch.
 4. Inspect **Export bound**, **Export supervision** and **Export record**.
@@ -78,6 +77,17 @@ The CLI exposes `ha-spark export supervise --rating <inverter_id>=<watts>`
 integration to recognise an owner: the owner-only local CLI is accepted as
 `cli`; an ingress identity must resolve to a non-system administrator. Neither
 path bypasses the export guards.
+
+## Automatic supervision (opt-in)
+
+With **Export during events** on (0.33.0, ADR-0013), the integration supervises
+every export event automatically with the same checks, Optimise-only rule,
+tripwire and stop latch; an administrator switches it with the
+`ha_spark.set_export_during_events` service after entering each inverter's
+export rating in **Options → Flexibility events**. It is off by default, and a
+manual supervision is never replaced by it. This runbook's preparation,
+watches and cleanup checks still apply; see [Export during
+events](../../ha_spark_addon/DOCS.md#export-during-events) in the add-on docs.
 
 ## Watch lifecycle notices
 
@@ -131,7 +141,8 @@ Abort if the event changes unexpectedly, evidence becomes untrustworthy, a
 hold applies, telemetry cannot confirm safe direction and limits, a writer
 conflicts, a write fails, or export runs outside the paid window.
 
-1. Choose **End supervision**, using the recorded id, to end export early.
+1. Choose **End supervision** beside the active supervision on the Mode
+   screen, and confirm, to end export early.
    Alternatively request Observe on the mode page or use the administrator's
    `ha_spark.set_observe` service. These are requests for verified cleanup,
    not evidence that the inverter has already stopped.

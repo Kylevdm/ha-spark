@@ -16,19 +16,22 @@ from __future__ import annotations
 
 import asyncio
 import fcntl
+import json
 import os
 import socket
 import struct
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from ha_spark.agent.api_clients import CLIENT_NAME_PATTERN, ApiClientStore, ApiClientStoreError
 from ha_spark.api.contract import AuthorityInputs, IntegrationLink, link_view
 from ha_spark.api.site_pairing import REPLACE_TEXT, ReplaceReason
 from ha_spark.authority import (
+    AuthorityState,
     AuthorityStore,
     authority_view,
     load_authority,
@@ -46,6 +49,7 @@ Op = Literal[
     "replan", "apply", "sync_clock", "authority_status", "integration_link", "mode",
     "supervise_export", "end_supervision", "pair_replace",
     "config_show", "config_export", "config_save", "config_import", "config_set_secret",
+    "api_client_create", "api_client_list", "api_client_revoke", "api_client_set_level",
 ]
 REFUSED = "[REFUSED] no ha-spark daemon running; hardware writes happen only inside the daemon"
 CONFIGURATION_REPAIR = "configuration_repair"
@@ -77,12 +81,14 @@ class Request(BaseModel):
     supervision_id: str | None = Field(default=None, max_length=128)
     from_site: str | None = Field(default=None, max_length=36)
     to_site: str | None = Field(default=None, max_length=36)
+    client_name: str | None = Field(default=None, max_length=32, pattern=CLIENT_NAME_PATTERN)
+    client_level: Literal["read"] | None = None
 
     @model_validator(mode="after")
     def validate_mode(self) -> Request:
         if self.op == "mode" and self.target is None:
             raise ValueError("mode requires target")
-        if self.op != "mode" and (self.target is not None or self.expected_epoch is not None):
+        if self.op != "mode" and self.model_fields_set & {"target", "expected_epoch"}:
             raise ValueError("mode fields require mode operation")
         allowed = {
             "config_save": {"expected_revision", "changes"},
@@ -91,15 +97,23 @@ class Request(BaseModel):
             "supervise_export": {"event", "ratings_w"},
             "end_supervision": {"supervision_id"},
             "pair_replace": {"from_site", "to_site"},
+            "api_client_create": {"client_name"},
+            "api_client_revoke": {"client_name"},
+            "api_client_set_level": {"client_name", "client_level"},
         }.get(self.op, set())
         fields = {"expected_revision", "repair_token", "changes", "document", "field", "value",
-                  "event", "ratings_w", "supervision_id", "from_site", "to_site"}
+                  "event", "ratings_w", "supervision_id", "from_site", "to_site",
+                  "client_name", "client_level"}
         present = {key for key in fields if getattr(self, key) is not None}
         if self.op == "config_import" and present == {"repair_token", "document"}:
-            pass
-        elif self.op == "supervise_export" and "event" not in present:
+            allowed = {"repair_token", "document"}
+        if self.op == "supervise_export" and "event" not in present:
             present.add("event")  # optional: the current plan's only export event
-        elif present != allowed:
+        if present != allowed:
+            raise ValueError("invalid config operation fields")
+        explicit_nulls = {key for key in self.model_fields_set & fields
+                          if getattr(self, key) is None}
+        if explicit_nulls - allowed:
             raise ValueError("invalid config operation fields")
         if self.op == "config_set_secret" and self.field not in _SECRET_OPTION_KEYS:
             raise ValueError("invalid secret field")
@@ -129,6 +143,13 @@ class Reply(BaseModel):
     config: dict[str, Any] | None = None
     error: str | None = None
     reasons: list[str] = Field(default_factory=list)
+    # #639: the operating mode the run executed under, set by the scheduler
+    # (never inferred from line text); None means it was not captured, which
+    # the replan route treats as not Observe.
+    operating_mode: str | None = None
+    # #639: True only on the copy handed to a caller that joined a queued
+    # replan. The shared reply object never carries it, and it holds no user id.
+    joined: bool = False
 
 
 def _peer_uid(writer: asyncio.StreamWriter) -> int | None:
@@ -153,6 +174,7 @@ class DaemonChannel:
         self.path = resolve_data_dir(settings) / "ha_spark.sock"
         self.authority: AuthorityStore | None = None
         self.link_view: Callable[[], dict[str, object]] | None = None
+        self.authority_observer: Callable[[AuthorityState | None], None] | None = None
         self.native_request: Callable[[Request, str | None], Awaitable[Reply | None]] | None = None
         self.native_status: Callable[[], dict[str, Any] | None] | None = None
         self.pair_replace: Callable[[str, str], Awaitable[ReplaceReason | None]] | None = None
@@ -194,6 +216,7 @@ class DaemonChannel:
     async def __aexit__(self, *args: object) -> None:
         # A startup cancelled before its finally ran must not leave a departed AppState bound.
         self.link_view = None
+        self.authority_observer = None
         self.native_request = None
         self.native_status = None
         self.pair_replace = None
@@ -319,6 +342,26 @@ class DaemonChannel:
         if self._repairing() and request.op not in ("config_show", "config_import"):
             return Reply(error=CONFIGURATION_REPAIR,
                          text="configuration needs repair; import a valid configuration")
+        if request.op in ("api_client_create", "api_client_list", "api_client_revoke",
+                          "api_client_set_level"):
+            if ingress_user is not None or self.settings_service is None:
+                return Reply(error="API client management unavailable")
+            clients = ApiClientStore(self.settings_service.settings.db_path)
+            try:
+                if request.op == "api_client_list":
+                    rows = await clients.list()
+                    return Reply(text=json.dumps([asdict(client) for client in rows]))
+                assert request.client_name is not None
+                if request.op == "api_client_create":
+                    return Reply(text=await clients.create(request.client_name))
+                if request.op == "api_client_revoke":
+                    await clients.revoke(request.client_name)
+                else:
+                    assert request.client_level is not None
+                    await clients.set_level(request.client_name, request.client_level)
+                return Reply()
+            except ApiClientStoreError as exc:
+                return Reply(error=str(exc))
         if request.op == "pair_replace":
             if self.pair_replace is None:
                 return Reply(error="not_available")
@@ -371,7 +414,10 @@ class DaemonChannel:
             # Close-together replans join the queued one: one run, one shared reply.
             shared = self._pending_replan
             self._join_pending_replan(ingress_user or "cli")
-            return await asyncio.shield(shared.future)
+            reply = await asyncio.shield(shared.future)
+            # Only this caller's copy says it joined (#639); the shared reply,
+            # and so every other caller, never does. The work is never resubmitted.
+            return reply.model_copy(update={"joined": True})
         pending = Pending(request, future, ingress_user)
         try:
             queue = self.mode_queue if request.op == "mode" else self.queue
@@ -426,6 +472,7 @@ async def submit_socket(
     event: str | None = None, ratings_w: dict[str, float] | None = None,
     supervision_id: str | None = None,
     from_site: str | None = None, to_site: str | None = None,
+    client_name: str | None = None, client_level: Literal["read"] | None = None,
 ) -> Reply | None:
     """None means unreachable. Never retry an accepted request after a lost reply."""
     path = resolve_data_dir(settings) / "ha_spark.sock"
@@ -436,14 +483,18 @@ async def submit_socket(
     except (OSError, TimeoutError):
         return None
     try:
-        payload = Request(
-            op=op, target=target, expected_epoch=expected_epoch,
-            duration=duration, keep_protection=keep_protection,
-            expected_revision=expected_revision, changes=changes, document=document,
-            field=field, value=value, repair_token=repair_token,
-            event=event, ratings_w=ratings_w, supervision_id=supervision_id,
-            from_site=from_site, to_site=to_site,
-        ).model_dump_json(exclude_none=True).encode() + b"\n"
+        optional = {
+            "target": target, "expected_epoch": expected_epoch,
+            "expected_revision": expected_revision, "changes": changes, "document": document,
+            "field": field, "value": value, "repair_token": repair_token,
+            "event": event, "ratings_w": ratings_w, "supervision_id": supervision_id,
+            "from_site": from_site, "to_site": to_site,
+            "client_name": client_name, "client_level": client_level,
+        }
+        payload = Request.model_validate({
+            "op": op, "duration": duration, "keep_protection": keep_protection,
+            **{key: value for key, value in optional.items() if value is not None},
+        }).model_dump_json(exclude_none=True).encode() + b"\n"
         if len(payload) > MAX_CONFIG_BYTES:
             return Reply(error="daemon request too large")
         writer.write(payload)

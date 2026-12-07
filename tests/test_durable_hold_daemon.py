@@ -185,26 +185,24 @@ async def test_recorded_dispatch_retries_off_on_stale_dispatch(tmp_path, monkeyp
 
 
 
+@pytest.mark.parametrize("status", [200, 500])
 @respx.mock
-async def test_degraded_notice_persisted_once_and_rearmed(tmp_path, monkeypatch):
+async def test_degraded_notice_persisted_once_and_rearmed(
+    tmp_path, monkeypatch, observed_notices, status,
+):
     settings, store = episode(tmp_path, "protect")
     _mock_power_switch(monkeypatch, initial="Off")
     stale_evidence()
-    notices = []
-
-    async def notify(*args):
-        notices.append(args)
-
-    monkeypatch.setattr(scheduler, "send_notification", notify)
+    route = respx.post(f"{settings.ha_rest_url}/services/notify/test").respond(status, json=[])
     plan = _plan(replace(_INTENT, holds=(), hold_trusted=False))
     await scheduler.reconcile_tick(settings, plan, NOW)
     await scheduler.reconcile_tick(settings, plan, NOW + timedelta(minutes=6))
-    assert len(notices) == 1
+    assert route.call_count == 1
     assert store.state.holds[0].degraded_notified
     restarted = AuthorityStore(settings)
     execution_context().authority = restarted
     await scheduler.reconcile_tick(settings, plan, NOW + timedelta(minutes=7))
-    assert len(notices) == 1
+    assert route.call_count == 1
     respx.get(_EV_STATUS_URL).mock(return_value=_ev_status_state(
         "Charging", at=NOW + timedelta(minutes=8),
     ))
@@ -213,7 +211,8 @@ async def test_degraded_notice_persisted_once_and_rearmed(tmp_path, monkeypatch)
     stale_evidence()
     await scheduler.reconcile_tick(settings, plan, NOW + timedelta(minutes=9))
     await scheduler.reconcile_tick(settings, plan, NOW + timedelta(minutes=15))
-    assert len(notices) == 2
+    assert route.call_count == 2
+    assert observed_notices == (["hold_degraded"] * 2 if status == 200 else [])
 
 
 @respx.mock
@@ -346,17 +345,15 @@ def ended_dispatch_hold(tmp_path):
     return settings, store
 
 
+@pytest.mark.parametrize("status", [200, 500])
 @respx.mock
-async def test_refused_release_notifies_once_across_restart(tmp_path, monkeypatch):
+async def test_refused_release_notifies_once_across_restart(
+    tmp_path, monkeypatch, observed_notices, status,
+):
     settings, store = ended_dispatch_hold(tmp_path)
     switch = _mock_power_switch(monkeypatch, initial="Off")
     fresh_evidence(NOW)
-    notices = []
-
-    async def notify(*args):
-        notices.append(args)
-
-    monkeypatch.setattr(scheduler, "send_notification", notify)
+    route = respx.post(f"{settings.ha_rest_url}/services/notify/test").respond(status, json=[])
     plan = _plan(replace(_INTENT, holds=(), hold_trusted=True))
     await scheduler.reconcile_tick(settings, plan, NOW)
     (held,) = store.state.holds
@@ -364,17 +361,18 @@ async def test_refused_release_notifies_once_across_restart(tmp_path, monkeypatc
     assert switch["option"] == "Off"
     fresh_evidence(NOW + timedelta(minutes=3))
     await scheduler.reconcile_tick(settings, plan, NOW + timedelta(minutes=3))
-    assert notices == []
+    assert route.call_count == 0
     fresh_evidence(NOW + timedelta(minutes=6))
     await scheduler.reconcile_tick(settings, plan, NOW + timedelta(minutes=6))
-    assert len(notices) == 1
-    assert "schedule to restore is not verified" in notices[0][3]
+    assert route.call_count == 1
+    assert b"schedule to restore is not verified" in route.calls[0].request.content
     restarted = AuthorityStore(settings)
     execution_context().authority = restarted
     fresh_evidence(NOW + timedelta(minutes=7))
     await scheduler.reconcile_tick(settings, plan, NOW + timedelta(minutes=7))
-    assert len(notices) == 1
+    assert route.call_count == 1
     assert restarted.state.holds[0].release_refused_notified
+    assert observed_notices == (["hold_not_released"] if status == 200 else [])
 
 
 @respx.mock

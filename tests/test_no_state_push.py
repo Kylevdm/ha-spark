@@ -10,6 +10,7 @@ import respx
 
 from ha_spark.energy import scheduler
 from ha_spark.energy.models import LoadForecast
+from ha_spark.energy.plan_view import build_plan_why
 from ha_spark.energy.v2l import event_id, load_topup
 from tests.authority_helpers import run_daemon
 from tests.solar_source_helpers import entities_source
@@ -32,7 +33,7 @@ async def test_plan_run_never_pushes_states_and_still_requests_v2l_topup(
 
     async def current_plan(*_args, **_kwargs):
         return SimpleNamespace(
-            plan=plan,
+            plan=plan, why=build_plan_why(plan),
             inputs=SimpleNamespace(
                 ev_hold_charging=None, flexibility_event=_EVENT,
                 solar_slots=None, solar_slots_known=None, geometry=None, now=None,

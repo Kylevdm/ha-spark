@@ -1,0 +1,463 @@
+{
+  "day": {
+    "date": "2026-01-16",
+    "start": "2026-01-16T00:00:00+00:00",
+    "end": "2026-01-17T00:00:00+00:00",
+    "older": "2026-01-15",
+    "newer": null
+  },
+  "sources": {
+    "readiness_slots": "ok",
+    "axle_events": "ok",
+    "activity": "unavailable"
+  },
+  "slots": [
+    {
+      "slot_start": "2026-01-16T11:30:00+00:00",
+      "operating_mode": "observe",
+      "ask": "none",
+      "charge_window_fraction": 0.0,
+      "charge_current_a": null,
+      "export_kw": 0.0,
+      "hold_state": "unknown",
+      "import_rate": 0.245,
+      "export_rate": 0.15,
+      "event_rate": null,
+      "native_mode": null
+    },
+    {
+      "slot_start": "2026-01-16T11:00:00+00:00",
+      "operating_mode": "observe",
+      "ask": "none",
+      "charge_window_fraction": 0.0,
+      "charge_current_a": null,
+      "export_kw": 0.0,
+      "hold_state": "not_held",
+      "import_rate": 0.245,
+      "export_rate": 0.15,
+      "event_rate": null,
+      "native_mode": null
+    },
+    {
+      "slot_start": "2026-01-16T10:30:00+00:00",
+      "operating_mode": "optimise",
+      "ask": "none",
+      "charge_window_fraction": 0.0,
+      "charge_current_a": null,
+      "export_kw": 0.0,
+      "hold_state": "not_held",
+      "import_rate": 0.245,
+      "export_rate": 0.15,
+      "event_rate": null,
+      "native_mode": null
+    },
+    {
+      "slot_start": "2026-01-16T10:00:00+00:00",
+      "operating_mode": "optimise",
+      "ask": "none",
+      "charge_window_fraction": 0.0,
+      "charge_current_a": null,
+      "export_kw": 0.0,
+      "hold_state": "not_held",
+      "import_rate": 0.245,
+      "export_rate": 0.15,
+      "event_rate": null,
+      "native_mode": null
+    },
+    {
+      "slot_start": "2026-01-16T09:30:00+00:00",
+      "operating_mode": "optimise",
+      "ask": "none",
+      "charge_window_fraction": 0.0,
+      "charge_current_a": null,
+      "export_kw": 0.0,
+      "hold_state": "not_held",
+      "import_rate": 0.245,
+      "export_rate": 0.15,
+      "event_rate": null,
+      "native_mode": null
+    },
+    {
+      "slot_start": "2026-01-16T09:00:00+00:00",
+      "operating_mode": "optimise",
+      "ask": "export",
+      "charge_window_fraction": 0.0,
+      "charge_current_a": 24.0,
+      "export_kw": 2.5,
+      "hold_state": "not_held",
+      "import_rate": 0.245,
+      "export_rate": 0.15,
+      "event_rate": 0.4,
+      "native_mode": null
+    },
+    {
+      "slot_start": "2026-01-16T08:30:00+00:00",
+      "operating_mode": "optimise",
+      "ask": "export",
+      "charge_window_fraction": 0.0,
+      "charge_current_a": 24.0,
+      "export_kw": 2.5,
+      "hold_state": "not_held",
+      "import_rate": 0.245,
+      "export_rate": 0.15,
+      "event_rate": 0.4,
+      "native_mode": null
+    },
+    {
+      "slot_start": "2026-01-16T08:00:00+00:00",
+      "operating_mode": "optimise",
+      "ask": "none",
+      "charge_window_fraction": 0.0,
+      "charge_current_a": null,
+      "export_kw": 0.0,
+      "hold_state": "not_held",
+      "import_rate": 0.245,
+      "export_rate": 0.15,
+      "event_rate": null,
+      "native_mode": null
+    },
+    {
+      "slot_start": "2026-01-16T07:30:00+00:00",
+      "operating_mode": "optimise",
+      "ask": "none",
+      "charge_window_fraction": 0.0,
+      "charge_current_a": null,
+      "export_kw": 0.0,
+      "hold_state": "not_held",
+      "import_rate": 0.245,
+      "export_rate": 0.15,
+      "event_rate": null,
+      "native_mode": null
+    },
+    {
+      "slot_start": "2026-01-16T07:00:00+00:00",
+      "operating_mode": "optimise",
+      "ask": "none",
+      "charge_window_fraction": 0.0,
+      "charge_current_a": null,
+      "export_kw": 0.0,
+      "hold_state": "not_held",
+      "import_rate": 0.245,
+      "export_rate": 0.15,
+      "event_rate": null,
+      "native_mode": null
+    },
+    {
+      "slot_start": "2026-01-16T06:30:00+00:00",
+      "operating_mode": "optimise",
+      "ask": "none",
+      "charge_window_fraction": 0.0,
+      "charge_current_a": null,
+      "export_kw": 0.0,
+      "hold_state": "not_held",
+      "import_rate": 0.245,
+      "export_rate": 0.15,
+      "event_rate": null,
+      "native_mode": null
+    },
+    {
+      "slot_start": "2026-01-16T06:00:00+00:00",
+      "operating_mode": "optimise",
+      "ask": "none",
+      "charge_window_fraction": 0.0,
+      "charge_current_a": null,
+      "export_kw": 0.0,
+      "hold_state": "not_held",
+      "import_rate": 0.245,
+      "export_rate": 0.15,
+      "event_rate": null,
+      "native_mode": null
+    },
+    {
+      "slot_start": "2026-01-16T05:30:00+00:00",
+      "operating_mode": "optimise",
+      "ask": "none",
+      "charge_window_fraction": 0.0,
+      "charge_current_a": null,
+      "export_kw": 0.0,
+      "hold_state": "not_held",
+      "import_rate": 0.245,
+      "export_rate": 0.15,
+      "event_rate": null,
+      "native_mode": null
+    },
+    {
+      "slot_start": "2026-01-16T05:00:00+00:00",
+      "operating_mode": "optimise",
+      "ask": "hold",
+      "charge_window_fraction": 0.0,
+      "charge_current_a": 24.0,
+      "export_kw": 0.0,
+      "hold_state": "held",
+      "import_rate": 0.245,
+      "export_rate": 0.15,
+      "event_rate": null,
+      "native_mode": null
+    },
+    {
+      "slot_start": "2026-01-16T04:30:00+00:00",
+      "operating_mode": "optimise",
+      "ask": "charge",
+      "charge_window_fraction": 0.5,
+      "charge_current_a": 24.0,
+      "export_kw": 0.0,
+      "hold_state": "held",
+      "import_rate": 0.075,
+      "export_rate": 0.15,
+      "event_rate": null,
+      "native_mode": null
+    },
+    {
+      "slot_start": "2026-01-16T04:00:00+00:00",
+      "operating_mode": "optimise",
+      "ask": "charge",
+      "charge_window_fraction": 1.0,
+      "charge_current_a": 24.0,
+      "export_kw": 0.0,
+      "hold_state": "not_held",
+      "import_rate": 0.075,
+      "export_rate": 0.15,
+      "event_rate": null,
+      "native_mode": null
+    },
+    {
+      "slot_start": "2026-01-16T03:30:00+00:00",
+      "operating_mode": "optimise",
+      "ask": "charge",
+      "charge_window_fraction": 1.0,
+      "charge_current_a": 24.0,
+      "export_kw": 0.0,
+      "hold_state": "not_held",
+      "import_rate": 0.075,
+      "export_rate": 0.15,
+      "event_rate": null,
+      "native_mode": null
+    },
+    {
+      "slot_start": "2026-01-16T03:00:00+00:00",
+      "operating_mode": "optimise",
+      "ask": "charge",
+      "charge_window_fraction": 1.0,
+      "charge_current_a": 24.0,
+      "export_kw": 0.0,
+      "hold_state": "not_held",
+      "import_rate": 0.075,
+      "export_rate": 0.15,
+      "event_rate": null,
+      "native_mode": null
+    },
+    {
+      "slot_start": "2026-01-16T02:30:00+00:00",
+      "operating_mode": "optimise",
+      "ask": "charge_unrecorded",
+      "charge_window_fraction": 1.0,
+      "charge_current_a": null,
+      "export_kw": 0.0,
+      "hold_state": "held",
+      "import_rate": 0.075,
+      "export_rate": 0.15,
+      "event_rate": null,
+      "native_mode": null
+    },
+    {
+      "slot_start": "2026-01-16T02:00:00+00:00",
+      "operating_mode": "optimise",
+      "ask": "charge",
+      "charge_window_fraction": 1.0,
+      "charge_current_a": 24.0,
+      "export_kw": 0.0,
+      "hold_state": "not_held",
+      "import_rate": 0.075,
+      "export_rate": 0.15,
+      "event_rate": null,
+      "native_mode": null
+    },
+    {
+      "slot_start": "2026-01-16T01:30:00+00:00",
+      "operating_mode": "optimise",
+      "ask": "charge",
+      "charge_window_fraction": 1.0,
+      "charge_current_a": 24.0,
+      "export_kw": 0.0,
+      "hold_state": "not_held",
+      "import_rate": 0.075,
+      "export_rate": 0.15,
+      "event_rate": null,
+      "native_mode": null
+    },
+    {
+      "slot_start": "2026-01-16T01:00:00+00:00",
+      "operating_mode": "optimise",
+      "ask": "charge",
+      "charge_window_fraction": 1.0,
+      "charge_current_a": 24.0,
+      "export_kw": 0.0,
+      "hold_state": "not_held",
+      "import_rate": 0.075,
+      "export_rate": 0.15,
+      "event_rate": null,
+      "native_mode": null
+    },
+    {
+      "slot_start": "2026-01-16T00:30:00+00:00",
+      "operating_mode": "optimise",
+      "ask": "charge",
+      "charge_window_fraction": 1.0,
+      "charge_current_a": 24.0,
+      "export_kw": 0.0,
+      "hold_state": "not_held",
+      "import_rate": 0.075,
+      "export_rate": 0.15,
+      "event_rate": null,
+      "native_mode": null
+    },
+    {
+      "slot_start": "2026-01-16T00:00:00+00:00",
+      "operating_mode": "optimise",
+      "ask": "charge",
+      "charge_window_fraction": 1.0,
+      "charge_current_a": 24.0,
+      "export_kw": 0.0,
+      "hold_state": "not_held",
+      "import_rate": 0.075,
+      "export_rate": 0.15,
+      "event_rate": null,
+      "native_mode": null
+    }
+  ],
+  "axle_events": [
+    {
+      "direction": "export",
+      "start": "2026-01-16T08:30:00+00:00",
+      "end": "2026-01-16T09:30:00+00:00",
+      "accepted_at": "2026-01-16T08:05:00+00:00",
+      "committed_kwh": 2.5,
+      "rate_gbp_kwh": 0.4,
+      "cancelled_at": null,
+      "stop_reason": "tripped"
+    }
+  ],
+  "events": [],
+  "soc": [
+    {
+      "at": "2026-01-16T00:00:00+00:00",
+      "planned_pct": 18.2,
+      "actual_pct": 18.2
+    },
+    {
+      "at": "2026-01-16T00:30:00+00:00",
+      "planned_pct": 19.1,
+      "actual_pct": 18.7
+    },
+    {
+      "at": "2026-01-16T01:00:00+00:00",
+      "planned_pct": 20.2,
+      "actual_pct": 19.3
+    },
+    {
+      "at": "2026-01-16T01:30:00+00:00",
+      "planned_pct": 21.4,
+      "actual_pct": 20.1
+    },
+    {
+      "at": "2026-01-16T02:00:00+00:00",
+      "planned_pct": 22.7,
+      "actual_pct": 21.0
+    },
+    {
+      "at": "2026-01-16T02:30:00+00:00",
+      "planned_pct": 24.1,
+      "actual_pct": 21.9
+    },
+    {
+      "at": "2026-01-16T03:00:00+00:00",
+      "planned_pct": 25.6,
+      "actual_pct": 23.0
+    },
+    {
+      "at": "2026-01-16T03:30:00+00:00",
+      "planned_pct": 27.2,
+      "actual_pct": 24.2
+    },
+    {
+      "at": "2026-01-16T04:00:00+00:00",
+      "planned_pct": 28.8,
+      "actual_pct": 25.3
+    },
+    {
+      "at": "2026-01-16T04:30:00+00:00",
+      "planned_pct": 30.3,
+      "actual_pct": 26.4
+    },
+    {
+      "at": "2026-01-16T05:00:00+00:00",
+      "planned_pct": 31.6,
+      "actual_pct": 27.3
+    },
+    {
+      "at": "2026-01-16T05:30:00+00:00",
+      "planned_pct": 31.8,
+      "actual_pct": 27.0
+    },
+    {
+      "at": "2026-01-16T06:00:00+00:00",
+      "planned_pct": 31.6,
+      "actual_pct": 26.4
+    },
+    {
+      "at": "2026-01-16T06:30:00+00:00",
+      "planned_pct": 31.3,
+      "actual_pct": 25.6
+    },
+    {
+      "at": "2026-01-16T07:00:00+00:00",
+      "planned_pct": 31.0,
+      "actual_pct": 24.9
+    },
+    {
+      "at": "2026-01-16T07:30:00+00:00",
+      "planned_pct": 30.8,
+      "actual_pct": 24.3
+    },
+    {
+      "at": "2026-01-16T08:00:00+00:00",
+      "planned_pct": 30.6,
+      "actual_pct": 23.6
+    },
+    {
+      "at": "2026-01-16T08:30:00+00:00",
+      "planned_pct": 30.5,
+      "actual_pct": 23.1
+    },
+    {
+      "at": "2026-01-16T09:00:00+00:00",
+      "planned_pct": 30.4,
+      "actual_pct": 22.6
+    },
+    {
+      "at": "2026-01-16T09:30:00+00:00",
+      "planned_pct": 30.4,
+      "actual_pct": 22.1
+    },
+    {
+      "at": "2026-01-16T10:00:00+00:00",
+      "planned_pct": 30.3,
+      "actual_pct": 21.6
+    },
+    {
+      "at": "2026-01-16T10:30:00+00:00",
+      "planned_pct": 30.2,
+      "actual_pct": 21.1
+    },
+    {
+      "at": "2026-01-16T11:00:00+00:00",
+      "planned_pct": 30.0,
+      "actual_pct": 20.4
+    },
+    {
+      "at": "2026-01-16T11:30:00+00:00",
+      "planned_pct": 29.9,
+      "actual_pct": 19.9
+    }
+  ]
+}

@@ -1,8 +1,11 @@
 """Contract v4 intake is display-only and rejected snapshots have no side effects."""
 
+import asyncio
 import json
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -19,14 +22,19 @@ from ha_spark.api.contract import (
     link_view,
     plan_summary,
     snapshot_acceptable,
+    version_refusal,
 )
 from ha_spark.api.server import AppState, build_app
 from ha_spark.authority import AuthorityStore, load_authority
 from ha_spark.config import Settings
 from ha_spark.devices.execution import execution_context
+from ha_spark.energy.activity import ActivityRecorder
+from ha_spark.energy.native_export_notices import notify_export_transitions
 from ha_spark.energy.topology import Topology
 from ha_spark.energy.topology_record import LoadedTopology
 from ha_spark.integration_discovery import IntegrationDiscovery
+from tests.test_activity_recorder import event, rows
+from tests.test_export_notices_native import FakeRest
 
 FIXTURES = Path(__file__).parent / "fixtures" / "contract"
 NOW = datetime(2026, 10, 24, 12, tzinfo=UTC)
@@ -143,9 +151,41 @@ def test_flexibility_events_never_changes_snapshot_acceptance(client, state, cha
 
 def test_shared_versions():
     contract = fixture("contract")
-    assert API_VERSION == contract["api_version"] == 6
+    assert API_VERSION == contract["api_version"] == 7
     assert sorted(SUPPORTED_API_VERSIONS) == contract["supported_api_versions"] == [
-        1, 2, 3, 4, 5, 6]
+        1, 2, 3, 4, 5, 6, 7]
+
+
+def test_v3_refusal_envelope_is_backward_compatible() -> None:
+    # The add-on emits a refusal at its own API version; it does not read refusals.
+    legacy = fixture("version_refusal_v3")
+    current = version_refusal()
+    assert current.keys() == legacy.keys()
+    assert legacy["api_version"] == 3
+    assert current["release_version"] == legacy["release_version"]
+    assert legacy["supported_api_versions"] == sorted(
+        version for version in SUPPORTED_API_VERSIONS if version <= legacy["api_version"]
+    )
+
+
+@pytest.mark.usefixtures("retired_addon")
+@pytest.mark.parametrize("version", [6, 7])
+def test_v7_evidence_options_round_trip(client, state, version):
+    body = fixture("site_snapshot_v4_max")
+    raw = fixture("site_snapshot_v7")["evidence"]
+    body.update(api_version=version, evidence=raw)
+    assert post(client, body).status_code == 200
+    v4 = state.integration_link.v4
+    if version == 7:
+        assert v4.evidence.model_dump(exclude_unset=True) == raw
+        view = link_view(state.integration_link, NOW)["evidence"]
+        assert set(view) == {
+            "ev_status", "ev_plug", "ev_power", "dispatch_grid_power", "live_dispatch",
+            "adjusted_rate",
+        }
+        assert "entity_id" not in str(view)
+    else:
+        assert v4.evidence is None and v4.evidence_reason == "invalid_evidence"
 
 
 @pytest.mark.parametrize(("version", "value", "expected"), [
@@ -204,6 +244,171 @@ def test_rejected_snapshot_changes_nothing(client, state, monkeypatch, version, 
     assert state.integration_link is before
     assert execution_context().limits_record is limits
     assert link_view(before, NOW + timedelta(seconds=91))["state"] == "unreachable"
+
+
+@pytest.mark.usefixtures("retired_addon")
+def test_activity_only_captures_mode_differences_at_accepted_receipt(
+    client, state, monkeypatch,
+):
+    received_at = NOW + timedelta(seconds=3)
+    monkeypatch.setattr(server, "_heartbeat_now", lambda: received_at)
+    capture = ActivityRecorder(state.settings.db_path, lambda: state.settings)
+    state.activity = capture
+    body = fixture("site_snapshot_v4_max") | {"export": []}  # Exercise mode capture alone.
+    authority = body["authority"] | {"mode": "observe", "manual_session": None}
+    epoch = authority["epoch"]
+
+    def snapshot(**updates):
+        return body | {"authority": authority | updates}
+
+    assert post(client, snapshot()).status_code == 200
+    non_change = snapshot(epoch=epoch + 1, manual_session={
+        "deadline": None, "return_to": "observe", "keep_protection": False,
+    })
+    assert post(client, non_change).status_code == 200
+    for store_state in ("unknown", "save_failed"):
+        assert post(client, snapshot(epoch=epoch + 1, mode="protect",
+                                     store_state=store_state)).status_code == 200
+    assert post(client, snapshot(mode="optimise") | {"authority_owner": "addon"}).status_code == 200
+    assert post(client, snapshot(mode="optimise")).status_code == 400  # epoch went back
+    candidate = snapshot(epoch=epoch + 2, mode="optimise")
+    assert post(client, candidate | {"sent_at": (NOW - timedelta(seconds=20)).isoformat()}
+                ).status_code == 400
+    assert post(client, candidate | {"site_id": OTHER_SITE}).status_code == 400
+    assert post(client, candidate | {"api_version": 99}).status_code == 409
+    assert capture._queue.empty()
+
+    state.activity = None
+    without = post(client, candidate)
+    assert without.status_code == 200
+    state.activity = capture
+    with_capture = post(client, candidate)
+    assert with_capture.status_code == 200 and with_capture.json() == without.json()
+    assert post(client, candidate).status_code == 200
+    assert post(client, snapshot(mode="protect", store_identity="new_store")).status_code == 200
+
+    client.portal.call(capture.start)
+    client.portal.call(capture.stop)
+    [(stamp, code, _, text, fields)] = rows(state.settings.db_path)
+    assert datetime.fromisoformat(stamp) == received_at
+    assert (code, text) == ("optimise", "Mode change")
+    assert json.loads(fields) == {"from": "observe", "to": "optimise",
+                                  "requester": "unknown", "seen": True}
+
+
+@pytest.mark.usefixtures("retired_addon")
+def test_activity_capture_failure_leaves_heartbeat_reply_unchanged(
+    client, state, monkeypatch, caplog,
+):
+    body = fixture("site_snapshot_v4_max")
+    capture = ActivityRecorder(state.settings.db_path, lambda: state.settings)
+    state.activity = capture
+    assert post(client, body).status_code == 200
+    authority = body["authority"]
+    changed = body | {"authority": authority | {"mode": "protect", "epoch": authority["epoch"] + 1}}
+    monkeypatch.setattr(capture, "put", Mock(side_effect=RuntimeError("activity_failure_canary")))
+    with_failure = post(client, changed)
+    state.activity = None
+    without = post(client, changed)
+    assert with_failure.status_code == without.status_code == 200
+    assert with_failure.json() == without.json()
+    assert "Activity capture failed" in caplog.messages
+    assert "activity_failure_canary" not in caplog.text
+
+
+@pytest.mark.usefixtures("retired_addon")
+def test_export_capture_precedes_notice_and_deduplicates_receipts(client, state, monkeypatch):
+    state.settings = state.settings.model_copy(update={"notify_service": "test_service"})
+    body = fixture("site_snapshot_v4_max")
+    body["authority"]["store_state"] = "save_failed"
+    transitions = [row for entry in body["export"] for row in entry["transitions"]]
+    transitions[7]["kind"] = "unverified"
+    for i, row in enumerate(transitions):
+        row["at"] = (NOW - timedelta(seconds=2) + timedelta(microseconds=i)).isoformat()
+    expected = {f"export:{row['id']}": row for row in transitions}
+    capture = ActivityRecorder(state.settings.db_path, lambda: state.settings)
+    state.activity = capture
+    put = Mock(wraps=capture.put)
+    monkeypatch.setattr(capture, "put", put)
+    rejected = post(client, body | {"api_version": 99})
+    assert rejected.status_code == 409
+    assert post(client, body | {"authority_owner": "addon"}).status_code == 200
+    put.assert_not_called()
+    assert post(client, body).status_code == 200
+    assert put.call_count == len(expected)
+    assert state.acknowledged_exports == set()
+    rest = FakeRest(failures=1)
+    notice_pass = partial(notify_export_transitions, state.settings, rest, state.integration_link,
+                          acknowledged=state.acknowledged_exports,
+                          planned_for=lambda _: (None, None))
+    client.portal.call(notice_pass)
+    assert not state.acknowledged_exports and rest.failures == 0
+    assert post(client, body).status_code == 200
+    assert put.call_count == len(expected)
+    client.portal.call(capture.start)
+    client.portal.call(capture.stop)
+    recorded = rows(state.settings.db_path)
+    assert len(recorded) == len(expected)
+    for at, code, source, text, fields in recorded:
+        row = expected[source]
+        assert datetime.fromisoformat(at) == datetime.fromisoformat(row["at"])
+        assert (code, text) == (row["kind"], "Export")
+        assert json.loads(fields) == {"code": code, "window": {
+            key: row["event"][key] for key in ("start", "end")
+        }}
+    restarted = ActivityRecorder(state.settings.db_path, lambda: state.settings)
+    state.activity = restarted
+    assert post(client, body).status_code == 200
+    client.portal.call(restarted.start)
+    client.portal.call(restarted.stop)
+    assert rows(state.settings.db_path) == recorded
+    client.portal.call(notice_pass)
+    assert state.acknowledged_exports == {row["id"] for row in transitions}
+
+
+@pytest.mark.usefixtures("retired_addon")
+@pytest.mark.parametrize("failure", ["raises", "full", "blocked", "directory"])
+def test_export_capture_cannot_change_heartbeat_or_acknowledgements(
+    client, state, tmp_path, monkeypatch, failure,
+):
+    body = fixture("site_snapshot_v4_max")
+    transition = body["export"][0]["transitions"][0]
+    # An already acknowledged transition stays acknowledged, even on the recorder's first receipt.
+    state.acknowledged_exports.add(transition["id"])
+    before = post(client, body)
+    assert before.status_code == 200
+    assert before.json()["export_acks"] == [transition["id"]]
+    path = tmp_path if failure == "directory" else tmp_path / "activity.db"
+    capture = ActivityRecorder(str(path), lambda: state.settings)
+    state.activity = capture
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def blocked(_):
+        entered.set()
+        await release.wait()
+
+    if failure == "raises":
+        monkeypatch.setattr(capture, "put", Mock(side_effect=RuntimeError("capture_canary")))
+    elif failure == "blocked":
+        monkeypatch.setattr(capture, "_write", blocked)
+        capture.put(event("blocked"))
+        client.portal.call(capture.start)
+        client.portal.call(partial(asyncio.wait_for, entered.wait(), timeout=2))
+    elif failure == "full":
+        for i in range(capture._queue.maxsize):
+            capture.put(event(f"full:{i}"))
+        assert capture._queue.full()
+    else:
+        client.portal.call(capture.start)
+    try:
+        after = post(client, body)
+        assert (after.status_code, after.json()) == (before.status_code, before.json())
+        assert state.acknowledged_exports == {transition["id"]}
+        if failure == "blocked":
+            assert not release.is_set() and capture._queue.qsize() == 64
+    finally:
+        client.portal.call(release.set)
+        client.portal.call(capture.stop)
 
 
 def test_equal_timestamp_is_accepted(client):

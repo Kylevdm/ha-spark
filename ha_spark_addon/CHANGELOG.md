@@ -1,5 +1,108 @@
 # Changelog
 
+## 0.48.0
+
+- **Replan says what happened (#639).** The Plan screen's Replan button now shows a result card: applied and read back, computed only (in Observe, so nothing was written), combined with a request already queued, still pending (reload the plan rather than pressing again), or not applied, with the reason in words. The card stays until you dismiss it or replan again. What a replan may write hasn't changed.
+- **Choose how dates are shown (#833).** A new **Date format** in Settings applies to every screen. The default is `16-01-2026`.
+- **Saving a display setting keeps the current plan (#833).** Saving the carbon region used to drop the plan, which paused battery holds until the next half-hour on sites where the add-on controls the inverter. Saving the carbon region, or the new date format and activity retention, now leaves the plan and holds alone.
+- **Plainer wording and a phone menu (#852).** The operating mode, mode changes and fallback charging reasons are in plain words on every screen, and phones get a menu across the top. The Plan chart drops its empty V2L lane, and the Statistics chart explains its data markers.
+- **Why this plan (#853).** The Plan screen explains why the plan was chosen, including limits, reserves and when the battery is forecast to reach minimum SoC. It labels costs as a forecast, and hides SoC-derived figures while the reading isn't trusted. The CLI, chat and read-only API use the same new wording.
+- **A new Home screen (#854).** The app now opens on Home: what ha-spark is doing now and next, the battery's SoC or why it isn't trusted, the integration link on integration-owned sites, and any read-only device with its reason. It refreshes every minute while the tab is visible, greys the plan when nothing is being applied, and never shows a failed status read as current.
+- **Timeline and Ledger views (#855).** Under Why this plan, Timeline links numbered chart markers to their reasons, with times on the household clock. Ledger shows which limits the plan used and why; on phones its chart opens at the current half-hour.
+- **A readable Mode screen (#856).** Operating mode, transitions, holds and fallback charging are explained in plain words. You can end an export supervision with a button and a confirmation, without typing its id.
+- **Battery savings on Home (#857).** See Battery savings and coverage for this week, this month and since the energy ledger began, with estimated Axle earnings and what free sessions were worth. Figures update each half-hour, or sooner after a statistics repair.
+- **A new Activity screen (#858).** See by day what the plan asked for each half-hour, and Axle events. Asks are the plan's intent, not proof of a device write, and any records that can't be read say so.
+- **Activity lists mode changes (#859).** It shows who asked for each change; on integration-owned sites, it shows when the add-on saw it. Recorded events are kept indefinitely unless you set `activity_retention`, for example `90d`.
+- **Activity lists exports, commands and notifications (#860).** It shows export windows, command results and when notifications were sent. Notification titles and messages are not stored.
+- **Compare the overnight plan with what the battery did (#861).** Plan and Activity show the overnight plan's SoC against trusted readings, starting the midnight after you update. Half-hours without both are left blank. On integration-owned sites, Activity's half-hours also show the operating mode when it was recorded.
+- **Upgrading:** update the add-on and the companion integration in either order. Apart from its version number, the integration hasn't changed.
+
+## 0.47.1
+
+- **The first settings save after upgrading no longer copies the retired agent token into the settings rollback copy (#843).** A pre-0.47 pair still holding `agent_api_token` or `agent_exposure` used to be hard-linked into `ha_spark_config.json.prev` and `ha_spark_secrets.json.prev` unchanged. The rollback copies are now written without those keys, keeping every other setting, secret and the previous revision, so crash recovery from them still works.
+- **The API's state and plan report `authority_unknown` when the ownership handover record can't be verified (#844).** On an integration-owned site with a fresh heartbeat, a retirement marker that is missing, unreadable or doesn't match the add-on's store no longer lets `/agent/state`, `/agent/plan` and the matching MCP reads report the integration's operating mode; the mode page, health and CLI views are unchanged.
+
+## 0.47.0
+
+- **Give each API client its own read token (#636).** Use `ha-spark api-client create NAME` to show a token once, `list` to see when each client last authenticated, and `revoke NAME` to remove one client's access without affecting the others. The old shared token is ignored and its token file is removed on upgrade.
+- **The published API is read-only and requires a per-client token (#637).** Port 8098 serves six read operations over REST and MCP, with failed authentication backed off and denials audited without credentials. The port answers exact paths only, without redirects, so MCP clients use `/mcp/`. The agent routes and MCP are no longer served on ingress or the standalone listener.
+- **The add-on docs explain how to reach the read-only API over Tailscale (#641).** They show how to create and revoke per-client tokens, warn that the mapped port remains plain HTTP on the LAN, and distinguish unverified clients from unsupported ones (#280, #281).
+- **API reads serve the daemon’s last plan snapshot (#838).** The plan, state and base-load forecast report when that snapshot was generated, or say they are unavailable before the first plan. Reading the API no longer recomputes a plan or writes planning evidence, and state reports the confirmed authority owner’s operating mode.
+- **Upgrading:** the shared agent token, its token file and the `agent_exposure` setting are retired, and the add-on's ingress and standalone listeners no longer serve `/agent/*` or `/mcp`. Create an API client for each program that reads ha-spark, and reach port 8098 over Tailscale as DOCS.md describes.
+
+## 0.46.5
+
+- **The published API port no longer serves its schema without the token (#830).** With the agent surface published on port 8098, `GET /openapi.json` answered without the bearer token and showed the route list and the current exposure tier (no plan or household data). It now needs the token like every other route on that port, and a test checks that every route there refuses a request without it.
+
+## 0.46.4
+
+- **A wrong-shaped Octopus dispatch reply counts as a failed read (#827).** If Octopus returns valid JSON in an unexpected shape, ha-spark now treats planned dispatches as unreadable and plans with untrusted dispatches, as it does for any other failed read. Before, some shapes raised an error during the planning tick, and others were read as "no dispatches".
+
+## 0.46.3
+
+- **Integration diagnostics flag an unreadable supply guard store (#557).** If the guard's saved state is present but invalid at start, the guard still starts fresh and dormant, and the diagnostics download now shows `store_unreadable: true` instead of saying nothing. One-off `ha-spark` commands also size charge currents from the accepted topology record, as the daemon already does.
+- **Internal cleanups (#556, #598, #739).** Refactors and test gaps with no behaviour change: the native charge-write path, Octopus readers sharing one HTTP client per run, and planner tidy-ups.
+
+## 0.46.2
+
+- **Slow native applies no longer log a false failure (#732).** The add-on reports the result as pending after ten seconds. On its next apply attempt it logs the integration’s outcome as late, or reports the result lost if it is no longer retained. It does not resend the timed-out command.
+- **`ha-spark plan` explains why native SoC is unavailable in a CLI preview (#738).** On integration-owned sites, the preview says that native SoC is only available inside the daemon instead of showing an untrusted 0% and logging an integrity warning. The daemon's plan is unchanged.
+- **MCP statistics reject `at="null"` (#748).** API clients get the same invalid-date error as the CLI and HTTP API instead of today's statistics. Omitting `at` still uses today on the household clock.
+- **Native Solis lifetime energy totals reject implausible spikes (#814).** A single implausibly high reading shows as unavailable without blocking subsequent genuine readings until reload.
+- **Axle event acceptances and stops are saved before acknowledgement (#816).** On integration-owned sites, the add-on saves the acceptances and stop reasons the integration reports before acknowledging them, so a restart before the next recording tick no longer loses them. If the save fails or the database is busy, notices still go through without waiting and the recorder retries on its next tick.
+- **Octopus rate reads reject unexpected page links (#822).** Pagination refuses links that change the requested period or repeat a page, and stops at a 500-page limit.
+
+## 0.46.1
+
+- **The V2L tick uses the integration’s power sensor on integration-owned sites (#764).** It reads the sensor from the topology when exactly one V2L charger is present and has a power sensor. Otherwise it skips the tick without falling back to the add-on setting. Add-on-owned sites still use the add-on setting. If you set the V2L power sensor only in the add-on's settings, set it on the V2L charger in the integration's topology too.
+- **Unreadable data stores report a store failure (#817).** A data store the add-on cannot read no longer looks like empty history.
+- **Octopus reads respect the requested period (#818).** Consumption pagination rejects changed period bounds, and consumption and rate reads drop out-of-window data.
+- **Time zone fallback no longer repeats the configured value in logs (#819).** If the configured time zone is unavailable, ha-spark still falls back to UTC and warns only once per process without logging the configured value.
+- **Axle history ignores leftover legacy export records after cutover (#820).** The recorder rechecks the add-on’s retirement marker before reading or recording a legacy acceptance.
+
+## 0.46.0
+
+- **Late Axle acceptances no longer borrow a newer plan’s commitment (#745).** Event history shows committed energy as unknown when acceptance evidence arrives late, while still capturing the configured rate. Recent trusted supplier reads, once stored, survive add-on restarts, so they can still show that a late-reported event was cancelled.
+- **Octopus meter pulls retry missing half-hours (#746).** If Octopus publishes only part of a day, the pull retries from household midnight on the newest incomplete day in the last seven days, even if that day's final reading is already stored. After a longer gap it still catches up from the newest stored reading. This lets reconciliation pick up late readings without retrying older holes indefinitely.
+- **Hourly statistics follow the household clock through half-hour changes (#761).** In zones such as Australia/Lord_Howe, the short hour now counts just its own half-hour of energy, costs and coverage. The repeated part of an hour is shown separately with its own UTC offset, and hourly coverage in 45-minute-offset zones such as Pacific/Chatham adds up to the day.
+
+## 0.45.2
+
+- **Native Solis lifetime energy totals no longer show false resets (#792).** Zero or backwards readings now show as unavailable instead of making Home Assistant count the inverter’s lifetime energy as new usage after a reconnect. Daily, monthly and yearly totals still reset normally.
+
+## 0.45.1
+
+- **Debug logs no longer show database values (#743).** With `log_level: debug`, the SQLite library logged every statement with the values it read and wrote. Its logger now stays at INFO, like the other noisy libraries, so stored values never reach the add-on log.
+- **Happy Hour read failures say which step failed (#807).** The warning and the **Happy Hour** health row now name the failed step, for example `auth rejected`, `query HTTP 503`, `transport error`, `reply not JSON`, `GraphQL errors (2)`, `reply shape` or `schema drift`. They still never show a token, key, account number or Octopus's reply.
+
+## 0.45.0
+
+- **Booked Happy Hours fill the battery to 100% and keep it full (#809).** A booked Weekend Happy Hour now charges past the target cap to 100%, and when the battery is already full it still arms the hour's charge window so the battery stops discharging and the house runs on free grid import. Once the hour's allowance is used up, the next plan stops holding. The battery can finish a Happy Hour above the target cap, so the next overnight charge shrinks and sunny afternoons have less room for solar. Native Solis sites only; see ADR-0017.
+
+## 0.44.3
+
+- **Booked Weekend Happy Hours get their start baseline (#809).** Plans ran just after each half-hour, so an on-the-hour Happy Hour never had a meter reading in the 10 minutes before it started and bought nothing. The daemon now reads the import meter every minute in the 10 minutes before a known booking, without polling Octopus, and a report from up to an hour before the start can serve as the baseline. Once the hour starts, the latest report must still be at most 10 minutes old.
+- **A dedicated Happy Hour meter (#809).** Set `happy_hour_import_entity` to count Happy Hour import with a different cumulative meter, ideally a fine-resolution one that reports regularly even when unchanged. Blank keeps using `derive_grid_import_entity`, and base-load tracking is unchanged. Health shows each booking's baseline, remaining allowance or failure reason, and the plan log says why a booked hour bought nothing.
+
+## 0.44.2
+
+- **Weekend Happy Hours are read again, for real this time.** 0.44.1 fixed where the token comes from, but Octopus's backend endpoint also accepts the token only without the `JWT` prefix, so reads still failed. ha-spark now sends it the way the Octopus integration does.
+
+## 0.44.1
+
+- **Weekend Happy Hours are read again.** Octopus's backend endpoint stopped offering the token exchange, so every Happy Hour read failed and no booked Happy Hour was planned. ha-spark now gets its Octopus token from the public API, as the other Octopus reads do, and sends only the booking query to the backend endpoint.
+
+## 0.44.0
+
+- **Unavailable protection evidence raises a repair (#801).** On integration-owned sites, Home Assistant names the configured EV or dispatch evidence source and its entity when it stays unavailable or stale for 15 minutes, even when no hold exists. The repair clears when the source reports fresh evidence again or is removed from the integration options.
+- **Manual-refresh Octopus dispatches now update automatically (#802).** On integration-owned sites, ha-spark requests updated dispatches every five minutes while fresh evidence shows the car is plugged in or charging. It also refreshes after a change in charger status or plug state, with at least one minute between requests.
+- **Smart-charge purchases use the integration’s evidence options (#803).** On integration-owned sites, the add-on now checks the same EV and dispatch entities as the integration to verify that the car is drawing before buying battery charge. With dispatch handover enabled, `ha-spark health` warns if no fresh draw source is available. Both components move to API version 7; update them together.
+- **Dispatch holds can use the add-on’s Octopus schedule (#804).** If the Octopus entity hasn’t caught up, the integration can start or extend a hold when its own fresh evidence shows the EV is plugged in or drawing power. A corroborated dispatch also supports an opted-in hold handover; losing the add-on’s schedule does not release the hold early.
+
+## 0.43.2
+
+- **Short smart-charge dispatches now charge the battery (#795).** With dispatch purchase handover on, a purchase needs the car drawing, but the half-hour plan ran before the charger started, so a 30-minute dispatch was never bought and longer ones lost their first half-hour. During a held dispatch the add-on now checks the charger each minute and re-plans once in that half-hour when the car starts drawing.
+
 ## 0.43.1
 
 - **V2L needed notices and faster charging on short nights (#776).** When the battery is forecast to come up more than 1 kWh short, ha-spark notifies you (through `notify_service`) in the three hours before the overnight charge and again in the two hours after it, with the estimated shortfall and when to plug in. On those nights a native site charges at up to the bank's limit, delivering what is still needed within half an hour rather than spreading it over the window. The planner no longer plans on energy from the car: `v2l_budget_kwh` and `v2l_preferred_rate_kw` are retired (a saved value is ignored with a warning), and the Axle top-up request is no longer capped by a budget. Session tallies and the unplug and recharge reminders stay.

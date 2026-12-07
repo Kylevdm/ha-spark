@@ -1,8 +1,7 @@
 """One place the whole plan pipeline runs: gather → schedule → compute.
 
-Every surface that describes "tonight's plan" — the daily scheduler, the CLI,
-the agent tools, the NL copilot and the offline parser — goes through
-``current_plan`` so they all report the *same* plan the daemon applies. Skipping
+The scheduler, CLI, NL copilot and offline parser share ``current_plan``
+when computing a plan. Agent reads serve the daemon's stored run instead. Skipping
 the tariff schedule silently reverts ``compute_plan`` to the fixed two-rate
 provider, so on a ``dynamic``/``octopus_intelligent`` install a caller that
 forgot it would describe a different plan than the one applied (#91). Threading
@@ -11,12 +10,14 @@ the schedule here, once, removes that whole class of drift.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import tzinfo
 
+from ha_spark.api.snapshot_v4 import Evidence
 from ha_spark.config import Settings
 from ha_spark.devices.execution import execution_context
 from ha_spark.energy.models import ChargePlan, LoadForecast, PlannerConfig, PlannerInputs
+from ha_spark.energy.plan_view import PlanWhy, build_plan_why
 from ha_spark.energy.planner import compute_plan
 from ha_spark.energy.soc_integrity import SocMeasurement
 from ha_spark.energy.solar_source import SolarSource
@@ -26,7 +27,6 @@ from ha_spark.energy.topology import MajorLoadObservation, effective_limits
 from ha_spark.energy.topology_record import (
     LimitsSelection,
     LoadedTopology,
-    load_topology_record,
     select_limits,
 )
 from ha_spark.ha.rest import HomeAssistantRest
@@ -51,6 +51,11 @@ class PlanRun:
     tz: tzinfo | None = None
     # Which accepted limits the plan was sized under (#542).
     limits: LimitsSelection = LimitsSelection("legacy")
+    why: PlanWhy = field(init=False)
+
+    def __post_init__(self) -> None:
+        # current_plan constructs the run only after settling the effective limits and preview.
+        object.__setattr__(self, "why", build_plan_why(self.plan, self.tz))
 
 
 @dataclass(frozen=True)
@@ -77,6 +82,9 @@ async def current_plan(
     major_loads: tuple[MajorLoadObservation, ...] | None = None,
     session_cache: SessionCache | None = None,
     dispatch_handover: bool = False,
+    evidence_options: Evidence | None = None,
+    retired: bool | None = None,
+    native_soc_preview: bool = False,
 ) -> PlanRun:
     """Compute tonight's plan under the configured tariff provider.
 
@@ -87,6 +95,7 @@ async def current_plan(
     daemon tick's checked measurement, reused as-is so the plan carries the
     exact observation the loop made (no independent reread). ``source`` is
     the solar source context every plan must state explicitly (#519).
+    ``native_soc_preview`` marks a CLI preview without access to the site snapshot.
 
     ``limits`` is the accepted limits record; omitted, the daemon's in-process
     record (agent previews), else the durable record (CLI). The applied plan
@@ -106,13 +115,14 @@ async def current_plan(
     """
     context = execution_context()
     if limits is None:
-        limits = context.limits_record or load_topology_record(settings)
+        limits = context.limits_in_force(settings)
     if major_loads is None:
         major_loads = context.major_loads
     selection = select_limits(limits, settings)
     sessions = await (session_cache or context.session_cache or SessionCache()).poll(settings)
     inputs, cfg, forecast = await gather_inputs(
         settings, rest, soc=soc, source=source, sessions=sessions,
+        evidence_options=evidence_options, retired=retired, native_soc_preview=native_soc_preview,
     )
     inputs = replace(inputs, dispatch_handover=dispatch_handover)
     schedule = build_schedule(settings, inputs, cfg)

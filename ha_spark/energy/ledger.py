@@ -23,6 +23,7 @@ from types import TracebackType
 
 import aiosqlite
 
+from ha_spark.energy.db_path import db_exists
 from ha_spark.energy.models import ForecastHistoryRecord, ForecastRecord
 
 _SCHEMA = """
@@ -84,6 +85,9 @@ ON CONFLICT(ts, name) DO UPDATE SET value = excluded.value
 """
 
 
+_SIGNAL_HISTORY = "SELECT ts, value FROM signals WHERE name = ? AND ts >= ? ORDER BY ts"
+
+
 def _iso(dt: datetime) -> str:
     return dt.astimezone(UTC).isoformat()
 
@@ -92,7 +96,7 @@ async def read_forecast_history(
     db_path: str, since: date, until: date,
 ) -> list[ForecastHistoryRecord]:
     """Read forecast revisions without creating the database or its schema."""
-    if not await asyncio.to_thread(Path(db_path).exists):
+    if not await asyncio.to_thread(db_exists, db_path):
         return []
     path = await asyncio.to_thread(Path(db_path).resolve)
     async with aiosqlite.connect(path.as_uri() + "?mode=ro", uri=True) as db:
@@ -154,6 +158,35 @@ async def read_forecast_history(
         except (TypeError, ValueError, OverflowError):
             continue
     return result
+
+
+async def read_signal_history(
+    db_path: str, name: str, since: datetime,
+) -> list[tuple[datetime, float]]:
+    """Read recorded signals without creating or migrating any schema."""
+    try:
+        if not await asyncio.to_thread(db_exists, db_path):
+            return []
+        path = await asyncio.to_thread(Path(db_path).resolve)
+        async with aiosqlite.connect(path.as_uri() + "?mode=ro", uri=True) as db:
+            async with db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'signals'"
+            ) as cursor:
+                if await cursor.fetchone() is None:
+                    return []
+            async with db.execute(_SIGNAL_HISTORY, (name, _iso(since))) as cursor:
+                rows = await cursor.fetchall()
+    except (aiosqlite.Error, OSError, ValueError):
+        return []
+    samples = []
+    for raw_ts, raw_value in rows:
+        try:
+            ts, value = datetime.fromisoformat(raw_ts), float(raw_value)
+            if ts.tzinfo is not None and math.isfinite(value):
+                samples.append((ts.astimezone(UTC), value))
+        except (TypeError, ValueError, OverflowError):
+            continue
+    return samples
 
 
 class ForecastLedger:
@@ -282,8 +315,7 @@ class ForecastLedger:
     async def signal_history(self, name: str, since: datetime) -> list[tuple[datetime, float]]:
         """Recorded ``(ts, value)`` samples for ``name`` since ``since``, oldest first."""
         cursor = await self._conn.execute(
-            "SELECT ts, value FROM signals WHERE name = ? AND ts >= ? ORDER BY ts",
-            (name, _iso(since)),
+            _SIGNAL_HISTORY, (name, _iso(since)),
         )
         rows = await cursor.fetchall()
         return [(datetime.fromisoformat(ts), float(value)) for ts, value in rows]

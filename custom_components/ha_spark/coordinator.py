@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant, State, callback
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_call_later
@@ -49,6 +49,27 @@ if TYPE_CHECKING:
     from .solcast_coordinator import SolcastCoordinator
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def power_reading(state: State) -> tuple[float, str] | None:
+    """A finite W or kW power state as (value, unit), unconverted; else None."""
+    try:
+        value = float(state.state)
+        unit = state.attributes.get("unit_of_measurement")
+        if isfinite(value) and unit in ("W", "kW"):
+            return value, unit
+    except (ValueError, TypeError, OverflowError):
+        pass
+    return None
+
+
+def power_w(state: State) -> float | None:
+    """A W or kW power state as signed watts; None unless a finite W/kW number."""
+    reading = power_reading(state)
+    if reading is None:
+        return None
+    value, unit = reading
+    return value * 1000 if unit == "kW" else value
 
 
 class SparkCoordinator(CommandDispatch, ExportSupervisor, DataUpdateCoordinator[bool]):
@@ -125,6 +146,11 @@ class SparkCoordinator(CommandDispatch, ExportSupervisor, DataUpdateCoordinator[
         self.command_consumer: CommandConsumer | None = None
         self._command_fetching = False
         self._command_queued = False
+
+    @property
+    def running(self) -> bool:
+        """False from the moment unload or shutdown begins; write paths fence on it."""
+        return self._running
 
     def _devices_validated(self) -> bool:
         """Every inverter of the current topology, matched against current probe evidence."""
@@ -254,13 +280,10 @@ class SparkCoordinator(CommandDispatch, ExportSupervisor, DataUpdateCoordinator[
                 reported = None
                 if state is not None:
                     reported = state.last_reported.astimezone(UTC).isoformat()
-                    try:
-                        value = float(state.state)
-                        unit = state.attributes.get("unit_of_measurement")
-                        if isfinite(value) and value >= 0 and unit in ("W", "kW"):
-                            draw = value / 1000 if unit == "W" else value
-                    except (ValueError, TypeError, OverflowError):
-                        pass
+                    power = power_reading(state)
+                    # A major load's draw is never negative; kW passes through unconverted.
+                    if power is not None and power[0] >= 0:
+                        draw = power[0] / 1000 if power[1] == "W" else power[0]
                 readings.append({"id": load.id, "draw_kw": draw, "reported_at": reported})
         return block, readings
 
@@ -300,7 +323,8 @@ class SparkCoordinator(CommandDispatch, ExportSupervisor, DataUpdateCoordinator[
 
     def _ownership_snapshot(self, snapshot: dict[str, object]) -> None:
         """Project local validation without granting hardware permission."""
-        if not isinstance(snapshot["api_version"], int) or snapshot["api_version"] < 4:
+        version = snapshot["api_version"]
+        if not isinstance(version, int) or version < 4:
             return
         owner = self.ownership.owner if self.ownership.verified else "pending_integration"
         snapshot["authority_owner"] = owner
@@ -362,6 +386,12 @@ class SparkCoordinator(CommandDispatch, ExportSupervisor, DataUpdateCoordinator[
                 if isinstance(source, dict):
                     source.update(validity=result.validity, age_s=result.age_s,
                                   via_sibling=result.via_sibling)
+            if version >= 7:
+                sources.update(
+                    dispatch_grid_invert=evidence.dispatch_grid_invert,
+                    ev_liveness_entity=evidence.ev_liveness_entity,
+                    dispatch_liveness_entity=evidence.dispatch_liveness_entity,
+                )
             snapshot["evidence"] = sources
         snapshot["banks"] = self.soc.snapshot()
         try:
@@ -435,9 +465,14 @@ class SparkCoordinator(CommandDispatch, ExportSupervisor, DataUpdateCoordinator[
                     except (KeyError, ValueError):
                         result = PollResult(Outcome.MALFORMED)
                     else:
-                        result = await async_poll(
-                            session, url=url, token=data["auth_token"], snapshot=snapshot,
-                        )
+                        if not self.ownership.verified:
+                            # Ownership may have changed while the first attempt was out.
+                            result = PollResult(Outcome.MALFORMED)
+                        else:
+                            self._ownership_snapshot(snapshot)
+                            result = await async_poll(
+                                session, url=url, token=data["auth_token"], snapshot=snapshot,
+                            )
                     envelope = result.envelope or envelope
                 if result.outcome is Outcome.VERSION_REFUSED:
                     result = PollResult(Outcome.VERSION_SKEW, envelope=envelope)

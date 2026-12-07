@@ -8,7 +8,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
+from ha_spark.api.server import AppState, build_app
 from ha_spark.authority import Transition
 from ha_spark.config import ConfigError, Settings, field_metadata
 from ha_spark.devices.execution import execution_context
@@ -58,6 +60,47 @@ def test_load_overlays_options_and_can_skip_validation(service, monkeypatch):
     settings = fresh.load(validate=False)
     assert settings.inverter_power_switch_entity == "select.old"
     assert fresh.settings is settings
+
+
+def test_date_format_save_and_reload(service):
+    assert service.settings.date_format == "dmy_dash"
+    revision = service.revision + 1
+    result = save(service, {"date_format": "long"})
+    assert result == {"revision": revision, "changed": ["date_format"], "status": "live"}
+    assert service.settings.date_format == "long"
+    fresh = SettingsService(service.options_path, data_dir=service.data_dir)
+    assert fresh.load().date_format == "long"
+    assert fresh.read_view()["settings"]["date_format"] == "long"
+
+
+def test_activity_retention_ingress_save_and_export_import(service, caplog):
+    replans = []
+    service.request_replan = lambda: replans.append(service.settings)
+    generation = execution_context().config_generation
+    state = AppState(service.settings, service.options_path, settings_service=service)
+    app = build_app(state, ingress_peer="testclient")
+    with TestClient(app, headers={"X-Remote-User-Id": "owner",
+                                  "X-HA-Spark-Request": "config"}) as client:
+        def post(value):
+            return client.post("/api/config", json={"expected_revision": service.revision,
+                                                    "changes": {"activity_retention": value}})
+
+        bad = post("retention_value_canary")
+        assert bad.status_code == 400
+        assert "activity_retention" in bad.text
+        assert "retention_value_canary" not in bad.text + caplog.text
+        response = post("6m")
+        assert response.status_code == 200
+        assert response.json()["changed"] == ["activity_retention"]
+        assert state.settings.activity_retention == "6m"
+        exported = service.export()
+        assert exported["activity_retention"] == "6m"
+        assert post("").status_code == 200
+        assert state.settings.activity_retention is None
+    assert not replans
+    assert execution_context().config_generation == generation
+    service.import_document(exported, service.revision, "import")
+    assert state.settings.activity_retention == "6m"
 
 
 @pytest.mark.parametrize("region", [*range(1, 18), None])
@@ -220,7 +263,8 @@ def test_restart_save_is_all_or_nothing_and_applies_after_restart(service):
     snapshot = service.settings
     generation = execution_context().config_generation
     result = save(service, {
-        "agent_api_token": "replacement-secret",
+        "axle_api_key": "replacement-secret",
+        "agent_expose_port": True,
         "solis_modbus_slave": 2,
         "inverter_power_switch_entity": "select.new",
     })
@@ -229,8 +273,9 @@ def test_restart_save_is_all_or_nothing_and_applies_after_restart(service):
     assert execution_context().config_generation == generation
     view = service.read_view()
     assert view["status"] == "pending_restart"
-    assert view["pending_restart_fields"] == ["agent_api_token", "solis_modbus_slave"]
-    assert view["settings"]["agent_api_token"] == {"secret": True, "set": False}
+    assert view["pending_restart_fields"] == ["agent_expose_port", "solis_modbus_slave"]
+    assert view["settings"]["axle_api_key"] == {"secret": True, "set": False}
+    assert "agent_api_token" not in view["settings"]
     assert "replacement-secret" not in json.dumps(view)
 
     assert save(service, {"min_soc": 25})["status"] == "pending_restart"
@@ -238,7 +283,9 @@ def test_restart_save_is_all_or_nothing_and_applies_after_restart(service):
     assert execution_context().config_generation == generation
     fresh = SettingsService(service.options_path, data_dir=service.data_dir)
     fresh.load(writable=True)
-    assert fresh.settings.agent_api_token == "replacement-secret"
+    assert fresh.settings.axle_api_key == "replacement-secret"
+    assert "agent_api_token" not in fresh.read_view()["settings"]
+    assert fresh.settings.agent_expose_port is True
     assert fresh.settings.solis_modbus_slave == 2
     assert fresh.settings.inverter_power_switch_entity == "select.new"
     assert fresh.settings.min_soc == 25
@@ -341,7 +388,6 @@ def test_pending_marker_write_failure_refuses_save(service, monkeypatch):
 
 
 @pytest.mark.parametrize("field,value", [
-    ("agent_api_token", "replacement-secret"),
     ("agent_expose_port", True),
     ("agent_surface", "on"),
     ("alphaess_serial", "replacement-serial"),

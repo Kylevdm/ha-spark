@@ -1,7 +1,7 @@
 """Ingress serialises the stored planner view, never recomputing a plan."""
 
 import json
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 from unittest.mock import Mock
 from zoneinfo import ZoneInfo
@@ -10,12 +10,14 @@ import pytest
 from fastapi.testclient import TestClient
 
 from ha_spark.api.server import INGRESS_PROXY_IP, build_app
+from ha_spark.api.status_view import SocProjection
 from ha_spark.energy.models import FreeSession, LoadForecast, PlannerInputs
 from ha_spark.energy.plan_run import PlanRun, StoredPlanRun
+from ha_spark.energy.plan_view import _SOC_MASKED
 from ha_spark.energy.planner import compute_plan
 from ha_spark.energy.soc_integrity import SocMeasurement, SocStatus
 from ha_spark.energy.tariff import apply_import_overlay, fixed_schedule
-from tests.api_helpers import owner_client
+from tests.api_helpers import outside_ingress_client, owner_client
 from tests.test_api import _soc, _state
 from tests.test_planner import cfg
 from tests.test_planner_slots_view import LONDON, slot_inputs
@@ -50,14 +52,17 @@ def test_ingress_timeline_contract_and_household_dst(tmp_path, slots, monkeypatc
     state = _state(tmp_path)
     record = stored_run(slots=slots)
     state.set_plan(record.run.plan, record)
+    # The daemon publishes the tick's observation verdict with the plan.
+    state.soc_observation_ok = True
     with owner_client(state) as client:
         body = client.get("/api/plan").json()
         mode = client.get("/api/health").json()["operating_mode"]
     timeline = body.pop("timeline")
     assert set(timeline) == {
         "model", "operating_mode", "strategy", "headline", "costs", "lines",
-        "horizon_start", "today_start", "slot_minutes", "now", "slots", "soc",
+        "horizon_start", "today_start", "slot_minutes", "now", "slots", "soc", "why",
     }
+    assert timeline["why"] == json.loads(json.dumps(asdict(record.run.why), allow_nan=False))
     assert timeline["model"] == ("slots" if slots else "daily")
     assert timeline["operating_mode"] == mode
     assert timeline["strategy"] == record.run.plan.strategy
@@ -92,15 +97,14 @@ def test_ingress_timeline_contract_and_household_dst(tmp_path, slots, monkeypatc
         ]
     else:
         assert timeline["soc"] is None
-    for kwargs, headers in [({}, {}),
-                            ({"require_token": True, "token": "valid"},
-                             {"Authorization": "Bearer valid"})]:
-        with TestClient(build_app(state, **kwargs)) as client:
-            response = client.get("/api/plan", headers=headers)
-        assert response.json() == body
-        # The existing response's encoding and key order also stay unchanged.
-        with TestClient(build_app(state)) as client:
-            assert response.content == client.get("/api/plan").content
+    with TestClient(build_app(state)) as client:
+        response = client.get("/api/plan")
+    assert response.json() == body
+    # The existing response's encoding and key order also stay unchanged.
+    with TestClient(build_app(state)) as client:
+        assert response.content == client.get("/api/plan").content
+    with outside_ingress_client(state, True) as client:
+        assert client.get("/api/plan").status_code == 404
     with TestClient(build_app(state, ingress_peer=INGRESS_PROXY_IP),
                     client=("192.0.2.1", 50000)) as client:
         assert client.get("/api/plan", headers={
@@ -182,6 +186,9 @@ def test_ingress_timeline_untrusted_soc(tmp_path, slots):
         "min_soc": 20, "capacity_kwh": 26.88,
     }
     assert timeline["costs"] == {"planned": None, "baseline": None, "export_revenue": None}
+    assert timeline["why"]["summary"] == "SoC is not trusted, so the plan's figures are hidden."
+    assert timeline["why"]["soc_reason"] == "SoC read from Home Assistant failed"
+    assert timeline["why"]["forecast_sentence"] is None
     assert timeline["lines"] == [{
         "kind": "warning", "start": None, "end": None, "kwh": None,
         "text": "SoC read from Home Assistant failed",
@@ -194,10 +201,68 @@ def test_ingress_timeline_untrusted_soc(tmp_path, slots):
     assert timeline["soc"] == ([] if slots else None)
 
 
+def test_ingress_plan_masks_a_trusted_plan_when_only_the_observation_is_bad(tmp_path):
+    """The current observation gates /api/plan, as it gates /api/status.
+
+    The plan was computed from a trusted reading and the stored plan and run
+    keep it; the next observation failed, so the payload is masked exactly as
+    a plan made with an untrusted SoC is, and an observation that is ok again
+    unmasks it.
+    """
+    state = _state(tmp_path)
+    record = stored_run()
+    state.set_plan(record.run.plan, record)
+    # The daemon publishes the tick's observation verdict with the plan.
+    state.soc_observation_ok = True
+    state.soc_observation_ok = False
+    state.soc_projection = SocProjection(
+        SocStatus.STALE, None, datetime(2026, 10, 25, 1, 20, tzinfo=UTC),
+    )
+    with owner_client(state) as client:
+        body = client.get("/api/plan").json()
+    timeline = body["timeline"]
+    assert timeline["headline"] == {
+        "soc_now": None, "target_soc": None, "required_kwh": None,
+        "min_soc": 20, "capacity_kwh": 26.88,
+    }
+    assert timeline["costs"] == {"planned": None, "baseline": None, "export_revenue": None}
+    assert timeline["why"]["summary"] == _SOC_MASKED
+    assert timeline["why"]["soc_trusted"] is False
+    # The one-source failure sentence of the current observation, not the plan's.
+    assert timeline["why"]["soc_reason"] == "SoC report is stale"
+    assert timeline["why"]["forecast_sentence"] is None
+    assert timeline["soc"] == []
+    assert timeline["lines"][0] == {
+        "kind": "warning", "start": None, "end": None, "kwh": None,
+        "text": "SoC report is stale",
+    }
+    assert all(slot["actions"] == [] for slot in timeline["slots"])
+    # The legacy sensor payload hides the same SoC-derived states.
+    by_id = {entity["entity_id"]: entity for entity in body["plan"]}
+    for entity_id in (
+        "sensor.ha_spark_charge_needed_kwh", "sensor.ha_spark_target_soc",
+        "sensor.ha_spark_soc_now", "sensor.ha_spark_deficit_kwh",
+        "sensor.ha_spark_planned_cost", "sensor.ha_spark_baseline_cost",
+    ):
+        assert by_id[entity_id]["state"] == "unavailable", entity_id
+    # The stored plan and run are unchanged, and an ok observation unmasks.
+    assert record.run.plan.soc.ok and record.run.plan.view.soc
+    state.soc_observation_ok = True
+    with owner_client(state) as client:
+        unmasked = client.get("/api/plan").json()
+    assert unmasked["timeline"]["why"]["soc_trusted"] is True
+    assert unmasked["timeline"]["headline"]["soc_now"] == 40
+    assert unmasked["timeline"]["soc"]
+    unmasked_by_id = {entity["entity_id"]: entity for entity in unmasked["plan"]}
+    assert unmasked_by_id["sensor.ha_spark_target_soc"]["state"] != "unavailable"
+
+
 def test_ingress_timeline_uses_daemon_authority_mode(tmp_path):
     state = _state(tmp_path)
     record = stored_run()
     state.set_plan(record.run.plan, record)
+    # The daemon publishes the tick's observation verdict with the plan.
+    state.soc_observation_ok = True
     state.executor = Mock()
     state.executor.authority_status.return_value = {"mode": "protect"}
     with owner_client(state) as client:
@@ -216,6 +281,8 @@ def test_timeline_payload_lists_daytime_purchase_and_omits_session_id(tmp_path):
     purchase, = record.run.plan.daytime_purchases
     state = _state(tmp_path)
     state.set_plan(record.run.plan, record)
+    # The daemon publishes the tick's observation verdict with the plan.
+    state.soc_observation_ok = True
     with owner_client(state) as client:
         timeline = client.get("/api/plan").json()["timeline"]
     purchase_line = next(line for line in timeline["lines"] if line["text"] == purchase.reason)
@@ -241,6 +308,8 @@ def test_timeline_observe_suffix_only_on_purchase_lines_and_only_in_observe(tmp_
     purchase, = record.run.plan.daytime_purchases
     state = _state(tmp_path)
     state.set_plan(record.run.plan, record)
+    # The daemon publishes the tick's observation verdict with the plan.
+    state.soc_observation_ok = True
     state.executor = Mock()
     state.executor.authority_status.return_value = {"mode": "observe"}
     with owner_client(state) as client:
@@ -273,6 +342,8 @@ def test_ingress_slots_preserve_remaining_numbers_and_household_offsets(tmp_path
     ), False)
     state = _state(tmp_path)
     state.set_plan(plan, record)
+    # The daemon publishes the tick's observation verdict with the plan.
+    state.soc_observation_ok = True
     with owner_client(state) as client:
         timeline = client.get("/api/plan").json()["timeline"]
     assert timeline["soc"][0] == {"at": now.astimezone(LONDON).isoformat(), "soc_pct": 30}

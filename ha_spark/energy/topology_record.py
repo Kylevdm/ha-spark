@@ -26,7 +26,10 @@ PREVIEW_REASON = "planning across several banks or connections arrives with per-
 UNAVAILABLE_REASON = (
     "Planning limits are unavailable: the accepted topology record cannot be read."
 )
+# Keep the published wording; the refusal applies to any unconfirmed inverter.
 UNCONFIRMED_REASON = "every controllable inverter's limits must be confirmed"
+TOPOLOGY_RECORD_UNAVAILABLE = "topology_record_unavailable"
+TOPOLOGY_SAVE_FAILED = "topology_save_failed"
 
 MAX_RECORD_BYTES = 32 * 1024
 _RECORD = "ha_spark_topology.json"
@@ -95,7 +98,7 @@ def load_topology_record(settings: Settings) -> LoadedTopology:
         )
     except (OSError, ValueError, TypeError, RecursionError):
         if os.path.lexists(parent / _MARKER):
-            return LoadedTopology("unavailable", reason="topology_record_unavailable")
+            return LoadedTopology("unavailable", reason=TOPOLOGY_RECORD_UNAVAILABLE)
         return LoadedTopology()
 
 
@@ -134,7 +137,7 @@ def save_topology_record(
         if len(body) > MAX_RECORD_BYTES:
             raise ValueError
     except (ValidationError, ValueError, TypeError):
-        raise OSError("topology_save_failed") from None
+        raise OSError(TOPOLOGY_SAVE_FAILED) from None
     parent = Path(settings.db_path).parent
     _durable_write(parent / _MARKER, json.dumps({"schema_version": 1}).encode())
     _durable_write(parent / _RECORD, body)
@@ -218,7 +221,7 @@ def select_limits(loaded: LoadedTopology | None, settings: Settings) -> LimitsSe
 
 
 def unconfirmed_limits(loaded: LoadedTopology) -> str | None:
-    """The mode-entry refusal while any controllable inverter's limits are unconfirmed."""
+    """The mode-entry refusal while any inverter's limits are unconfirmed."""
     if loaded.kind == "unavailable":
         return UNAVAILABLE_REASON
     if loaded.topology is not None and any(not i.confirmed for i in loaded.topology.inverters):

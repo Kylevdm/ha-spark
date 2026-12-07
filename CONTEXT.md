@@ -109,20 +109,18 @@ inside one epoch.
 **Car battery (V2L)**:
 A slow refill *source for the house battery*, not a parallel battery. Energy
 flows from the car through the **V2L charger** into the house battery only,
-never directly to house loads or the grid, at up to 3 kW with 1.5 kW preferred.
-Rectifier temperature limits that rate, so it is a calibration setting rather
-than a constant. The car's energy is priced at what it cost to fill plus
-round-trip losses. Its role is peak-shaving: it covers heavy periods the house
-battery can't (winter heat-pump days need about 20 kWh extra). The planner
-doesn't cycle it unless the plan needs it. It is unavailable when unplugged,
-and the planner may *ask* for it by notification but never assumes it. The
-planner never plans below a hard car-SoC floor, which the car's travel needs
-set rather than economics. Cycling wear is accepted. The car has no HA
-integration, so ha-spark does *not* read its SoC. Instead the planner assumes
-a fixed, configurable **V2L budget** while the car is plugged in and never
-plans deeper than that. The car's own V2L discharge cutoff is the hard floor,
-and whether the car needs charging for a long trip stays the owner's decision,
-outside the planner. (Decisions: Q6+Q9+Q11, 2026-07-12.)
+never directly to house loads or the grid. The V2L charge rate is a
+calibration setting because rectifier temperature limits it. The car's
+delivered energy is valued against the configured tariff less conversion
+losses. Its role is peak-shaving: it covers heavy periods the house
+battery can't. ha-spark never
+switches V2L itself. It is unavailable when unplugged, and the planner may
+*ask* for it by notification but never assumes it. The car has no HA
+integration, so ha-spark does *not* read its SoC. Since #776 (0.43.1) the
+planner does not plan on the car's energy: ha-spark tallies each session and
+notifies the owner when the battery is forecast more than 1 kWh short, so
+whether the car is used stays the owner's decision.
+(Decisions: Q6+Q9+Q11, 2026-07-12; amended by #776, 2026-11-25.)
 
 **V2L charger**:
 The rectifier that carries the car's V2L energy into the house battery bank on
@@ -134,11 +132,9 @@ plan never changes.
 _Avoid_: PSU, rectifier (when meaning the role)
 
 **Phone surface**:
-The main way the household talks to ha-spark: Home Assistant's Telegram bot,
-not the terminal. Outbound notifications ("plug in the car") go through HA
-`notify`. Inbound messages arrive as HA telegram events and go through the same
-copilot/ask pipeline under the same rules, so chat can query the plan and add
-validated context facts but never set a setpoint. HA holds the Telegram
+How ha-spark reaches the household's phone: Home Assistant's Telegram bot
+through HA `notify`. Inbound chat is not built: nothing reads HA telegram events yet, and
+Telegram is out of scope for 0.50.0 chat (#621). HA holds the Telegram
 credentials; ha-spark holds none.
 
 **Readiness signal**:
@@ -278,7 +274,8 @@ trusts a computed limit from the integration.
 Which limits a plan and its write path use: `legacy` (the flat settings read as
 one inverter, one bank and one connection with no major loads), `native` (a
 saved topology the live writer can follow), or `native (preview only)` (a saved
-topology that is displayed but does not drive hardware in this phase).
+topology the live writer cannot follow, so it is displayed but drives no
+hardware).
 (Decision: #533, 2026-10-29.)
 
 **Device export bound**:
@@ -577,12 +574,14 @@ has not yet been applied. It is fixed once made. Only an owner's approval on
 ha-spark's own page applies it, and approving it applies it at once. It expires
 unapproved after 15 minutes or when the add-on restarts, and a newer proposal
 from the same agent replaces it.
+Not built; Post-1.0, #640.
 (Decision: #278, 2026-10-12.)
 _Avoid_: pending change, approval token
 
 **Agent-editable setting**:
 A household setting the owner has allowed the product agent to request
 changing. That permission does not itself approve a particular change.
+Not built; Post-1.0, #640.
 
 **Replan request**:
 A request for ha-spark to plan now instead of waiting for the next regular
@@ -685,7 +684,9 @@ The energy a booked Happy Hour can still provide: up to 16 kWh per booking,
 less a fixed 10% margin, the forecast house load for that hour and grid import
 already counted against it. Bookings never share their allowance. An unusable
 cumulative import reading means ordinary tariff prices, not assumed free
-energy. This is distinct from the supply guard's charging allowance.
+energy. When the allowance runs out, the Happy Hour no longer fills or keeps
+the battery full (ADR-0017). This is distinct from the supply guard's charging
+allowance.
 
 **Import-price overlay**:
 The choice of one import-price offer for each slot, over the ordinary tariff.
@@ -695,11 +696,13 @@ session overlay in that slot. A purchase names the winning offer and any offer
 set aside.
 
 **Daytime purchase**:
-A named charge towards the target cap outside the overnight window, with its
-evidence, price and reason. It can use a free session, an explicit dynamic price
-below the overnight price, or a started dispatch half-hour at the off-peak
-rate. The next overnight purchase shrinks by what was bought, not by an
-anticipated session. A purchase inside an EV or dispatch hold on a coarse-hold
+A named charge outside the overnight window, with its evidence, price and
+reason. It can use a free session, an explicit dynamic price below the overnight
+price, or a started dispatch half-hour at the off-peak rate. It charges towards
+the target cap, except that a booked Happy Hour can fill to 100% and keep the
+battery full on free grid import, even with no energy to buy (ADR-0017). The
+next overnight purchase shrinks by the energy the battery gains or keeps, not
+by an anticipated session. A purchase inside an EV or dispatch hold on a coarse-hold
 inverter such as Solis remains a refused diagnostic naming the hold. It adds
 no energy or cost benefit and sends no dated charge window. The one exception
 is a started dispatch purchase under the owner's **hold handover** opt-in. A
@@ -761,6 +764,18 @@ ha-spark's use of it together, not ha-spark alone.
 (Decision: #309, 2026-10-14; amended 2026-10-18 to include Axle earnings.)
 _Avoid_: ha-spark savings, money saved (unqualified)
 
+**Free-session value**:
+Energy imported in Happy Hour and Free Electricity sessions in the period,
+multiplied by the import rate that would otherwise have applied to those slots.
+In code, it is the sum of `free_import_kwh × import_rate` over priced slots.
+Only the battery's extra free import,
+`(free_import_kwh − no_battery_free_import_kwh) × import_rate`, is counted in
+Battery savings, because both costs price free import at zero. Free import the
+house would have drawn anyway contributes to neither cost. Free-session value
+is shown beside Battery savings, never added to them.
+(Decision: #833, 2026-12-03/04.)
+_Avoid_: free savings, extra savings
+
 **Coverage**:
 The share of a span's half-hours that have trustworthy measurements (and, for
 cost figures, captured rates). Statistics always state their coverage;
@@ -786,16 +801,19 @@ ha-spark's own chat on its page: an agent that reads the plan and the
 household's state through the same tools as outside agents, and may record
 household facts, ask for a replan or propose a settings change, as far as the
 owner allows. It never changes a device. Each conversation belongs to one Home
-Assistant user.
-(Decision: #310, 2026-10-14.)
+Assistant user. Not built yet: it ships in 0.50.0 scoped by #621 — Ollama plus
+the offline answer, default `read`, gated replan requests, no proposals, no
+Telegram.
+(Decision: #310, 2026-10-14; 0.50.0 scope: #621, 2026-12-03.)
 _Avoid_: copilot, bot, chat agent
 
 **Chat provider**:
-The language model service the assistant uses: the owner's own Ollama server,
-or an opt-in third-party service the owner chooses. Only one is used at a time.
-Choosing a third-party service sends the conversation and its context out of
-the house.
-(Decision: #310, 2026-10-14.)
+The language model service the assistant uses. As shipped, one remote Ollama
+instance with the deterministic parser as fallback; only one provider is used
+at a time. Chat (0.50.0, #621) keeps that scope. An opt-in OpenAI-compatible
+third-party provider is Post-1.0 (#630); choosing it would send the
+conversation and its context out of the house.
+(Decision: #310, 2026-10-14; 0.50.0 scope: #621, 2026-12-03.)
 _Avoid_: LLM tier, cloud tier
 
 **Offline answer**:

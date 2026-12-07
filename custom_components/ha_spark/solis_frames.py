@@ -47,6 +47,7 @@ class Point:
     state_class: str | None = None
     primary: bool = False
     suffix: str = ""
+    lifetime: bool = False
 
     @property
     def key(self) -> str:
@@ -58,7 +59,7 @@ def _points() -> tuple[Point, ...]:
 
     def add(address: int, name: str, count: int = 1, scale: float = 1,
             kind: str = "u16", unit: str | None = None, primary: bool = False,
-            suffix: str = "") -> None:
+            suffix: str = "", *, lifetime: bool = False) -> None:
         frame = next(f for f in FRAMES if f.address <= address < f.address + f.count)
         classes = {"kWh": "energy", "W": "power", "V": "voltage", "A": "current",
                    "%": "battery"}
@@ -67,30 +68,31 @@ def _points() -> tuple[Point, ...]:
                             None if any(period in name for period in
                                         ("yesterday", "last month", "last year")) else
                             "total_increasing" if unit == "kWh" else
-                            "measurement" if unit else None, primary, suffix))
+                            "measurement" if unit else None, primary, suffix, lifetime=lifetime))
 
-    for address, name in ((33029, "PV total energy"), (33031, "PV month energy"),
-                          (33033, "PV last month energy"), (33037, "PV year energy"),
-                          (33039, "PV last year energy")):
-        add(address, name, 2, kind="u32", unit="kWh", primary=address == 33029)
+    add(33029, "PV total energy", 2, kind="u32", unit="kWh", primary=True, lifetime=True)
+    for address, name in ((33031, "PV month energy"), (33033, "PV last month energy"),
+                          (33037, "PV year energy"), (33039, "PV last year energy")):
+        add(address, name, 2, kind="u32", unit="kWh")
     for address, name in ((33035, "PV today energy"), (33036, "PV yesterday energy")):
         add(address, name, scale=0.1, unit="kWh")
     for index in range(4):
         add(33049 + 2 * index, f"PV{index + 1} voltage", scale=0.1, unit="V")
         add(33050 + 2 * index, f"PV{index + 1} current", scale=0.1, unit="A")
     add(33057, "PV power", 2, kind="s32", unit="W", primary=True)
-    add(33126, "Meter total active energy", 2, 0.001, "u32", "kWh")
+    add(33126, "Meter total active energy", 2, 0.001, "u32", "kWh", lifetime=True)
     add(33128, "Meter voltage", scale=0.1, unit="V")
     add(33129, "Meter current", scale=0.01, unit="A")
     add(33130, "Meter active power", 2, kind="s32", unit="W", primary=True)
     for address, name in ((33161, "Battery charge"), (33165, "Battery discharge"),
                           (33169, "Grid import"), (33173, "Grid export"),
                           (33177, "Consumption")):
-        add(address, f"{name} total energy", 2, kind="u32", unit="kWh", primary=True)
+        add(address, f"{name} total energy", 2, kind="u32", unit="kWh", primary=True,
+            lifetime=True)
         add(address + 2, f"{name} today energy", scale=0.1, unit="kWh")
         add(address + 3, f"{name} yesterday energy", scale=0.1, unit="kWh")
-    add(33186, "AC grid port fed-in energy", 2, kind="u32", unit="kWh")
-    add(33188, "AC grid port consumption energy", 2, kind="u32", unit="kWh")
+    add(33186, "AC grid port fed-in energy", 2, kind="u32", unit="kWh", lifetime=True)
+    add(33188, "AC grid port consumption energy", 2, kind="u32", unit="kWh", lifetime=True)
     add(33133, "Battery voltage", scale=0.1, unit="V", primary=True)
     add(33134, "Battery current", scale=0.1, kind="s16", unit="A")
     add(33135, "Battery direction", kind="direction", primary=True)

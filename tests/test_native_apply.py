@@ -1,10 +1,13 @@
 """Native command application never delegates to a legacy hardware writer."""
 
+import asyncio
+
 import pytest
 
 from ha_spark.api.commands import CommandQueue, CommandResult
 from ha_spark.api.native_apply import NativeApply, result_lines
 from ha_spark.devices.outcomes import ActionOutcome
+from ha_spark.energy.plan_view import build_plan_why
 
 
 @pytest.mark.parametrize(("outcome", "expected"), [
@@ -34,7 +37,8 @@ async def test_timeout_does_not_stack_apply(monkeypatch):
     lines = await apply.send([
         {"kind": "export", "inverter_id": "inverter", "request": "none"},
     ], epoch=2)
-    assert all(line.outcome == ActionOutcome.FAILED for line in lines)
+    assert all(line.outcome == ActionOutcome.BLOCKED for line in lines)
+    assert lines == ["[PENDING] native action: result pending"]
     assert len(queue.pending) == 1
     lines = await apply.send([], epoch=3)
     assert all("apply pending" in line for line in lines)
@@ -102,8 +106,105 @@ def test_per_intent_length_mismatch_is_failure():
     assert len(result_lines(result, 2)) == 2
 
 
-def test_no_result_is_failure():
-    assert result_lines(None, 1)[0].outcome == ActionOutcome.FAILED
+@pytest.mark.parametrize("result", [
+    None, CommandResult(session_id="session", sequence=1, outcome="pending"),
+])
+def test_no_result_is_pending(result):
+    [line] = result_lines(result, 1)
+    assert line == "[PENDING] native action: result pending"
+    assert line.outcome == ActionOutcome.BLOCKED
+
+
+async def test_result_within_wait_is_not_logged_as_late(monkeypatch, caplog):
+    from ha_spark.api.commands import FetchRequest
+
+    queue = CommandQueue("session")
+    apply = NativeApply(queue)
+
+    async def wait(sequence):
+        queue.fetch(FetchRequest(session_id="session", integration_session_id="receiver",
+                                 last_result_sequence=0))
+        result = CommandResult(session_id="session", sequence=sequence, outcome="applied")
+        queue.accept(result)
+        return result
+
+    monkeypatch.setattr(queue, "wait", wait)
+    caplog.set_level("INFO", logger="ha_spark.api.native_apply")
+    [line] = await apply.send([{"kind": "charge_current_limit"}], epoch=2)
+    assert line == "[VERIFIED] native action: applied"
+    assert line.outcome == ActionOutcome.VERIFIED
+    await apply.send([{"kind": "charge_current_limit"}], epoch=2)
+    assert "(late)" not in caplog.text
+
+
+async def test_late_result_is_logged_once_on_next_send(monkeypatch, caplog):
+    from ha_spark.api.commands import FetchRequest, IntentResult
+
+    queue = CommandQueue("session")
+    apply = NativeApply(queue)
+    fetch = FetchRequest(session_id="session", integration_session_id="receiver",
+                         last_result_sequence=0)
+    intents = [{"kind": kind} for kind in ("charge_window", "export", "charge_current_limit")]
+
+    async def wait(sequence):
+        queue.fetch(fetch)
+        if sequence == 1:
+            return None
+        result = CommandResult(session_id="session", sequence=sequence, outcome="applied")
+        queue.accept(result)
+        return result
+
+    monkeypatch.setattr(queue, "wait", wait)
+    caplog.set_level("INFO", logger="ha_spark.api.native_apply")
+    await apply.send(intents, epoch=2)
+    await apply.send(intents, epoch=2)  # still unresolved, not lost
+    assert not caplog.messages
+    queue.accept(CommandResult(
+        session_id="session", sequence=1, outcome="refused", intents=[
+            IntentResult(outcome="applied", written_a=10.0),
+            IntentResult(outcome="refused", reason="not_supervised"),
+            IntentResult(outcome="unverified"),
+        ],
+    ))
+    [line] = await apply.send(intents[:1], epoch=2)
+    assert line.outcome == ActionOutcome.VERIFIED  # only the new apply affects its verdict
+    assert caplog.messages == [
+        "[VERIFIED] native action result (late): applied",
+        "[REFUSED] native action result (late): not_supervised",
+        "[UNVERIFIED] native action result (late): unverified",
+    ]
+    caplog.clear()
+    await apply.send(intents[:1], epoch=2)
+    assert not caplog.messages
+
+
+async def test_evicted_result_is_logged_lost_once(monkeypatch, caplog):
+    from ha_spark.api.commands import FetchRequest
+
+    queue = CommandQueue("session")
+    apply = NativeApply(queue)
+    fetch = FetchRequest(session_id="session", integration_session_id="receiver",
+                         last_result_sequence=0)
+    intents = [{"kind": "charge_current_limit"}]
+
+    async def wait(sequence):
+        queue.fetch(fetch)
+        return CommandResult(session_id="session", sequence=sequence, outcome="pending")
+
+    monkeypatch.setattr(queue, "wait", wait)
+    caplog.set_level("INFO", logger="ha_spark.api.native_apply")
+    await apply.send(intents, epoch=2)
+    queue.accept(CommandResult(session_id="session", sequence=1, outcome="applied"))
+    for _ in range(64):
+        command = queue.enqueue(epoch=2, kind="sync_clock", payload={"requester_kind": "cli"})
+        queue.fetch(fetch)
+        queue.accept(CommandResult(session_id="session", sequence=command.sequence,
+                                   outcome="applied"))
+    await apply.send(intents, epoch=2)
+    assert caplog.messages == ["native action result lost"]
+    caplog.clear()
+    await apply.send(intents, epoch=2)
+    assert not caplog.messages
 
 
 @pytest.mark.parametrize("outcome,reason,accepted", [
@@ -147,7 +248,7 @@ async def test_run_once_uses_command_not_driver(tmp_path, monkeypatch, outcome, 
     async def current_plan(*args, **kwargs):
         seen.append(kwargs["soc"])
         return SimpleNamespace(
-            plan=plan, inputs=SimpleNamespace(ev_hold_charging=None),
+            plan=plan, why=build_plan_why(plan), inputs=SimpleNamespace(ev_hold_charging=None),
             load_source="test", forecast=LoadForecast(total_kwh=24, slots=None, source="test"),
             tz=None,
         )
@@ -309,6 +410,7 @@ async def test_daemon_replans_stale_authority_once_on_next_tick(tmp_path, monkey
     from ha_spark.devices.execution import execution_context
     from ha_spark.energy import scheduler
     from ha_spark.energy.models import LoadForecast
+    from ha_spark.energy.topology import V2LCharger
     from tests.authority_helpers import run_daemon
     from tests.native_helpers import NOW, native_link
     from tests.test_scheduler import _patch_loop, _plan_at
@@ -326,7 +428,11 @@ async def test_daemon_replans_stale_authority_once_on_next_tick(tmp_path, monkey
 
     def app(state):
         state.commands = CommandQueue("session")
-        state.integration_link = native_link(settings)
+        link = native_link(settings)
+        topology = link.topology.topology
+        charger = V2LCharger(id="charger", bank_id="bank", power_entity="sensor.v2l_power")
+        topology = topology.model_copy(update={"v2l_chargers": (charger,)})
+        state.integration_link = replace(link, topology=replace(link.topology, topology=topology))
         captured.append(state)
         return object()
 
@@ -345,7 +451,8 @@ async def test_daemon_replans_stale_authority_once_on_next_tick(tmp_path, monkey
     async def current_plan(*args, **kwargs):
         assert kwargs["soc"].soc_now == 42.0
         return SimpleNamespace(
-            plan=plan, inputs=SimpleNamespace(ev_hold_charging=None, geometry=None),
+            plan=plan, why=build_plan_why(plan),
+            inputs=SimpleNamespace(ev_hold_charging=None, geometry=None),
             load_source="test", forecast=LoadForecast(total_kwh=24, slots=None, source="test"),
             tz=None,
         )
@@ -409,6 +516,52 @@ async def test_snapshot_owner_alone_never_selects_native_path(tmp_path, monkeypa
     assert not queue.pending
 
 
+@pytest.mark.parametrize(("first_target", "second_kwh", "expected_a"),
+                         [(100, 0, 62), (100, 2, 62), (90, 2, 20)])
+def test_merged_happy_hour_window_current(first_target, second_kwh, expected_a):
+    # A window targeting 100 % (a Happy Hour filling to full or holding) takes
+    # the bank limit for the whole merged Slot 2, so its hold never sizes ~0 A.
+    from dataclasses import replace
+    from datetime import timedelta
+
+    from tests.test_native_dated_charge import START, _build, _dated, _intent, _window
+
+    hold = replace(_window(0, 1, 0), target_soc_pct=first_target)
+    next_window = _window(1, 2, second_kwh)
+    [dated] = _dated(_build(_intent(hold, next_window), api_version=6))
+    assert dated["request"] == "window"
+    assert dated["current_a"] == expected_a  # allocation rounds down to whole amps
+    assert dated["target_soc_pct"] == max(first_target, next_window.target_soc_pct)
+    assert dated["start"] == START.isoformat().replace("+00:00", "Z")
+    assert dated["end"] == (START + timedelta(hours=2)).isoformat().replace("+00:00", "Z")
+
+
+@pytest.mark.parametrize(("hours", "voltage_v"), [(0, 50), (-1, 50), (1, 0), (1, -1)])
+def test_hold_current_is_zero_without_positive_duration_and_voltage(hours, voltage_v):
+    from datetime import timedelta
+
+    from ha_spark.api.native_apply import _daytime_bank_a
+    from tests.test_native_dated_charge import SETTINGS, START
+
+    assert _daytime_bank_a((START, START + timedelta(hours=hours), 0, 100),
+                           SETTINGS, voltage_v, 62.5) == 0
+
+
+@pytest.mark.parametrize(("energy_kwh", "target", "expected_a"),
+                         [(0, 100, 62.5), (0.001, 100, 62.5), (100, 100, 62.5),
+                          (100, 90, 62.5), (0, 90, 0.0), (-1, 100, 0.0), (-1, 90, 0.0)])
+def test_daytime_bank_current_stays_within_bank_limit(energy_kwh, target, expected_a):
+    from datetime import timedelta
+
+    from ha_spark.api.native_apply import _daytime_bank_a
+    from tests.test_native_dated_charge import SETTINGS, START
+
+    # Target 100 % takes the bank limit, even for a near-full battery; negative
+    # energy fails closed at 0 A; nothing exceeds the limit.
+    assert _daytime_bank_a((START, START + timedelta(hours=1), energy_kwh, target),
+                           SETTINGS, 50, 62.5) == expected_a
+
+
 def test_export_intent_golden():
     import json
     from pathlib import Path
@@ -462,3 +615,30 @@ def test_build_intents_selects_the_typed_export_request():
     empty = build_intents(ChargeIntent(60, soc, time(23, 30), time(5, 30)),
                           settings, context, link.topology.topology, api_version=5)
     assert empty[-2] == {"kind": "export", "inverter_id": "inverter", "request": "none"}
+
+
+async def test_command_dropped_by_session_change_fails_without_late_log(caplog, monkeypatch):
+    from ha_spark.api.commands import FetchRequest
+
+    queue = CommandQueue("session")
+    queue.fetch(FetchRequest(session_id="session", integration_session_id="first",
+                             last_result_sequence=0))
+    apply = NativeApply(queue)
+    intent = {"kind": "export", "inverter_id": "inverter", "request": "none"}
+    send = asyncio.create_task(apply.send([intent], epoch=2))
+    await asyncio.sleep(0)
+    # The integration restarts: its new session clears the queue and wakes the waiter.
+    queue.fetch(FetchRequest(session_id="session", integration_session_id="second",
+                             last_result_sequence=0))
+    lines = await send
+    assert lines == ["[FAILED] native action: no result"]
+    assert all(line.outcome == ActionOutcome.FAILED for line in lines)
+    caplog.set_level("INFO", logger="ha_spark.api.native_apply")
+
+    async def no_result(sequence):
+        return None
+
+    monkeypatch.setattr(queue, "wait", no_result)
+    await apply.send([intent], epoch=2)
+    assert not [rec for rec in caplog.records if "result" in rec.getMessage()
+                and rec.name == "ha_spark.api.native_apply"]

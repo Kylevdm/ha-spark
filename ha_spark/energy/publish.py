@@ -30,15 +30,22 @@ def _hide_untrusted_soc_values(entities: list[Entity]) -> list[Entity]:
     ]
 
 
-def plan_to_payload(plan: ChargePlan, settings: Settings) -> list[Entity]:
+def plan_to_payload(
+    plan: ChargePlan, settings: Settings, *, last_run: str | None = None, mode: str | None = None,
+    soc_observation_ok: bool = True,
+) -> list[Entity]:
     """Map a computed plan to the (entity_id, state, attributes) sensors.
 
     GET /api/plan, the agent tools and daemon replies use this legacy payload.
+    ``soc_observation_ok`` is the daemon's current observation verdict, the same
+    flag ``plan_block`` gates on: a plan computed from a trusted reading is
+    masked at serialisation when the observation has since failed, exactly as a
+    plan made with an untrusted SoC, never by changing the stored plan.
     """
     plan_status_attributes: dict[str, Any] = {
         "friendly_name": "ha-spark plan status",
         "strategy": plan.strategy,
-        "operating_mode": operating_mode(settings),
+        "operating_mode": mode if mode is not None else operating_mode(settings),
         "soc_status": plan.soc.status.value,
         "soc_reason": plan.soc.reason,
     }
@@ -108,7 +115,7 @@ def plan_to_payload(plan: ChargePlan, settings: Settings) -> list[Entity]:
         ),
         (
             "sensor.ha_spark_last_run",
-            datetime.now(UTC).isoformat(),
+            last_run if last_run is not None else datetime.now(UTC).isoformat(),
             {
                 "friendly_name": "ha-spark last run",
                 "device_class": "timestamp",
@@ -139,4 +146,5 @@ def plan_to_payload(plan: ChargePlan, settings: Settings) -> list[Entity]:
                 },
             )
         )
-    return entities if plan.soc.ok else _hide_untrusted_soc_values(entities)
+    trusted = plan.soc.ok and soc_observation_ok
+    return entities if trusted else _hide_untrusted_soc_values(entities)

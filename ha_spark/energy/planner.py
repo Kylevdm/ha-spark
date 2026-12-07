@@ -69,8 +69,8 @@ refusals, never a purchase saving figure.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, timedelta, tzinfo
 from typing import NamedTuple
 
 from pydantic import ValidationError
@@ -85,6 +85,7 @@ from ha_spark.energy.models import (
     ExportIntent,
     ExportSkip,
     FlexibilityEvent,
+    FreeSession,
     PlannerConfig,
     PlannerInputs,
     Reservation,
@@ -95,7 +96,7 @@ from ha_spark.energy.tariff import (
     TariffSchedule,
     _axle_export_slot_flags,
     _controlled_windows,
-    _hold_slot_flags,
+    _hold_slot_names,
     _negative_price_slots,
     _slot_overlap,
 )
@@ -118,6 +119,7 @@ from ha_spark.energy.topology import (
     major_load_reserve_kw,
     reserve_advisory,
     split_bank_allocation,
+    validate_charge_capacity,
 )
 
 V2L_NEEDED_KWH = 1.0
@@ -342,6 +344,11 @@ def _slot_charge_capacity(
     )
 
 
+def _with_timezone(now: datetime, zone: tzinfo | None) -> datetime:
+    """Read a naive clock on the caller's horizon zone without shifting it."""
+    return now.replace(tzinfo=zone) if now.tzinfo is None else now
+
+
 def _window_charge_limit(
     inputs: PlannerInputs, cfg: PlannerConfig, limits: _PlanningLimits, efficiency: float,
     loads: tuple[MajorLoad, ...] = (),
@@ -352,18 +359,16 @@ def _window_charge_limit(
     """Stored DC kWh within effective limits, counting only the remaining window."""
     geometry = inputs.geometry_for(cfg)
     binding_id = limits.hardware_id
-    charge_capacity_kw(limits.bank, limits.connection, charge_efficiency=efficiency)
+    validate_charge_capacity(limits.bank, limits.connection, charge_efficiency=efficiency)
     if inputs.load_slots is not None:
         energy = 0.0
         for i, _load in enumerate(inputs.load_slots):
             if geometry is not None:
                 start = max(geometry.slot_starts[i], geometry.window_start)
                 if inputs.now is not None:
-                    now = inputs.now
-                    if now.tzinfo is None:
-                        now = now.replace(
-                            tzinfo=inputs.horizon_start.tzinfo if inputs.horizon_start else UTC
-                        )
+                    now = _with_timezone(
+                        inputs.now, inputs.horizon_start.tzinfo if inputs.horizon_start else UTC,
+                    )
                     start = max(start, now.astimezone(UTC))
                 end = min(
                     geometry.slot_starts[i] + timedelta(minutes=30), geometry.window_end
@@ -396,9 +401,7 @@ def _remaining_window_hours(inputs: PlannerInputs, cfg: PlannerConfig) -> float:
     is made inside it (see ``_window_charge_limit``'s remaining-hours rule)."""
     geometry = inputs.geometry_for(cfg)
     if geometry is not None and inputs.now is not None:
-        now = inputs.now
-        if now.tzinfo is None:  # read a naive clock on the horizon's zone
-            now = now.replace(tzinfo=geometry.horizon_start.tzinfo)
+        now = _with_timezone(inputs.now, geometry.horizon_start.tzinfo)
         if geometry.window_start < now < geometry.window_end:
             return max(0.0, (geometry.window_end - now).total_seconds() / 3600.0)
     return cfg.window_hours
@@ -932,6 +935,9 @@ def _soc_path(
     )
     path: list[tuple[datetime, float]] = []
     soc = target_soc
+    ceiling = max(cfg.target_cap, soc)
+    happy_hour_slots = {i for p in daytime_purchases if p.overlay == "happy_hour" and not p.refused
+                        for i in range(*p.slot_range)}
     first = _post_window_first(geometry)
     for i in range(first, len(net)):
         start = geometry.slot_starts[i]
@@ -943,7 +949,9 @@ def _soc_path(
         )
         soc = max(cfg.min_soc, soc - drain / cfg.capacity_kwh * 100.0)
         added = _daytime_slot_energy(daytime_purchases, i)
-        soc = min(cfg.target_cap, soc + added / cfg.capacity_kwh * 100.0)
+        if i in happy_hour_slots:
+            ceiling = 100.0
+        soc = min(ceiling, soc + added / cfg.capacity_kwh * 100.0)
     return tuple(path)
 
 
@@ -970,6 +978,14 @@ def _soc_series(
     charge_start = max(now, window_start)
     charge_seconds = max(0.0, (window_end - charge_start).total_seconds())
     admitted = tuple(p for p in plan.daytime_purchases if not p.refused)
+    # The view must carry any above-cap energy into and out of the overnight
+    # window. This ceiling is not an overnight charging target.
+    before_happy_hours = {i: p for p in admitted
+                          if p.overlay == "happy_hour" and p.end <= window_start
+                          for i in range(*p.slot_range)}
+    before_ceiling = 100.0 if before_happy_hours else cfg.target_cap
+    after_ceiling = (100.0 if any(p.overlay == "happy_hour" for p in admitted)
+                     else cfg.target_cap)
     path = {at.astimezone(UTC): value for at, value in plan.soc_path}
     times = {now, *(at.astimezone(UTC) for at in geometry.slot_starts if at > now),
              *(at for at in (window_start, window_end) if at > now),
@@ -996,6 +1012,12 @@ def _soc_series(
                 before_export = exported.get(start, 0.0) * _slot_hours(geometry, i) \
                     if start < window_start else 0.0
                 overlap = max(0.0, (min(at, before_end) - max(previous, lo)).total_seconds())
+                if (hour := before_happy_hours.get(i)) is not None:
+                    # Net load already excludes the session's share. Spread
+                    # the remaining drain only outside the Happy Hour.
+                    a, b = max(lo, hour.start), min(before_end, hour.end)
+                    before_seconds -= max(0.0, (b - a).total_seconds())
+                    overlap -= max(0.0, (min(at, b) - max(previous, a)).total_seconds())
                 if before_seconds > 0:
                     drain += (before_load + before_export) * overlap / before_seconds
                 inside_start, inside_end = max(lo, window_start), min(hi, window_end)
@@ -1029,7 +1051,7 @@ def _soc_series(
                     overlap = max(0.0, (min(at, hi) - max(previous, lo)).total_seconds())
                     if seconds > 0:
                         added += _daytime_slot_energy((p,), i) * overlap / seconds
-            soc = min(cfg.target_cap, max(min(soc, cfg.min_soc),
+            soc = min(before_ceiling, max(min(soc, cfg.min_soc),
                                          soc + (added - drain) / cfg.capacity_kwh * 100))
         elif admitted:
             # Partial session bounds may fall between the slot-start ledger's
@@ -1057,7 +1079,7 @@ def _soc_series(
                               * (overlap - covered_overlap) / (seconds - covered_seconds))
                 if seconds > 0:
                     drain += exported.get(start, 0.0) * overlap / 3600
-            soc = min(cfg.target_cap, max(cfg.min_soc,
+            soc = min(after_ceiling, max(cfg.min_soc,
                                          soc + (added - drain) / cfg.capacity_kwh * 100))
         # Never feed the forecast back into soc_path. At matching
         # instants that ledger is authoritative, including the window end.
@@ -1107,41 +1129,6 @@ def _dispatch_purchase_flags(
     return tuple(flags)
 
 
-def _hold_slot_names(
-    schedule: TariffSchedule, inputs: PlannerInputs, geometry: HorizonGeometry,
-) -> tuple[str | None, ...]:
-    """Name the hold that owns each slot, for a refusal reason."""
-    names: list[str | None] = [None] * len(geometry.slot_starts)
-    for start, end in schedule.controlled_windows:
-        for i, share in enumerate(_slot_overlap(geometry, start, end)):
-            if share > 0:
-                names[i] = "dispatch hold"
-    if names and inputs.ev_hold_charging is True:
-        names[0] = "EV hold"
-    return tuple(names)
-
-
-def _run_slot_capacities(
-    inputs: PlannerInputs, cfg: PlannerConfig, limits: _PlanningLimits,
-    efficiency: float, geometry: HorizonGeometry, start: datetime, end: datetime,
-    first: int, last: int, loads: tuple[MajorLoad, ...],
-    observations: tuple[MajorLoadObservation, ...],
-) -> tuple[list[float], list[float]]:
-    """Per-slot stored-energy capacity and real-time share of one run."""
-    capacities: list[float] = []
-    shares: list[float] = []
-    for k in range(first, last):
-        slot_start = geometry.slot_starts[k].astimezone(UTC)
-        lo = max(start, slot_start)
-        hi = min(end, slot_start + timedelta(minutes=30))
-        hours = max(0.0, (hi - lo).total_seconds() / 3600)
-        shares.append(hours / _slot_hours(geometry, k))
-        capacities.append(_slot_charge_capacity(
-            inputs, cfg, limits, efficiency, k, loads, observations,
-        ) * hours)
-    return capacities, shares
-
-
 def _run_amount(
     energy: float, cap: float, capacities: list[float], budget: float = float("inf"),
 ) -> float:
@@ -1160,279 +1147,479 @@ def _delivered_amounts(amount: float, capacities: list[float]) -> tuple[float, .
     return tuple(delivered)
 
 
+@dataclass
+class _DaytimeProjection:
+    """Local battery projection for one pass before or after the overnight window."""
+
+    inputs: PlannerInputs
+    cfg: PlannerConfig
+    schedule: TariffSchedule
+    geometry: HorizonGeometry
+    limits: _PlanningLimits
+    efficiency: float
+    loads: tuple[MajorLoad, ...]
+    observations: tuple[MajorLoadObservation, ...]
+    net: list[float]
+    exported: dict[datetime, float]
+    cap: float
+    energy: float
+    remaining: list[float]
+    preserve_above_cap: bool
+    spent: dict[str, float] = field(default_factory=dict)
+    purchases: list[DaytimePurchase] = field(default_factory=list)
+    windows: list[DatedChargeWindow] = field(default_factory=list)
+
+
+def _daytime_run_capacity(
+    projection: _DaytimeProjection, start: datetime, end: datetime, first: int, stop: int,
+) -> tuple[list[float], list[float]]:
+    """Per-slot stored-energy capacity and real-time share of one run."""
+    geometry = projection.geometry
+    capacities: list[float] = []
+    shares: list[float] = []
+    for k in range(first, stop):
+        slot_start = geometry.slot_starts[k].astimezone(UTC)
+        lo = max(start, slot_start)
+        hi = min(end, slot_start + timedelta(minutes=30))
+        hours = max(0.0, (hi - lo).total_seconds() / 3600)
+        shares.append(hours / _slot_hours(geometry, k))
+        capacities.append(_daytime_slot_capacity(projection, k) * hours)
+    return capacities, shares
+
+
+def _daytime_slot_capacity(projection: _DaytimeProjection, index: int) -> float:
+    return _slot_charge_capacity(
+        projection.inputs, projection.cfg, projection.limits, projection.efficiency,
+        index, projection.loads, projection.observations,
+    )
+
+
+def _drain_daytime_slot(projection: _DaytimeProjection, index: int) -> None:
+    """Advance the projected battery through one slot's ordinary outflow."""
+    slot = projection.geometry.slot_starts[index]
+    if slot in projection.exported:
+        drain = (projection.net[index]
+                 + projection.exported[slot] * _slot_hours(projection.geometry, index))
+    else:
+        drain = (1 - projection.schedule.cheap_fracs[index]) * projection.net[index]
+    projection.energy = max(0.0, projection.energy - drain)
+
+
+def _import_loser_label(schedule: TariffSchedule, index: int) -> str | None:
+    if index >= len(schedule.import_overlay_losers):
+        return None
+    kind = schedule.import_overlay_losers[index]
+    return _IMPORT_LABELS.get(kind, kind) if kind else None
+
+
+def _explicit_import_price(schedule: TariffSchedule, index: int) -> float | None:
+    return (schedule.explicit_import_prices[index]
+            if index < len(schedule.explicit_import_prices) else None)
+
+
+def _is_dynamic_purchase(
+    schedule: TariffSchedule, geometry: HorizonGeometry, index: int,
+) -> bool:
+    """Use only an explicit price below the selected overnight average (#696)."""
+    live = _explicit_import_price(schedule, index)
+    average = schedule.overnight_average_price
+    # A tolerance so float summation of the average (which differs across
+    # Python versions) never lets an equal price count as "below" it.
+    return (live is not None and average is not None and live < average - 1e-9
+            and geometry.window_fracs[index] == 0)
+
+
+def _daytime_dispatch_run(
+    projection: _DaytimeProjection, i: int, j: int, coarse_hold: bool,
+) -> None:
+    """Price a started dispatch at off-peak; a coarse hold can refuse it."""
+    inputs, cfg, geometry = projection.inputs, projection.cfg, projection.geometry
+    schedule = projection.schedule
+    covering = tuple(
+        dispatch for dispatch in inputs.dispatch_purchase_slots
+        if any(_slot_overlap(geometry, dispatch.start, dispatch.end)[k] > 0
+               for k in range(i, j))
+    )
+    slot_start = geometry.slot_starts[i].astimezone(UTC)
+    slot_end = geometry.slot_starts[j - 1].astimezone(UTC) + timedelta(minutes=30)
+    run_start = max(
+        slot_start,
+        (inputs.now or geometry.horizon_start).astimezone(UTC),
+        min(align(d.start, geometry.horizon_start).astimezone(UTC)
+            for d in covering),
+    )
+    run_end = min(
+        slot_end,
+        max(align(d.end, geometry.horizon_start).astimezone(UTC)
+            for d in covering),
+    )
+    capacities, _ = _daytime_run_capacity(projection, run_start, run_end, i, j)
+    amount = _run_amount(projection.energy, projection.cap, capacities)
+    for k in range(i, j):
+        _drain_daytime_slot(projection, k)
+    if amount > 1e-9:
+        price = schedule.cheap_rate
+        start, end = run_start, run_end
+        evidence = (f"started dispatch with the car drawing "
+                    f"{_clock(start, inputs)}–{_clock(end, inputs)}")
+        reason = (f"Buy {amount:.2f} kWh from the {evidence} at "
+                  f"£{price:g}/kWh")
+        refused = coarse_hold and not inputs.dispatch_handover
+        if refused:
+            reason += ", but the dispatch hold refuses it."
+        else:
+            reason += "."
+        delivered = _delivered_amounts(amount, capacities)
+        if not refused:
+            projection.energy = min(projection.cap, projection.energy + amount)
+        projection.purchases.append(DaytimePurchase(
+            slot_range=(i, j), start=start, end=end,
+            overlay="dispatch", evidence=evidence, session_id="",
+            effective_price=price, energy_kwh=amount, reason=reason,
+            slot_energy_kwh=delivered, refused=refused,
+        ))
+        if not refused:
+            projection.windows.append(DatedChargeWindow(
+                start, end,
+                min(cfg.target_cap,
+                    cfg.min_soc + projection.energy / cfg.capacity_kwh * 100),
+                amount,
+            ))
+
+
+def _daytime_blocked_run(
+    projection: _DaytimeProjection, i: int, stop: int, first: int,
+    refusable: tuple[bool, ...], negative_price: tuple[bool, ...],
+    hold_names: tuple[str | None, ...],
+) -> int:
+    """Record any coarse-hold refusal without buying or reserving energy."""
+    inputs, geometry = projection.inputs, projection.geometry
+    schedule, efficiency = projection.schedule, projection.efficiency
+    suppressed = (
+        schedule.suppressed_import_sessions[i]
+        if i < len(schedule.suppressed_import_sessions) else None
+    )
+    suppressed_reason = (
+        schedule.import_suppression_reasons[i]
+        if i < len(schedule.import_suppression_reasons) else None
+    )
+    # Under a coarse hold the refusal follows the admitted precedence:
+    # a negative explicit price beats a session, then the session,
+    # then a positive explicit price below the overnight average.
+    negative_refusal = (refusable[i] and negative_price[i]
+                        and _is_dynamic_purchase(schedule, geometry, i))
+    if (refusable[i] and not negative_refusal
+            and suppressed is not None
+            and suppressed_reason == "EV or dispatch hold"
+            and geometry.window_fracs[i] == 0
+            and not (suppressed.kind == "happy_hour" and first > 0
+                     and suppressed.start.astimezone(UTC)
+                     < geometry.window_start)):
+        # The held run of a session is refused even when another part
+        # of the same session is admitted outside the hold. The
+        # refusal is diagnostic only: it changes no energy, cost, SoC,
+        # intent or overnight sizing.
+        j = i + 1
+        while (
+            j < stop
+            and j < len(schedule.suppressed_import_sessions)
+            and schedule.suppressed_import_sessions[j] == suppressed
+            and j < len(schedule.import_suppression_reasons)
+            and schedule.import_suppression_reasons[j] == suppressed_reason
+            and refusable[j] and not negative_price[j]
+            and geometry.window_fracs[j] == 0
+        ):
+            j += 1
+        start = max(
+            suppressed.start.astimezone(UTC),
+            geometry.slot_starts[i].astimezone(UTC),
+            (inputs.now or geometry.horizon_start).astimezone(UTC),
+        )
+        end = min(
+            suppressed.end.astimezone(UTC),
+            geometry.slot_starts[j - 1].astimezone(UTC)
+            + timedelta(minutes=30),
+        )
+        capacities, _ = _daytime_run_capacity(projection, start, end, i, j)
+        refused_allowance = (
+            schedule.import_allowances[i]
+            if i < len(schedule.import_allowances) else None
+        )
+        refused_budget = (
+            max(0.0, refused_allowance * efficiency
+                - projection.spent.get(suppressed.session_id, 0.0))
+            if refused_allowance is not None else float("inf")
+        )
+        amount = _run_amount(projection.energy, projection.cap, capacities, refused_budget)
+        for k in range(i, j):
+            _drain_daytime_slot(projection, k)
+        if amount > 1e-9:
+            refused_label = _IMPORT_LABELS.get(
+                suppressed.kind, suppressed.kind,
+            )
+            evidence_kind = (
+                "booked hour" if suppressed.kind == "happy_hour"
+                else "listed session"
+            )
+            evidence = (
+                f"{evidence_kind} "
+                f"{_clock(start, inputs)}–{_clock(end, inputs)}"
+            )
+            hold = hold_names[i] or "EV or dispatch hold"
+            reason = (
+                f"Would buy {amount:.2f} kWh from {refused_label} at £0/kWh "
+                f"using the {evidence}, but the {hold} refuses it."
+            )
+            projection.purchases.append(DaytimePurchase(
+                slot_range=(i, j), start=start, end=end,
+                overlay=suppressed.kind, evidence=evidence,
+                session_id=suppressed.session_id, effective_price=0.0,
+                energy_kwh=amount, reason=reason,
+                slot_energy_kwh=_delivered_amounts(amount, capacities),
+                refused=True,
+            ))
+        return j
+    if refusable[i] and _is_dynamic_purchase(schedule, geometry, i):
+        hours = _slot_hours(geometry, i)
+        capacities = [_daytime_slot_capacity(projection, i) * hours]
+        amount = _run_amount(projection.energy, projection.cap, capacities)
+        _drain_daytime_slot(projection, i)
+        if amount > 1e-9:
+            slot_start = geometry.slot_starts[i].astimezone(UTC)
+            start = max(
+                slot_start,
+                (inputs.now or geometry.horizon_start).astimezone(UTC),
+            )
+            end = slot_start + timedelta(minutes=30)
+            live_price = _explicit_import_price(schedule, i)
+            assert live_price is not None
+            price = live_price
+            winning = ("negative explicit tariff price" if negative_price[i]
+                       else "explicit tariff price")
+            evidence = (
+                f"{winning} £{price:g}/kWh for "
+                f"{_clock(start, inputs)}–{_clock(end, inputs)}"
+            )
+            hold = hold_names[i] or "EV or dispatch hold"
+            reason = (
+                f"Would buy {amount:.2f} kWh using the {evidence}, "
+                f"but the {hold} refuses it."
+            )
+            projection.purchases.append(DaytimePurchase(
+                slot_range=(i, i + 1), start=start, end=end,
+                overlay="dynamic_price", evidence=evidence, session_id="",
+                effective_price=price, energy_kwh=amount, reason=reason,
+                slot_energy_kwh=(amount,), refused=True,
+            ))
+        return i + 1
+    _drain_daytime_slot(projection, i)
+    return i + 1
+
+
+def _daytime_dynamic_slot(
+    projection: _DaytimeProjection, i: int, negative: bool,
+    session: FreeSession | None, overlay: str | None,
+) -> None:
+    """Buy from an explicit price if it beats the overnight price."""
+    inputs, cfg, geometry = projection.inputs, projection.cfg, projection.geometry
+    schedule = projection.schedule
+    overnight_average = schedule.overnight_average_price
+    # Precedence at this slot: a hold/event/export is already excluded
+    # above, then a negative explicit price (here), then the reserved
+    # Power-up slot (#684, not built), then the session overlays below.
+    # An explicit live price below the selected overnight average is
+    # top-rung evidence (#696); the fallback-filled ``prices`` entry is
+    # never evidence, hence the separate live field.
+    if _is_dynamic_purchase(schedule, geometry, i):
+        live_price = _explicit_import_price(schedule, i)
+        assert live_price is not None
+        hours = _slot_hours(geometry, i)
+        capacity = _daytime_slot_capacity(projection, i) * hours
+        amount = min(max(0.0, projection.cap - projection.energy), capacity)
+        if amount > 1e-9:
+            slot_start = geometry.slot_starts[i].astimezone(UTC)
+            start = max(
+                slot_start, (inputs.now or geometry.horizon_start).astimezone(UTC)
+            )
+            end = slot_start + timedelta(minutes=30)
+            _drain_daytime_slot(projection, i)
+            projection.energy = min(projection.cap, projection.energy + amount)
+            price = live_price
+            winning = ("negative explicit tariff price" if negative
+                       else "explicit tariff price")
+            evidence = (f"{winning} £{price:g}/kWh for "
+                        f"{_clock(start, inputs)}–{_clock(end, inputs)}")
+            reason = f"Buy {amount:.2f} kWh using the {evidence}"
+            if overnight_average is not None:
+                reason += (f", below the £{overnight_average:g}/kWh average "
+                           f"overnight price")
+            loser = _import_loser_label(schedule, i)
+            if loser is None and session is not None:
+                loser = _IMPORT_LABELS.get(overlay or "", overlay)
+            if loser:
+                reason += f"; {loser} was set aside in this slot"
+            reason += "."
+            projection.purchases.append(DaytimePurchase(
+                slot_range=(i, i + 1), start=start, end=end,
+                overlay="dynamic_price", evidence=evidence, session_id="",
+                effective_price=price, energy_kwh=amount, reason=reason,
+                slot_energy_kwh=(amount,),
+            ))
+            projection.windows.append(DatedChargeWindow(
+                start, end,
+                min(cfg.target_cap,
+                    cfg.min_soc + projection.energy / cfg.capacity_kwh * 100),
+                amount,
+            ))
+            return
+    _drain_daytime_slot(projection, i)
+
+
+def _daytime_session_run(
+    projection: _DaytimeProjection, i: int, j: int, session: FreeSession,
+    overlay: str, budget: float,
+) -> None:
+    """Buy or hold full within a contiguous free session and its allowance."""
+    inputs, cfg, geometry = projection.inputs, projection.cfg, projection.geometry
+    schedule = projection.schedule
+    happy_hour = overlay == "happy_hour"
+    start = max(session.start.astimezone(UTC), geometry.slot_starts[i].astimezone(UTC),
+                (inputs.now or geometry.horizon_start).astimezone(UTC))
+    end = min(session.end.astimezone(UTC),
+              geometry.slot_starts[j - 1].astimezone(UTC) + timedelta(minutes=30))
+    capacities, shares = _daytime_run_capacity(projection, start, end, i, j)
+    window_cap_pct = 100.0 if happy_hour else cfg.target_cap
+    run_cap = (
+        max(0.0, cfg.capacity_kwh * (100.0 - cfg.min_soc) / 100)
+        if happy_hour else projection.cap
+    )
+    bounds = (max(0.0, run_cap - projection.energy), budget, sum(capacities))
+    amount = min(bounds)
+    hold_full = False
+    if happy_hour and amount <= 1e-9:
+        # Hold only if headroom ran out, not if allowance or charging
+        # capacity did. An ineligible run leaves ordinary discharge intact.
+        hold_full = bounds[0] == amount and budget > 0 and bounds[2] > 0
+        if not hold_full:
+            for k in range(i, j):
+                _drain_daytime_slot(projection, k)
+            return
+        amount = 0.0
+    projection.preserve_above_cap |= happy_hour
+    for k, share in zip(range(i, j), shares, strict=True):
+        projection.remaining[k] *= 1 - share
+    projection.spent[session.session_id] = projection.spent.get(session.session_id, 0.0) + amount
+    delivered = _delivered_amounts(amount, capacities)
+    # A later session must not erase energy already stored above the
+    # ordinary target cap. Its own purchase is still sized to that cap.
+    ceiling = (
+        max(run_cap, projection.energy)
+        if projection.preserve_above_cap and not happy_hour else run_cap
+    )
+    for k, added in zip(range(i, j), delivered, strict=True):
+        drain = (1 - schedule.cheap_fracs[k]) * projection.remaining[k]
+        projection.energy = min(ceiling, max(0.0, projection.energy - drain) + added)
+    if amount > 1e-9 or hold_full:
+        price = schedule.battery_import_prices[i]
+        evidence = (f"{'booked hour' if happy_hour else 'listed session'} "
+                    f"{_clock(session.start, inputs)}–{_clock(session.end, inputs)}")
+        label = _IMPORT_LABELS.get(overlay, overlay)
+        if hold_full:
+            reason = (f"Hold the battery full through the Happy Hour "
+                      f"{_clock(start, inputs)}–{_clock(end, inputs)} (booked hour): "
+                      "the house runs on free import")
+        else:
+            reason = (f"Buy {amount:.2f} kWh from {label} at £{price:g}/kWh using the "
+                      f"{evidence}")
+            if happy_hour:
+                bound = ("the headroom to 100%", "the Happy Hour allowance",
+                         "the charge rate")[bounds.index(amount)]
+                reason += f"; limited by {bound}"
+        set_aside: list[str] = []
+        for k in range(i, j):
+            other = _import_loser_label(schedule, k)
+            if other and other != label and other not in set_aside:
+                set_aside.append(other)
+        if set_aside:
+            reason += f"; {' and '.join(set_aside)} set aside by precedence"
+        reason += "."
+        projection.purchases.append(DaytimePurchase(
+            slot_range=(i, j), start=start, end=end, overlay=overlay,
+            evidence=evidence, session_id=session.session_id, effective_price=price,
+            energy_kwh=amount, reason=reason, slot_energy_kwh=delivered,
+        ))
+        # A Happy Hour that fills to full (or holds) targets 100 %, which
+        # native apply sends at the bank limit (ADR-0017). An allowance- or
+        # rate-bound fill keeps its projected SoC, so it stays evenly sized.
+        fills_to_full = happy_hour and (hold_full or amount == bounds[0])
+        projection.windows.append(DatedChargeWindow(
+            start, end,
+            100.0 if fills_to_full else min(
+                window_cap_pct, cfg.min_soc + projection.energy / cfg.capacity_kwh * 100,
+            ),
+            amount,
+        ))
+
+
 def _daytime_purchases(
     inputs: PlannerInputs, cfg: PlannerConfig, schedule: TariffSchedule,
     geometry: HorizonGeometry, net: list[float], initial_energy: float,
     first: int, stop: int, limits: _PlanningLimits, efficiency: float,
     loads: tuple[MajorLoad, ...], observations: tuple[MajorLoadObservation, ...],
-    export: ExportIntent | None, coarse_hold: bool,
+    export: ExportIntent | None, coarse_hold: bool, *, preserve_above_cap: bool = False,
 ) -> tuple[tuple[DaytimePurchase, ...], tuple[DatedChargeWindow, ...], list[float], float]:
     """Greedily fill dated overlay runs and explicit cheap slots in time order,
     never borrowing a future buy."""
-    purchases: list[DaytimePurchase] = []
-    windows: list[DatedChargeWindow] = []
-    remaining = list(net)
-    energy = max(0.0, initial_energy)
-    cap = max(0.0, cfg.capacity_kwh * (cfg.target_cap - cfg.min_soc) / 100)
     exported = dict(zip(export.selected_slots, export.slot_export_kw, strict=True)) \
         if export else {}
-    selected = set(exported)
-    spent: dict[str, float] = {}
-    held = _hold_slot_flags(schedule, inputs, geometry)
-    axle = _axle_export_slot_flags(inputs, geometry)
-    dispatch_purchase = _dispatch_purchase_flags(inputs, geometry)
+    projection = _DaytimeProjection(
+        inputs, cfg, schedule, geometry, limits, efficiency, loads, observations, net, exported,
+        cap=max(0.0, cfg.capacity_kwh * (cfg.target_cap - cfg.min_soc) / 100),
+        energy=max(0.0, initial_energy), remaining=list(net), preserve_above_cap=preserve_above_cap,
+    )
     hold_names = _hold_slot_names(schedule, inputs, geometry)
+    axle = _axle_export_slot_flags(inputs, geometry)
     negative_price = _negative_price_slots(schedule, len(net))
-    # A hold, an Axle export event or a scheduled export wins the slot: it is
-    # never a daytime purchase, whatever session or price overlays it carries.
-    blocked = tuple(
-        held[i] or axle[i] or geometry.slot_starts[i] in selected
+    # Axle events and selected exports win over every purchase. Holds also
+    # block purchases other than a started dispatch with car-draw evidence.
+    export_blocked = tuple(
+        axle[i] or slot in exported for i, slot in enumerate(geometry.slot_starts)
+    )
+    blocked = tuple(hold_names[i] is not None or export_blocked[i] for i in range(len(net)))
+    refusable = tuple(
+        coarse_hold and hold_names[i] is not None and not export_blocked[i]
         for i in range(len(net))
     )
-
-    def loser_label(index: int) -> str | None:
-        if index >= len(schedule.import_overlay_losers):
-            return None
-        kind = schedule.import_overlay_losers[index]
-        return _IMPORT_LABELS.get(kind, kind) if kind else None
-
-    def dynamic_candidate(index: int) -> bool:
-        """An explicit live price below the selected overnight average (#696).
-
-        Shared by the admitted and refused branches so their eligibility
-        cannot diverge; the fallback-filled ``prices`` entry is never evidence.
-        """
-        live = (schedule.explicit_import_prices[index]
-                if index < len(schedule.explicit_import_prices) else None)
-        average = schedule.overnight_average_price
-        # A tolerance so float summation of the average (which differs across
-        # Python versions) never lets an equal price count as "below" it.
-        return (live is not None and average is not None and live < average - 1e-9
-                and geometry.window_fracs[index] == 0)
-
-    def refusable(index: int) -> bool:
-        """A slot that a coarse hold (not an Axle event or export) refuses."""
-        return (coarse_hold and held[index] and not axle[index]
-                and geometry.slot_starts[index] not in selected)
-
-    def drain_slot(index: int) -> None:
-        nonlocal energy
-        if geometry.slot_starts[index] in exported:
-            drain = (net[index]
-                     + exported[geometry.slot_starts[index]] * _slot_hours(geometry, index))
-        else:
-            drain = (1 - schedule.cheap_fracs[index]) * net[index]
-        energy = max(0.0, energy - drain)
+    dispatch_purchase = tuple(
+        flag and not export_blocked[i]
+        for i, flag in enumerate(_dispatch_purchase_flags(inputs, geometry))
+    )
 
     i = first
     while i < stop:
+        if dispatch_purchase[i]:
+            j = i + 1
+            while j < stop and dispatch_purchase[j]:
+                j += 1
+            _daytime_dispatch_run(projection, i, j, coarse_hold)
+            i = j
+            continue
+        if blocked[i]:
+            i = _daytime_blocked_run(
+                projection, i, stop, first, refusable, negative_price, hold_names,
+            )
+            continue
         session = schedule.import_sessions[i] if i < len(schedule.import_sessions) else None
         overlay = (schedule.import_overlays[i]
                    if i < len(schedule.import_overlays) else None)
         allowance = (schedule.import_allowances[i]
                      if i < len(schedule.import_allowances) else None)
-        budget = (max(0.0, allowance * efficiency - spent.get(session.session_id, 0.0))
+        budget = (max(0.0, allowance * efficiency - projection.spent.get(session.session_id, 0.0))
                   if allowance is not None and session is not None else float("inf"))
-        live_price = (schedule.explicit_import_prices[i]
-                      if i < len(schedule.explicit_import_prices) else None)
-        overnight_average = schedule.overnight_average_price
-        if (dispatch_purchase[i] and not axle[i]
-                and geometry.slot_starts[i] not in selected):
-            # A started dispatch with the car drawing is a purchase, even
-            # though its own hold wins the slot. On a coarse-hold inverter the
-            # planner keeps the purchase as a refused diagnostic: it names the
-            # hold and changes no sizing, cost or SoC. The purchase is priced
-            # at the off-peak rate, matching the dispatch it tops up.
-            j = i + 1
-            while (
-                j < stop and dispatch_purchase[j]
-                and not axle[j] and geometry.slot_starts[j] not in selected
-            ):
-                j += 1
-            covering = tuple(
-                dispatch for dispatch in inputs.dispatch_purchase_slots
-                if any(_slot_overlap(geometry, dispatch.start, dispatch.end)[k] > 0
-                       for k in range(i, j))
-            )
-            slot_start = geometry.slot_starts[i].astimezone(UTC)
-            slot_end = geometry.slot_starts[j - 1].astimezone(UTC) + timedelta(minutes=30)
-            run_start = max(
-                slot_start,
-                (inputs.now or geometry.horizon_start).astimezone(UTC),
-                min(align(d.start, geometry.horizon_start).astimezone(UTC)
-                    for d in covering),
-            )
-            run_end = min(
-                slot_end,
-                max(align(d.end, geometry.horizon_start).astimezone(UTC)
-                    for d in covering),
-            )
-            capacities, _ = _run_slot_capacities(
-                inputs, cfg, limits, efficiency, geometry, run_start, run_end,
-                i, j, loads, observations,
-            )
-            amount = _run_amount(energy, cap, capacities)
-            for k in range(i, j):
-                drain_slot(k)
-            if amount > 1e-9:
-                price = schedule.cheap_rate
-                start, end = run_start, run_end
-                evidence = (f"started dispatch with the car drawing "
-                            f"{_clock(start, inputs)}–{_clock(end, inputs)}")
-                reason = (f"Buy {amount:.2f} kWh from the {evidence} at "
-                          f"£{price:g}/kWh")
-                refused = coarse_hold and not inputs.dispatch_handover
-                if refused:
-                    reason += ", but the dispatch hold refuses it."
-                else:
-                    reason += "."
-                delivered = _delivered_amounts(amount, capacities)
-                if not refused:
-                    energy = min(cap, energy + amount)
-                purchases.append(DaytimePurchase(
-                    slot_range=(i, j), start=start, end=end,
-                    overlay="dispatch", evidence=evidence, session_id="",
-                    effective_price=price, energy_kwh=amount, reason=reason,
-                    slot_energy_kwh=delivered, refused=refused,
-                ))
-                if not refused:
-                    windows.append(DatedChargeWindow(
-                        start, end,
-                        min(cfg.target_cap,
-                            cfg.min_soc + energy / cfg.capacity_kwh * 100),
-                        amount,
-                    ))
-            i = j
-            continue
-        if blocked[i]:
-            suppressed = (
-                schedule.suppressed_import_sessions[i]
-                if i < len(schedule.suppressed_import_sessions) else None
-            )
-            suppressed_reason = (
-                schedule.import_suppression_reasons[i]
-                if i < len(schedule.import_suppression_reasons) else None
-            )
-            # Under a coarse hold the refusal follows the admitted precedence:
-            # a negative explicit price beats a session, then the session,
-            # then a positive explicit price below the overnight average.
-            negative_refusal = (refusable(i) and negative_price[i]
-                                and dynamic_candidate(i))
-            if (refusable(i) and not negative_refusal
-                    and suppressed is not None
-                    and suppressed_reason == "EV or dispatch hold"
-                    and geometry.window_fracs[i] == 0
-                    and not (suppressed.kind == "happy_hour" and first > 0
-                             and suppressed.start.astimezone(UTC)
-                             < geometry.window_start)):
-                # The held run of a session is refused even when another part
-                # of the same session is admitted outside the hold. The
-                # refusal is diagnostic only: it changes no energy, cost, SoC,
-                # intent or overnight sizing.
-                j = i + 1
-                while (
-                    j < stop
-                    and j < len(schedule.suppressed_import_sessions)
-                    and schedule.suppressed_import_sessions[j] == suppressed
-                    and j < len(schedule.import_suppression_reasons)
-                    and schedule.import_suppression_reasons[j] == suppressed_reason
-                    and refusable(j) and not negative_price[j]
-                    and geometry.window_fracs[j] == 0
-                ):
-                    j += 1
-                start = max(
-                    suppressed.start.astimezone(UTC),
-                    geometry.slot_starts[i].astimezone(UTC),
-                    (inputs.now or geometry.horizon_start).astimezone(UTC),
-                )
-                end = min(
-                    suppressed.end.astimezone(UTC),
-                    geometry.slot_starts[j - 1].astimezone(UTC)
-                    + timedelta(minutes=30),
-                )
-                capacities, _ = _run_slot_capacities(
-                    inputs, cfg, limits, efficiency, geometry, start, end,
-                    i, j, loads, observations,
-                )
-                refused_allowance = (
-                    schedule.import_allowances[i]
-                    if i < len(schedule.import_allowances) else None
-                )
-                refused_budget = (
-                    max(0.0, refused_allowance * efficiency
-                        - spent.get(suppressed.session_id, 0.0))
-                    if refused_allowance is not None else float("inf")
-                )
-                amount = _run_amount(energy, cap, capacities, refused_budget)
-                for k in range(i, j):
-                    drain_slot(k)
-                if amount > 1e-9:
-                    refused_label = _IMPORT_LABELS.get(
-                        suppressed.kind, suppressed.kind,
-                    )
-                    evidence_kind = (
-                        "booked hour" if suppressed.kind == "happy_hour"
-                        else "listed session"
-                    )
-                    evidence = (
-                        f"{evidence_kind} "
-                        f"{_clock(start, inputs)}–{_clock(end, inputs)}"
-                    )
-                    hold = hold_names[i] or "EV or dispatch hold"
-                    reason = (
-                        f"Would buy {amount:.2f} kWh from {refused_label} at £0/kWh "
-                        f"using the {evidence}, but the {hold} refuses it."
-                    )
-                    purchases.append(DaytimePurchase(
-                        slot_range=(i, j), start=start, end=end,
-                        overlay=suppressed.kind, evidence=evidence,
-                        session_id=suppressed.session_id, effective_price=0.0,
-                        energy_kwh=amount, reason=reason,
-                        slot_energy_kwh=_delivered_amounts(amount, capacities),
-                        refused=True,
-                    ))
-                i = j
-                continue
-            if refusable(i) and dynamic_candidate(i):
-                hours = _slot_hours(geometry, i)
-                capacities = [_slot_charge_capacity(
-                    inputs, cfg, limits, efficiency, i, loads, observations,
-                ) * hours]
-                amount = _run_amount(energy, cap, capacities)
-                drain_slot(i)
-                if amount > 1e-9:
-                    slot_start = geometry.slot_starts[i].astimezone(UTC)
-                    start = max(
-                        slot_start,
-                        (inputs.now or geometry.horizon_start).astimezone(UTC),
-                    )
-                    end = slot_start + timedelta(minutes=30)
-                    assert live_price is not None
-                    price = live_price
-                    winning = ("negative explicit tariff price" if negative_price[i]
-                               else "explicit tariff price")
-                    evidence = (
-                        f"{winning} £{price:g}/kWh for "
-                        f"{_clock(start, inputs)}–{_clock(end, inputs)}"
-                    )
-                    hold = hold_names[i] or "EV or dispatch hold"
-                    reason = (
-                        f"Would buy {amount:.2f} kWh using the {evidence}, "
-                        f"but the {hold} refuses it."
-                    )
-                    purchases.append(DaytimePurchase(
-                        slot_range=(i, i + 1), start=start, end=end,
-                        overlay="dynamic_price", evidence=evidence, session_id="",
-                        effective_price=price, energy_kwh=amount, reason=reason,
-                        slot_energy_kwh=(amount,), refused=True,
-                    ))
-                i += 1
-                continue
-            drain_slot(i)
-            i += 1
-            continue
+        happy_hour = overlay == "happy_hour"
         negative = negative_price[i]
         eligible = (session is not None and overlay is not None and budget > 1e-9
+                    and (not happy_hour or allowance is not None)
                     and geometry.window_fracs[i] == 0
                     and not negative
                     # A booked hour straddling the overnight window buys only
@@ -1440,118 +1627,21 @@ def _daytime_purchases(
                     and not (overlay == "happy_hour" and first > 0
                              and session.start.astimezone(UTC) < geometry.window_start))
         if not eligible:
-            # Precedence at this slot: a hold/event/export is already excluded
-            # above, then a negative explicit price (here), then the reserved
-            # Power-up slot (#684, not built), then the session overlays below.
-            # An explicit live price below the selected overnight average is
-            # top-rung evidence (#696); the fallback-filled ``prices`` entry is
-            # never evidence, hence the separate live field.
-            if dynamic_candidate(i):
-                assert live_price is not None
-                hours = _slot_hours(geometry, i)
-                capacity = _slot_charge_capacity(
-                    inputs, cfg, limits, efficiency, i, loads, observations,
-                ) * hours
-                amount = min(max(0.0, cap - energy), capacity)
-                if amount > 1e-9:
-                    slot_start = geometry.slot_starts[i].astimezone(UTC)
-                    start = max(
-                        slot_start, (inputs.now or geometry.horizon_start).astimezone(UTC)
-                    )
-                    end = slot_start + timedelta(minutes=30)
-                    drain_slot(i)
-                    energy = min(cap, energy + amount)
-                    price = live_price
-                    winning = ("negative explicit tariff price" if negative
-                               else "explicit tariff price")
-                    evidence = (f"{winning} £{price:g}/kWh for "
-                                f"{_clock(start, inputs)}–{_clock(end, inputs)}")
-                    reason = f"Buy {amount:.2f} kWh using the {evidence}"
-                    if overnight_average is not None:
-                        reason += (f", below the £{overnight_average:g}/kWh average "
-                                   f"overnight price")
-                    loser = loser_label(i)
-                    if loser is None and session is not None:
-                        loser = _IMPORT_LABELS.get(overlay or "", overlay)
-                    if loser:
-                        reason += f"; {loser} was set aside in this slot"
-                    reason += "."
-                    purchases.append(DaytimePurchase(
-                        slot_range=(i, i + 1), start=start, end=end,
-                        overlay="dynamic_price", evidence=evidence, session_id="",
-                        effective_price=price, energy_kwh=amount, reason=reason,
-                        slot_energy_kwh=(amount,),
-                    ))
-                    windows.append(DatedChargeWindow(
-                        start, end,
-                        min(cfg.target_cap,
-                            cfg.min_soc + energy / cfg.capacity_kwh * 100),
-                        amount,
-                    ))
-                    i += 1
-                    continue
-            drain_slot(i)
+            _daytime_dynamic_slot(projection, i, negative, session, overlay)
             i += 1
             continue
-        assert session is not None
+        assert session is not None and overlay is not None
         j = i + 1
         while (j < stop and not blocked[j] and not negative_price[j]
                and schedule.import_sessions[j] == session
+               and (not happy_hour or (j < len(schedule.import_allowances)
+                                       and (schedule.import_allowances[j] or 0) > 0))
                and geometry.window_fracs[j] == 0):
             j += 1
-        start = max(session.start.astimezone(UTC), geometry.slot_starts[i].astimezone(UTC),
-                    (inputs.now or geometry.horizon_start).astimezone(UTC))
-        end = min(session.end.astimezone(UTC),
-                  geometry.slot_starts[j - 1].astimezone(UTC) + timedelta(minutes=30))
-        capacities, shares = _run_slot_capacities(
-            inputs, cfg, limits, efficiency, geometry, start, end,
-            i, j, loads, observations,
-        )
-        bounds = (max(0.0, cap - energy), budget, sum(capacities))
-        amount = min(bounds)
-        if overlay == "happy_hour" and amount <= 1e-9:
-            # No buy means no tariff or discharge change for this run.
-            for k in range(i, j):
-                energy = max(0.0, energy - (1 - schedule.cheap_fracs[k]) * net[k])
-            i = j
-            continue
-        for k, share in zip(range(i, j), shares, strict=True):
-            remaining[k] *= 1 - share
-        spent[session.session_id] = spent.get(session.session_id, 0.0) + amount
-        delivered = _delivered_amounts(amount, capacities)
-        for k, added in zip(range(i, j), delivered, strict=True):
-            energy = min(cap, max(0.0, energy - (1 - schedule.cheap_fracs[k]) * remaining[k])
-                         + added)
-        if amount > 1e-9:
-            price = schedule.battery_import_prices[i]
-            evidence = (f"{'booked hour' if overlay == 'happy_hour' else 'listed session'} "
-                        f"{_clock(session.start, inputs)}–{_clock(session.end, inputs)}")
-            label = _IMPORT_LABELS.get(overlay or "", overlay)
-            reason = (f"Buy {amount:.2f} kWh from {label} at £{price:g}/kWh using the "
-                      f"{evidence}")
-            if overlay == "happy_hour":
-                bound = ("the headroom to the target cap", "the Happy Hour allowance",
-                         "the charge rate")[bounds.index(amount)]
-                reason += f"; limited by {bound}"
-            set_aside: list[str] = []
-            for k in range(i, j):
-                other = loser_label(k)
-                if other and other != label and other not in set_aside:
-                    set_aside.append(other)
-            if set_aside:
-                reason += f"; {' and '.join(set_aside)} set aside by precedence"
-            reason += "."
-            purchases.append(DaytimePurchase(
-                slot_range=(i, j), start=start, end=end, overlay=overlay or "",
-                evidence=evidence, session_id=session.session_id, effective_price=price,
-                energy_kwh=amount, reason=reason, slot_energy_kwh=delivered,
-            ))
-            windows.append(DatedChargeWindow(
-                start, end, min(cfg.target_cap, cfg.min_soc + energy / cfg.capacity_kwh * 100),
-                amount,
-            ))
+        _daytime_session_run(projection, i, j, session, overlay, budget)
         i = j
-    return tuple(purchases), tuple(windows), remaining, energy
+    return (tuple(projection.purchases), tuple(projection.windows),
+            projection.remaining, projection.energy)
 
 
 def _daytime_slot_energy(purchases: tuple[DaytimePurchase, ...], index: int) -> float:
@@ -1766,6 +1856,7 @@ def compute_plan(
                        and (sessions_ready or dynamic_ready or dispatch_ready)
                        and limits_reason is None and inputs.soc.ok and cfg.capacity_kwh > 0)
     daytime_balance = None
+    before_ceiling = cfg.target_cap
     if daytime_enabled and geometry is not None:
         before, windows, daytime_net, balance = _daytime_purchases(
             inputs, cfg, schedule, geometry, net,
@@ -1774,6 +1865,8 @@ def compute_plan(
         )
         admitted_before = tuple(purchase for purchase in before if not purchase.refused)
         if admitted_before:
+            if any(p.overlay == "happy_hour" for p in admitted_before):
+                before_ceiling = 100.0
             daytime_purchases, daytime_windows = before, windows
             net = daytime_net
             pre_window_outflow = inputs.pre_window_drain_kwh + sum(
@@ -1889,16 +1982,17 @@ def compute_plan(
 
     target_soc = inputs.soc_now
     if cfg.capacity_kwh > 0:
-        target_soc = min(cfg.target_cap, inputs.soc_now + required / cfg.capacity_kwh * 100.0)
+        target_soc += required / cfg.capacity_kwh * 100.0
 
     expected_window_start_soc = None
     if inputs.load_slots is not None and cfg.capacity_kwh > 0 and inputs.geometry is not None:
         # A rate-based charger sizes from this before the window (#402), so it
         # is set only where the target is built from E_ws: a legacy target
-        # (soc_now + required) already prices in the drain. Never above the
-        # observed SoC: a battery below min_soc sizes from what it holds.
+        # (soc_now + required) already prices in the drain. Without a daytime
+        # purchase, never above the observed SoC: a battery below min_soc sizes
+        # from what it holds. A Happy Hour can leave it above the target cap.
         expected_window_start_soc = min(
-            cfg.target_cap if daytime_balance is not None else inputs.soc_now,
+            before_ceiling if daytime_balance is not None else inputs.soc_now,
             cfg.min_soc + max(0.0, usable_at_window) / cfg.capacity_kwh * 100.0,
         )
         if window_first > 0 and export_overlaps_charge:
@@ -1910,9 +2004,7 @@ def compute_plan(
             target_energy = usable_at_window + required
             if pre_window_outflow > 0 and required == 0 and daytime_balance is None:
                 target_energy = obligation
-            target_soc = min(
-                cfg.target_cap, cfg.min_soc + target_energy / cfg.capacity_kwh * 100.0
-            )
+            target_soc = cfg.min_soc + target_energy / cfg.capacity_kwh * 100.0
 
     if limits_reason is not None or charge_limit <= 0:
         # Zero capacity must not leave a positive charge target through the
@@ -1922,11 +2014,14 @@ def compute_plan(
             expected_window_start_soc if expected_window_start_soc is not None else inputs.soc_now,
         )
 
+    target_soc = _clamp(target_soc, 0.0, cfg.target_cap)
+
     if daytime_enabled and geometry is not None:
         after, windows, daytime_net, _ = _daytime_purchases(
             inputs, cfg, schedule, geometry, net, usable_at_window + required,
             geometry.window_slot_range[1], len(net), planning_limits, efficiency,
             loads, major_loads, export, coarse_hold,
+            preserve_above_cap=before_ceiling > cfg.target_cap,
         )
         if after:
             daytime_purchases += after
@@ -1944,7 +2039,10 @@ def compute_plan(
             _clamp(
                 cfg.min_soc + (usable_at_window + required) / cfg.capacity_kwh * 100,
                 cfg.min_soc,
-                cfg.target_cap,
+                # The after-window pass carries above-cap energy into a Happy
+                # Hour; the path must start from the same balance.
+                100.0 if any(p.overlay == "happy_hour" and not p.refused
+                             for p in daytime_purchases) else before_ceiling,
             ) if inputs.geometry is not None else target_soc
         )
         soc_path = _soc_path(
@@ -1959,6 +2057,7 @@ def compute_plan(
         # house imports inside an admitted purchase; sizing reserved gross load.
         energy = max(0.0, usable_now - inputs.pre_window_drain_kwh)
         house_cost = 0.0
+        ceiling = before_ceiling
         for i, demand in enumerate(net):
             covered = schedule.cheap_fracs[i] * demand
             drain = demand - covered
@@ -1967,6 +2066,7 @@ def compute_plan(
             house_cost += house_import * schedule.prices[i]
             for p in admitted_purchases:
                 if p.overlay == "happy_hour" and p.slot_range[0] <= i < p.slot_range[1]:
+                    ceiling = 100.0
                     lo = max(p.start, geometry.slot_starts[i].astimezone(UTC))
                     hi = min(p.end, geometry.slot_starts[i].astimezone(UTC)
                              + timedelta(minutes=30))
@@ -1981,7 +2081,7 @@ def compute_plan(
                                       for k, f in enumerate(geometry.window_fracs))
                 if remaining_hours > 0:
                     energy += required * hours / remaining_hours
-            energy = min(cfg.capacity_kwh * (cfg.target_cap - cfg.min_soc) / 100, energy)
+            energy = min(cfg.capacity_kwh * (ceiling - cfg.min_soc) / 100, energy)
         planned_cost = house_cost + purchase * schedule.cheap_rate - (export_revenue or 0.0)
         planned_cost += sum(p.energy_kwh / efficiency * p.effective_price
                             for p in admitted_purchases)

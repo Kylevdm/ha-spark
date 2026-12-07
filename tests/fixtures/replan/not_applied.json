@@ -1,0 +1,12 @@
+{
+  "status": 200,
+  "body": {
+    "generated_at": "2026-01-16T12:00:00+00:00",
+    "lines": [
+      "[APPLIED] charge current set to 60 A",
+      "[FAILED] charge window read-back did not match"
+    ],
+    "outcome": "not_applied",
+    "reason": "not every plan line was read back as applied"
+  }
+}

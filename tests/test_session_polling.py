@@ -102,11 +102,15 @@ async def test_each_source_is_polled_once_per_half_hour(
     free_calls: list[datetime | None] = []
     happy_calls: list[datetime | None] = []
 
-    async def fake_free(_s: Settings, *, now: datetime | None = None) -> FreeElectricityRead:
+    async def fake_free(
+        _s: Settings, _client: httpx.AsyncClient, *, now: datetime | None = None,
+    ) -> FreeElectricityRead:
         free_calls.append(now)
         return _reading((), now or START)
 
-    async def fake_happy(_s: Settings, *, now: datetime | None = None) -> HappyHourReading:
+    async def fake_happy(
+        _s: Settings, _client: httpx.AsyncClient, *, now: datetime | None = None,
+    ) -> HappyHourReading:
         happy_calls.append(now)
         return HappyHourReading(now or START, ())
 
@@ -127,12 +131,16 @@ async def test_a_failed_poll_waits_for_the_next_interval(
     free_calls = 0
     happy_calls = 0
 
-    async def failing_free(_s: Settings, *, now: datetime | None = None) -> FreeElectricityRead:
+    async def failing_free(
+        _s: Settings, _client: httpx.AsyncClient, *, now: datetime | None = None,
+    ) -> FreeElectricityRead:
         nonlocal free_calls
         free_calls += 1
         raise httpx.ReadTimeout("Octopus is down")
 
-    async def failing_happy(_s: Settings, *, now: datetime | None = None) -> HappyHourReading:
+    async def failing_happy(
+        _s: Settings, _client: httpx.AsyncClient, *, now: datetime | None = None,
+    ) -> HappyHourReading:
         nonlocal happy_calls
         happy_calls += 1
         raise httpx.ReadTimeout("Octopus is down")
@@ -158,13 +166,17 @@ async def test_stale_reading_before_start_yields_no_session(
     )
     calls = [0]
 
-    async def fake_free(_s: Settings, *, now: datetime | None = None) -> FreeElectricityRead:
+    async def fake_free(
+        _s: Settings, _client: httpx.AsyncClient, *, now: datetime | None = None,
+    ) -> FreeElectricityRead:
         calls[0] += 1
         if calls[0] > 1:
             raise httpx.ReadTimeout("Octopus is down")
         return _reading(_sessions(future), now or START)
 
-    async def failed_happy(_s: Settings, *, now: datetime | None = None) -> HappyHourReading:
+    async def failed_happy(
+        _s: Settings, _client: httpx.AsyncClient, *, now: datetime | None = None,
+    ) -> HappyHourReading:
         return HappyHourReading(now or START, None)
 
     monkeypatch.setattr(sources, "fetch_free_electricity_sessions", fake_free)
@@ -191,13 +203,17 @@ async def test_stale_reading_keeps_a_started_session_to_its_end(
     )
     calls = [0]
 
-    async def fake_free(_s: Settings, *, now: datetime | None = None) -> FreeElectricityRead:
+    async def fake_free(
+        _s: Settings, _client: httpx.AsyncClient, *, now: datetime | None = None,
+    ) -> FreeElectricityRead:
         calls[0] += 1
         if calls[0] > 1:
             raise httpx.ReadTimeout("Octopus is down")
         return _reading(_sessions(started), now or START)
 
-    async def failed_happy(_s: Settings, *, now: datetime | None = None) -> HappyHourReading:
+    async def failed_happy(
+        _s: Settings, _client: httpx.AsyncClient, *, now: datetime | None = None,
+    ) -> HappyHourReading:
         return HappyHourReading(now or START, None)
 
     monkeypatch.setattr(sources, "fetch_free_electricity_sessions", fake_free)
@@ -226,14 +242,18 @@ async def test_stale_reading_cannot_resurrect_a_session_at_its_start(
     session = FreeSession(source, "late", start, start + timedelta(hours=1))
     free_calls, happy_calls = [0], [0]
 
-    async def fake_free(_s: Settings, *, now: datetime | None = None) -> FreeElectricityRead:
+    async def fake_free(
+        _s: Settings, _client: httpx.AsyncClient, *, now: datetime | None = None,
+    ) -> FreeElectricityRead:
         free_calls[0] += 1
         if free_calls[0] > 1:
             raise httpx.ReadTimeout("Octopus is down")
         sessions = _sessions(session) if source == "free_electricity" else ()
         return _reading(sessions, now or START)
 
-    async def fake_happy(_s: Settings, *, now: datetime | None = None) -> HappyHourReading:
+    async def fake_happy(
+        _s: Settings, _client: httpx.AsyncClient, *, now: datetime | None = None,
+    ) -> HappyHourReading:
         happy_calls[0] += 1
         if happy_calls[0] > 1:
             raise httpx.ReadTimeout("Octopus is down")
@@ -268,14 +288,18 @@ async def test_reading_exactly_two_hours_before_start_fails_closed(
     session = FreeSession(source, "boundary", start, start + timedelta(hours=1))
     free_calls, happy_calls = [0], [0]
 
-    async def fake_free(_s: Settings, *, now: datetime | None = None) -> FreeElectricityRead:
+    async def fake_free(
+        _s: Settings, _client: httpx.AsyncClient, *, now: datetime | None = None,
+    ) -> FreeElectricityRead:
         free_calls[0] += 1
         if free_calls[0] > 1:
             raise httpx.ReadTimeout("Octopus is down")
         sessions = _sessions(session) if source == "free_electricity" else ()
         return _reading(sessions, now or START)
 
-    async def fake_happy(_s: Settings, *, now: datetime | None = None) -> HappyHourReading:
+    async def fake_happy(
+        _s: Settings, _client: httpx.AsyncClient, *, now: datetime | None = None,
+    ) -> HappyHourReading:
         happy_calls[0] += 1
         if happy_calls[0] > 1:
             raise httpx.ReadTimeout("Octopus is down")
@@ -313,11 +337,15 @@ async def test_sources_are_polled_concurrently(monkeypatch: pytest.MonkeyPatch) 
         except TimeoutError:
             stalled.append(name)
 
-    async def fake_free(_s: Settings, *, now: datetime | None = None) -> FreeElectricityRead:
+    async def fake_free(
+        _s: Settings, _client: httpx.AsyncClient, *, now: datetime | None = None,
+    ) -> FreeElectricityRead:
         await wait_for_peer("free_electricity")
         return _reading((), now or START)
 
-    async def fake_happy(_s: Settings, *, now: datetime | None = None) -> HappyHourReading:
+    async def fake_happy(
+        _s: Settings, _client: httpx.AsyncClient, *, now: datetime | None = None,
+    ) -> HappyHourReading:
         await wait_for_peer("happy_hour")
         return HappyHourReading(now or START, ())
 
@@ -340,7 +368,9 @@ async def test_failed_poll_keeps_previous_and_successful_empty_clears(
     )
     calls = [0]
 
-    async def fake_free(_s: Settings, *, now: datetime | None = None) -> FreeElectricityRead:
+    async def fake_free(
+        _s: Settings, _client: httpx.AsyncClient, *, now: datetime | None = None,
+    ) -> FreeElectricityRead:
         calls[0] += 1
         if calls[0] == 1:
             return _reading(_sessions(kept), now or START)
@@ -348,7 +378,9 @@ async def test_failed_poll_keeps_previous_and_successful_empty_clears(
             raise httpx.ReadTimeout("Octopus is down")
         return _reading((), now or START)
 
-    async def failed_happy(_s: Settings, *, now: datetime | None = None) -> HappyHourReading:
+    async def failed_happy(
+        _s: Settings, _client: httpx.AsyncClient, *, now: datetime | None = None,
+    ) -> HappyHourReading:
         return HappyHourReading(now or START, None)
 
     monkeypatch.setattr(sources, "fetch_free_electricity_sessions", fake_free)
@@ -395,14 +427,16 @@ async def test_disabled_or_unconfigured_sources_are_never_called(
 
 @respx.mock
 async def test_mocked_octopus_sessions_reach_the_cache() -> None:
+    # Both readers mint at the public endpoint (the backend has no token mutation).
+    respx.post("http://octo.test/v1/graphql/", content__contains=b"obtainKrakenToken").mock(
+        return_value=token_response(),
+    )
     respx.post("http://octo.test/v1/graphql/").mock(side_effect=[
-        token_response(),
         httpx.Response(200, json=_free_payload(
             START + timedelta(minutes=30), START + timedelta(minutes=90),
         )),
     ])
     respx.post("http://backend.test/v1/graphql/").mock(side_effect=[
-        token_response(),
         httpx.Response(200, json=_happy_payload(
             START + timedelta(hours=2), START + timedelta(hours=3),
         )),
@@ -463,8 +497,8 @@ async def test_mocked_happy_hour_reaches_planner_inputs(
     monkeypatch.setattr(sources, "predict_home_load", fake_load)
     respx.get(f"{HA}/states/sensor.soc").mock(return_value=_state("sensor.soc", "20"))
     respx.route(method="GET", url__startswith=HA).mock(return_value=httpx.Response(404))
+    respx.post("http://octo.test/v1/graphql/").mock(side_effect=[token_response()])
     respx.post("http://backend.test/v1/graphql/").mock(side_effect=[
-        token_response(),
         httpx.Response(200, json=_happy_payload(
             START + timedelta(hours=2), START + timedelta(hours=3),
         )),
@@ -528,11 +562,15 @@ async def test_current_plan_uses_the_daemons_shared_cache(
 
     free_calls, happy_calls = [0], [0]
 
-    async def fake_free(_s: Settings, *, now: datetime | None = None) -> FreeElectricityRead:
+    async def fake_free(
+        _s: Settings, _client: httpx.AsyncClient, *, now: datetime | None = None,
+    ) -> FreeElectricityRead:
         free_calls[0] += 1
         return _reading((), now or NOW)
 
-    async def fake_happy(_s: Settings, *, now: datetime | None = None) -> HappyHourReading:
+    async def fake_happy(
+        _s: Settings, _client: httpx.AsyncClient, *, now: datetime | None = None,
+    ) -> HappyHourReading:
         happy_calls[0] += 1
         return HappyHourReading(now or NOW, ())
 

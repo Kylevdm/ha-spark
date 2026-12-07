@@ -18,7 +18,7 @@ from ha_spark.api.server import INGRESS_PROXY_IP, AppState, build_app
 from ha_spark.config import Settings
 from ha_spark.energy.energy_ledger import EnergyLedger
 from ha_spark.energy.solar_forecasts import SolarForecastStore
-from tests.api_helpers import owner_client
+from tests.api_helpers import outside_ingress_client, owner_client
 from tests.authority_helpers import seed_settings
 
 LONDON = ZoneInfo("Europe/London")
@@ -188,15 +188,14 @@ def test_history_buckets_keep_dst_days_real_slots(tmp_path, monkeypatch, frozen,
         ]
 
 
-@pytest.mark.parametrize("token,peer", [(False, None), (True, None), (True, "testclient")])
-def test_history_absent_outside_ingress(tmp_path, token, peer):
+@pytest.mark.parametrize("published", [False, True])
+def test_history_absent_outside_ingress(tmp_path, published):
     state = _state(tmp_path)
-    kwargs = {"require_token": token, "token": "TOKEN", "ingress_peer": peer}
-    with TestClient(build_app(state, **kwargs)) as client:
+    with outside_ingress_client(state, published) as client:
         response = client.get("/api/history", params={
             "resolution": "slot", "from": "2026-01-12T00:00:00+00:00",
             "to": "2026-01-12T01:10:00+00:00",
-        }, headers={"Authorization": "Bearer TOKEN", "X-Remote-User-Id": "owner"})
+        }, headers={"X-Remote-User-Id": "owner"})
     assert response.status_code == 404
 
 
@@ -280,18 +279,18 @@ def test_history_day_range_hour_buckets_keep_dst_days_real(tmp_path, monkeypatch
 
 def test_history_repeated_midnight_starts_at_the_first_one(tmp_path, monkeypatch):
     havana = ZoneInfo("America/Havana")
-    # 00:40 in the second occurrence of the repeated midnight hour.
-    frozen = datetime(2026, 11, 1, 5, 40, tzinfo=UTC).astimezone(havana)
+    # Use Havana's historical 2025 fall-back: 00:40 in the second midnight hour.
+    frozen = datetime(2025, 11, 2, 5, 40, tzinfo=UTC).astimezone(havana)
     assert frozen.fold == 1
     _frozen_server_clock(monkeypatch, frozen)
     with owner_client(_state(tmp_path, timezone="America/Havana")) as client:
         response = client.get("/api/history", params={
-            "resolution": "slot", "from": "2026-11-01T00:00:00-04:00",
+            "resolution": "slot", "from": "2025-11-02T00:00:00-04:00",
             "to": frozen.isoformat(),
         })
     assert response.status_code == 200
     starts = [b["start"] for b in response.json()["buckets"]]
-    assert starts[0] == "2026-11-01T00:00:00-04:00"
+    assert starts[0] == "2025-11-02T00:00:00-04:00"
     assert len(starts) == 4  # both occurrences of the repeated hour
 
 

@@ -15,7 +15,7 @@ from ha_spark.config import ConfigError, Settings
 from ha_spark.energy.models import ChargeIntent, ChargePlan
 from ha_spark.energy.soc_integrity import SocMeasurement, SocStatus
 from ha_spark.energy.soc_monitor import monitor_path
-from tests.api_helpers import OWNER_CONFIG_HEADERS, owner_client
+from tests.api_helpers import OWNER_CONFIG_HEADERS, owner_client, published_client
 from tests.authority_helpers import seed_settings, settings_bytes
 
 
@@ -85,6 +85,8 @@ def test_get_plan_null_without_a_plan(tmp_path: Path) -> None:
 def test_get_plan_returns_sensor_entities(tmp_path: Path) -> None:
     state = _state(tmp_path)
     state.set_plan(_plan())
+    # The daemon publishes the tick's observation verdict with the plan.
+    state.soc_observation_ok = True
     with _client(state) as client:
         body = client.get("/api/plan").json()
     by_id = {e["entity_id"]: e for e in body["plan"]}
@@ -164,7 +166,7 @@ def test_get_config_redacts_secrets(tmp_path: Path) -> None:
     body = resp.json()["settings"]
     assert body["octopus_api_key"] == {"secret": True, "set": True}
     assert body["axle_api_key"] == {"secret": True, "set": True}
-    assert body["agent_api_token"] == {"secret": True, "set": True}
+    assert "agent_api_token" not in body
 
 
 def test_unset_secret_not_rendered_as_redacted(tmp_path: Path) -> None:
@@ -172,29 +174,30 @@ def test_unset_secret_not_rendered_as_redacted(tmp_path: Path) -> None:
     with owner_client(_state(tmp_path)) as client:
         body = client.get("/api/config").json()["settings"]
     assert body["octopus_api_key"] == {"secret": True, "set": False}
-    assert body["agent_api_token"] == {"secret": True, "set": False}
+    assert "agent_api_token" not in body
 
 
 def test_post_redacted_secret_does_not_clobber_stored_value(tmp_path: Path) -> None:
     """GET-then-POST round-trip of the masked options must not overwrite the secret."""
-    state = _state(tmp_path, octopus_api_key="REAL_OCTO", agent_api_token="REAL_AGENT")
+    state = _state(tmp_path, octopus_api_key="REAL_OCTO", axle_api_key="REAL_AXLE")
     with owner_client(state) as client:
         # Posting the sentinel back (as a client echoing GET /api/config would) is a no-op.
         resp = client.post(
             "/api/config",
             json={
                 "expected_revision": state.settings_service.revision,
-                "changes": {"octopus_api_key": "***", "agent_api_token": "***", "min_soc": 25.0},
+                "changes": {"octopus_api_key": "***", "axle_api_key": "***", "min_soc": 25.0},
             },
         )
     assert resp.status_code == 200
     # Stored secrets are unchanged; the non-secret update still applied.
     assert state.settings.octopus_api_key == "REAL_OCTO"
-    assert state.settings.agent_api_token == "REAL_AGENT"
+    assert state.settings.axle_api_key == "REAL_AXLE"
     assert state.settings.min_soc == 25.0
     persisted = json.loads((tmp_path / "ha_spark_secrets.json").read_text())["secrets"]
     assert persisted["octopus_api_key"] == "REAL_OCTO"
-    assert persisted["agent_api_token"] == "REAL_AGENT"
+    assert persisted["axle_api_key"] == "REAL_AXLE"
+    assert "agent_api_token" not in persisted
     assert (
         json.loads((tmp_path / "ha_spark_config.json").read_text())["settings"]["min_soc"] == 25.0
     )
@@ -254,10 +257,11 @@ def test_ingress_app_serves_the_proxy(tmp_path: Path) -> None:
 
 
 def test_token_port_is_not_peer_restricted(tmp_path: Path) -> None:
-    app = build_app(_state(tmp_path), require_token=True, token="sekret")
-    with TestClient(app, client=("192.0.2.10", 50000)) as client:
-        assert client.get("/api/health").status_code == 401
-        ok = client.get("/api/health", headers={"Authorization": "Bearer sekret"})
+    state = _state(tmp_path, agent_surface="on")
+    with published_client(state, client=("192.0.2.10", 50000)) as client:
+        auth = client.headers.pop("Authorization")
+        assert client.get("/agent/plan").status_code == 401
+        ok = client.get("/agent/plan", headers={"Authorization": auth})
         assert ok.status_code == 200
 
 
@@ -290,15 +294,14 @@ def test_post_config_rejects_invalid_document_before_saving(
     assert state.settings.min_soc == 20.0
 
 
+@pytest.mark.parametrize(("field", "reason"), [
+    ("agent_api_token", "Unknown configuration fields"),
+    ("axle_api_key", "Invalid secret update: axle_api_key"),
+])
 def test_post_config_rejection_never_echoes_a_secret_value(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, field: str, reason: str,
 ) -> None:
-    """A bad value for a secret option must not echo that value in the 400 or logs.
-
-    pydantic's ValidationError embeds ``input_value``, so a rejected secret
-    value would otherwise leave the process in cleartext (CLAUDE.md top rule).
-    """
-    state = _state(tmp_path, agent_api_token="REAL_AGENT")
+    state = _state(tmp_path, axle_api_key="REAL_AXLE")
     seeded = settings_bytes(tmp_path)
     with caplog.at_level("WARNING"):
         with owner_client(state) as client:
@@ -306,15 +309,16 @@ def test_post_config_rejection_never_echoes_a_secret_value(
                 "/api/config",
                 json={
                     "expected_revision": state.settings_service.revision,
-                    "changes": {"agent_api_token": ["TOPSECRET_AGENT"]},
+                    "changes": {field: ["TOPSECRET_AGENT"]},
                 },
             )
     assert resp.status_code == 400
-    assert "agent_api_token" in resp.json()["error"]
+    assert reason in resp.json()["error"]
     assert "TOPSECRET_AGENT" not in resp.text
     assert "TOPSECRET_AGENT" not in caplog.text
     assert settings_bytes(tmp_path) == seeded
-    assert state.settings.agent_api_token == "REAL_AGENT"
+    assert state.settings.axle_api_key == "REAL_AXLE"
+    assert "agent_api_token" not in state.settings_service.read_view()["settings"]
 
 
 def test_post_config_rejection_of_nested_device_entry_is_secret_safe(tmp_path: Path) -> None:
@@ -340,7 +344,7 @@ def test_post_config_rejection_of_nested_device_entry_is_secret_safe(tmp_path: P
     assert "devices" in resp.json()["error"]
     assert "TOPSECRET_AGENT" not in resp.text
     assert not (tmp_path / "options.json").exists()
-    assert state.settings.agent_api_token == ""
+    assert "agent_api_token" not in state.settings.model_dump()
 
 
 def test_post_config_rejects_a_changed_db_path(
@@ -432,17 +436,15 @@ def test_published_port_has_no_config_routes_even_with_forged_ingress_headers(
     tmp_path: Path,
 ) -> None:
     """An agent token plus forged ingress headers never reaches an owner config route."""
-    state = _state(tmp_path, min_soc=20.0, agent_exposure="read")
-    app = build_app(state, require_token=True, token="sekret")
-    forged = {"Authorization": "Bearer sekret", **OWNER_CONFIG_HEADERS}
-    with TestClient(app, client=("192.0.2.10", 50000)) as client:
+    state = _state(tmp_path, min_soc=20.0, agent_surface="on")
+    forged = OWNER_CONFIG_HEADERS
+    with published_client(state, client=("192.0.2.10", 50000)) as client:
         assert client.get("/api/config", headers=forged).status_code == 404
         resp = client.post(
             "/api/config", json={"agent_exposure": "read_write", "min_soc": 30.0}, headers=forged
         )
         assert resp.status_code == 404
     assert not (tmp_path / "options.json").exists()
-    assert state.settings.agent_exposure == "read"
     assert state.settings.min_soc == 20.0
 
 

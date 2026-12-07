@@ -151,6 +151,11 @@ class MajorLoad(FrozenModel):
         return max(self.heating_demand_kw, self.cooling_demand_kw)
 
 
+def load_shares_sum_to_100(shares: Iterable[float]) -> bool:
+    """A connection's served-load shares sum to 100 within an absolute tolerance."""
+    return isclose(sum(shares), 100, abs_tol=1e-6, rel_tol=0)
+
+
 class Topology(FrozenModel):
     """Whole-document validation prevents duplicate or dangling allocations."""
 
@@ -195,9 +200,7 @@ class Topology(FrozenModel):
                 for b in self.banks
                 if b.connection_id == connection.id and b.load_source_entity is None
             ]
-            if shares and not isclose(
-                sum(s for s in shares if s is not None), 100, abs_tol=1e-6, rel_tol=0
-            ):
+            if shares and not load_shares_sum_to_100(s for s in shares if s is not None):
                 raise ValueError("invalid_load_shares")
         return self
 

@@ -1,0 +1,83 @@
+{
+  "status": "ok",
+  "plan_at": "2026-01-16T12:00:00+00:00",
+  "daemon": "running",
+  "integration_link": {
+    "solar_source": "entities",
+    "devices": null,
+    "authority_owner": "addon",
+    "evidence": null,
+    "flexibility_events": null,
+    "topology_source": "legacy",
+    "topology_revision": null,
+    "topology_reason": null,
+    "major_loads_reason": null,
+    "supply_guard_reason": null,
+    "state": "never_connected",
+    "site_id": null,
+    "integration_release_version": null,
+    "api_version": null,
+    "sent_at": null,
+    "snapshot_age_s": null,
+    "refused_site_id": null,
+    "native_soc_status": "unavailable",
+    "native_soc_pct": null,
+    "native_soc_age_s": null
+  },
+  "operating_mode": "optimise",
+  "authority": {
+    "mode": "optimise",
+    "epoch": 12,
+    "transition": {
+      "target": "observe",
+      "started_at": "2026-01-16T12:00:00Z",
+      "steps": [
+        "write_fallback",
+        "release_holds",
+        "commit_observe"
+      ],
+      "failing_actions": [
+        "[FAILED] charging handover not verified"
+      ]
+    },
+    "transition_target": "observe",
+    "transition_state": "pending",
+    "failing_actions": [
+      "[FAILED] charging handover not verified"
+    ],
+    "holds": [
+      {
+        "cause": "dispatch",
+        "started_at": "2026-01-16T12:00:00Z",
+        "trusted_end": "2026-01-16T13:00:00Z",
+        "device": {
+          "driver": "solis",
+          "power_switch": "switch.example_mode_canary",
+          "hub": "example_hub_canary",
+          "slave": 41
+        },
+        "requested": "off",
+        "confirmed": true,
+        "owned": true,
+        "pending_release": false,
+        "clear_count": 0,
+        "last_clear_report_at": null,
+        "evidence_stale_since": null,
+        "degraded_notified": false,
+        "remap_notified": false,
+        "release_refused_since": null,
+        "release_refused_reason": null,
+        "release_refused_notified": false
+      }
+    ],
+    "fallback": {
+      "active": true,
+      "causes": [
+        "soc_integrity"
+      ]
+    },
+    "last_changed_at": "2026-01-16T12:00:00+00:00",
+    "requester_kind": "ingress",
+    "save_failed": false
+  }
+}

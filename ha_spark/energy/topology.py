@@ -33,7 +33,10 @@ Percent = Annotated[float, Field(strict=True, ge=0, le=100, allow_inf_nan=False)
 DriverKind = Literal["solis", "alphaess"]
 
 FIXED_EXPORT_CEILING_REFUSAL = "fixed export command exceeds the effective discharge ceiling"
-FIXED_EXPORT_COMMAND_A: dict[DriverKind, float | None] = {"solis": 62.5, "alphaess": None}
+_SOLIS_EXPORT_A: float = 62.5
+FIXED_EXPORT_COMMAND_A: dict[DriverKind, float | None] = {
+    "solis": _SOLIS_EXPORT_A, "alphaess": None,
+}
 
 
 class FrozenModel(BaseModel):
@@ -167,6 +170,11 @@ class MajorLoadObservation:
     reported_at: datetime | None = None
 
 
+def load_shares_sum_to_100(shares: Iterable[float]) -> bool:
+    """Check a connection's percentage shares with an absolute tolerance."""
+    return isclose(sum(shares), 100, abs_tol=1e-6, rel_tol=0)
+
+
 class Topology(FrozenModel):
     """Whole-document validation prevents duplicate or dangling allocations."""
 
@@ -211,9 +219,7 @@ class Topology(FrozenModel):
                 for b in self.banks
                 if b.connection_id == connection.id and b.load_source_entity is None
             ]
-            if shares and not isclose(
-                sum(s for s in shares if s is not None), 100, abs_tol=1e-6, rel_tol=0
-            ):
+            if shares and not load_shares_sum_to_100(s for s in shares if s is not None):
                 raise ValueError("invalid_load_shares")
         return self
 
@@ -241,7 +247,8 @@ def driver_capabilities(kind: DriverKind) -> DriverCapabilities:
     """AlphaESS has no settable charge rate but retains owner planning limits."""
     if kind == "solis":
         return DriverCapabilities(
-            charge_ceiling_a=62.5, discharge_ceiling_a=62.5, setpoint_step_a=1,
+            charge_ceiling_a=_SOLIS_EXPORT_A, discharge_ceiling_a=_SOLIS_EXPORT_A,
+            setpoint_step_a=1,
             coarse_hold=True,
         )
     if kind == "alphaess":
@@ -418,6 +425,26 @@ def split_bank_allocation(
     )
 
 
+def validate_charge_capacity(
+    bank: BankLimits,
+    connection: ConnectionLimits,
+    *,
+    charge_efficiency: float,
+    base_load_kw: float = 0,
+    active_major_loads_kw: float = 0,
+    reserve_kw: float = 0,
+    planned_v2l_dc_kw: float = 0,
+) -> None:
+    """Raise if the bank, connection or per-slot charge inputs are incompatible."""
+    values = (base_load_kw, active_major_loads_kw, reserve_kw, planned_v2l_dc_kw)
+    if (
+        bank.connection_id != connection.id
+        or not all(isfinite(v) and v >= 0 for v in values)
+        or (not isfinite(charge_efficiency) or not 0 < charge_efficiency <= 1)
+    ):
+        raise ValueError("invalid_capacity_input")
+
+
 def charge_capacity_kw(
     bank: BankLimits,
     connection: ConnectionLimits,
@@ -433,13 +460,11 @@ def charge_capacity_kw(
     For shared connections the caller passes only the remaining connection budget
     to each allocation: this primitive must not grant the same AC budget twice.
     """
-    values = (base_load_kw, active_major_loads_kw, reserve_kw, planned_v2l_dc_kw)
-    if (
-        bank.connection_id != connection.id
-        or not all(isfinite(v) and v >= 0 for v in values)
-        or (not isfinite(charge_efficiency) or not 0 < charge_efficiency <= 1)
-    ):
-        raise ValueError("invalid_capacity_input")
+    validate_charge_capacity(
+        bank, connection, charge_efficiency=charge_efficiency, base_load_kw=base_load_kw,
+        active_major_loads_kw=active_major_loads_kw, reserve_kw=reserve_kw,
+        planned_v2l_dc_kw=planned_v2l_dc_kw,
+    )
     return max(
         0,
         min(
@@ -490,7 +515,7 @@ def is_running(
 
 # Legacy settings carry no discharge amps. The fixed Solis export command is
 # the legacy discharge limit, so a legacy topology never refuses that command.
-_LEGACY_DISCHARGE_A = 62.5
+_LEGACY_DISCHARGE_A = _SOLIS_EXPORT_A
 
 
 class LegacyV2L(FrozenModel):

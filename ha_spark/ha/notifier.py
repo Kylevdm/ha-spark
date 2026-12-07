@@ -11,7 +11,8 @@ import hashlib
 
 from ha_spark.config import Settings
 from ha_spark.energy.v2l import notification_service
-from ha_spark.ha.rest import HomeAssistantRest, notify
+from ha_spark.ha.notices import NoticeKind, notice_sent, send_notice
+from ha_spark.ha.rest import HomeAssistantRest
 from ha_spark.logging import get_logger
 
 log = get_logger(__name__)
@@ -28,6 +29,7 @@ async def send_notification(
     rest: HomeAssistantRest,
     title: str,
     message: str,
+    kind: NoticeKind,
     *,
     notification_id: str | None = None,
 ) -> None:
@@ -41,7 +43,7 @@ async def send_notification(
     if service:
         domain = "notify"
         try:
-            await notify(rest, service, title, message)
+            await send_notice(rest, service, title, message, kind)
             return
         except Exception:  # noqa: BLE001 - a notice is never a gate
             log.warning("Notification to %s.%s failed", domain, service)
@@ -58,5 +60,6 @@ async def send_notification(
                 "notification_id": notification_id or _stable_notification_id(title),
             },
         )
+        notice_sent(kind)
     except Exception:  # noqa: BLE001 - a notice is never a gate
         log.warning("Notification to %s.create failed", domain)

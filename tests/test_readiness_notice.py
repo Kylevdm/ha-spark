@@ -15,8 +15,11 @@ from tests.authority_helpers import seed_authority
 from tests.test_readiness import fixture
 
 
+@pytest.mark.parametrize("status", [200, 500])
 @respx.mock
-async def test_notice_once_rearms_only_after_fail_and_persists_first(tmp_path):
+async def test_notice_once_rearms_only_after_fail_and_persists_first(
+    tmp_path, observed_notices, status,
+):
     settings = Settings(ha_url="http://ha.test", ha_token="test",
                         db_path=str(tmp_path / "events.db"), readiness_window_days=1)
     store = seed_authority(settings, "protect", context=ExecutionContext())
@@ -30,7 +33,7 @@ async def test_notice_once_rearms_only_after_fail_and_persists_first(tmp_path):
         assert store.state.model_dump(exclude={"readiness_notice"}) == before
         assert b"Cost delta" in request.content
         assert b"MAE" in request.content
-        return Response(200, json=[])
+        return Response(status, json=[])
 
     route.mock(side_effect=delivered)
     async with HomeAssistantRest(settings.ha_rest_url, settings.auth_token) as rest:
@@ -44,6 +47,7 @@ async def test_notice_once_rearms_only_after_fail_and_persists_first(tmp_path):
         assert not store.state.readiness_notice.notified
         await notify_readiness(result, settings, rest, store)
     assert route.call_count == 2
+    assert observed_notices == (["optimise_readiness"] * 2 if status == 200 else [])
     assert store.state.model_dump(exclude={"readiness_notice"}) == before
 
 

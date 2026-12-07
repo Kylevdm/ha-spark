@@ -1,0 +1,12 @@
+{
+  "status": 200,
+  "body": {
+    "generated_at": "2026-01-16T12:00:00+00:00",
+    "lines": [
+      "[APPLIED] charge window 23:30 to 05:00 at 50 A",
+      "[APPLIED] charge current set to 50 A"
+    ],
+    "outcome": "applied",
+    "reason": null
+  }
+}

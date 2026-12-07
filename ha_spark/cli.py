@@ -25,7 +25,7 @@ from uuid import UUID
 import yaml
 
 from ha_spark.api.site_pairing import REPLACE_TEXT
-from ha_spark.authority import authority_view, load_authority
+from ha_spark.authority import authority_view, load_authority, retirement_status
 from ha_spark.config import _SECRET_OPTION_KEYS, ConfigError, Settings, load_settings
 from ha_spark.daemon_channel import (
     MAX_CONFIG_BYTES,
@@ -70,7 +70,11 @@ from ha_spark.energy.readiness_ledger import ReadinessLedger, slot_start
 from ha_spark.energy.readiness_measurements import COMPONENTS, ReadinessDays
 from ha_spark.energy.report import format_plan
 from ha_spark.energy.scheduler import run_forever
-from ha_spark.energy.solar_source import NATIVE_PREVIEW_NOTE, solar_source_from_store
+from ha_spark.energy.solar_source import (
+    NATIVE_PREVIEW_NOTE,
+    NATIVE_SOC_PREVIEW_NOTE,
+    solar_source_from_store,
+)
 from ha_spark.energy.sources import _to_float
 from ha_spark.energy.stats import (
     LoadAccuracy,
@@ -670,14 +674,21 @@ async def _cmd_plan(settings: Settings, *, apply: bool) -> int:
             _print_reply(reply)
             return 1 if reply.error else 0
     source = solar_source_from_store(settings)
+    native_soc_preview = retirement_status(settings) is not None
     async with HomeAssistantRest(
         settings.ha_rest_url, settings.auth_token, timeout=settings.ha_timeout
     ) as rest:
-        run = await current_plan(settings, rest, source=source)
-        plan, load_source = run.plan, run.load_source
-        print(format_plan(plan, load_source, forecast_date=run.forecast.target_date, tz=run.tz))
+        run = await current_plan(
+            settings, rest, source=source, native_soc_preview=native_soc_preview,
+        )
+        print(format_plan(
+            run.plan, run.load_source, forecast_date=run.forecast.target_date, tz=run.tz,
+            why=run.why, native_soc_preview=native_soc_preview,
+        ))
         if source.kind == "native":
             print(NATIVE_PREVIEW_NOTE)
+        if native_soc_preview:
+            print(NATIVE_SOC_PREVIEW_NOTE)
         if apply:
             print(REFUSED)
     return 0
@@ -1170,6 +1181,15 @@ def build_parser() -> argparse.ArgumentParser:
     secret.add_argument("key")
     secret.add_argument("--clear", action="store_true")
     config_sub.add_parser("import").add_argument("file", type=Path)
+
+    api_client = sub.add_parser("api-client", help="Manage read-only API client credentials")
+    client_sub = api_client.add_subparsers(dest="client_command", required=True)
+    client_sub.add_parser("create").add_argument("name")
+    client_sub.add_parser("list")
+    client_sub.add_parser("revoke").add_argument("name")
+    set_level = client_sub.add_parser("set-level")
+    set_level.add_argument("name")
+    set_level.add_argument("level", choices=("read",))
 
     pair = sub.add_parser("pair", help="Replace pairing after re-adding the integration")
     pair.add_argument("--replace", action="store_true", required=True)
@@ -1710,6 +1730,27 @@ async def _cmd_inverter_show(settings: Settings) -> int:
     return 0
 
 
+async def _cmd_api_client(settings: Settings, args: argparse.Namespace) -> int:
+    if args.client_command == "create":
+        reply = await submit_socket(settings, "api_client_create", client_name=args.name)
+    elif args.client_command == "list":
+        reply = await submit_socket(settings, "api_client_list")
+    elif args.client_command == "revoke":
+        reply = await submit_socket(settings, "api_client_revoke", client_name=args.name)
+    else:
+        reply = await submit_socket(settings, "api_client_set_level", client_name=args.name,
+                                    client_level=args.level)
+    if reply is None:
+        print("[REFUSED] no ha-spark daemon running")
+        return 2
+    if reply.error is not None:
+        print(f"[REFUSED] {reply.error}")
+        return 1
+    if reply.text:
+        print(reply.text)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     # argparse echoes unexpected arguments; secret entry must never echo argv.
@@ -1719,7 +1760,7 @@ def main(argv: list[str] | None = None) -> int:
             print("[REFUSED] set-secret requires a secret field; value comes from stdin")
             return 2
     parser = build_parser()
-    if argv and argv[0] in {"config", "stats"}:
+    if argv and argv[0] in {"api-client", "config", "stats"}:
         # argparse errors echo the offending arguments, which can contain secrets.
         try:
             with contextlib.redirect_stderr(io.StringIO()):
@@ -1729,6 +1770,8 @@ def main(argv: list[str] | None = None) -> int:
                 raise
             if argv[0] == "stats":
                 print("Invalid stats command; see `ha-spark stats --help`", file=sys.stderr)
+            elif argv[0] == "api-client":
+                print("[REFUSED] invalid API client command; see `ha-spark api-client --help`")
             else:
                 print("[REFUSED] invalid config command; see `ha-spark config --help`")
             return 2
@@ -1740,6 +1783,13 @@ def main(argv: list[str] | None = None) -> int:
             return asyncio.run(_cmd_config(Settings(), args))
         except (ConfigError, ValueError, OSError, EOFError):
             print("[REFUSED] configuration command failed")
+            return 2
+
+    if args.command == "api-client":
+        try:
+            return asyncio.run(_cmd_api_client(Settings(), args))
+        except (ConfigError, ValueError, OSError):
+            print("[REFUSED] API client command failed")
             return 2
 
     if args.command == "stats":

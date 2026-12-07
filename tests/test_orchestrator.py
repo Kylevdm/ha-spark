@@ -53,7 +53,7 @@ async def test_agent_predictions_preserve_advisory_decisions(tmp_path: Path, mon
         ),
     ]
     settings = Settings(db_path=str(tmp_path / "ha_spark.db"))
-    async def orchestrate(_settings):
+    async def orchestrate(_settings, *, read_only):
         return decisions
 
     monkeypatch.setattr(tools, "orchestrate", orchestrate)

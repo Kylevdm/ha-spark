@@ -11,7 +11,8 @@ do not trust their caller by default. In add-on mode the ingress app is built
 with ``ingress_peer=INGRESS_PROXY_IP`` and answers 403 to ingress requests whose
 socket peer is not HA's ingress proxy (which authenticates the user);
 forwarding headers cannot bypass the peer check. In standalone/dev mode the listener binds to
-loopback only. The published agent port is gated by a bearer token instead.
+loopback only. The optional published port serves only the read-only API,
+authenticated with a credential for each API client.
 
 Owner-only routes (the app shell, ``/api/mode`` and ``/api/config``) exist
 only on the ingress app, never on the published port or the standalone
@@ -32,24 +33,29 @@ from pathlib import Path
 from typing import Any, cast
 
 import uvicorn
-from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictInt, StrictStr, ValidationError
 
 from ha_spark.agent import auth, tools
-from ha_spark.agent.exposure import OPERATION_TIERS, allowed, surface_on
+from ha_spark.agent.api_clients import ApiClientStore
+from ha_spark.agent.api_gate import ApiClientGate
+from ha_spark.agent.exposure import PUBLISHED_ROUTES, allowed, principal_from
 from ha_spark.api import site_pairing
+from ha_spark.api.activity_view import read_activity
 from ha_spark.api.commands import CommandQueue, CommandResult, FetchRequest, Kind
 from ha_spark.api.contract import (
     SUPPORTED_API_VERSIONS,
     AuthorityInputs,
     IntegrationLink,
     SiteSnapshot,
+    dispatch_handover,
     link_view,
     major_load_observations,
     plan_summary,
     snapshot_acceptable,
+    snapshot_evidence,
     version_refusal,
 )
 from ha_spark.api.history import (
@@ -60,9 +66,11 @@ from ha_spark.api.history import (
     read_statistics_evidence,
 )
 from ha_spark.api.native_apply import snapshot_soc
+from ha_spark.api.savings_view import PERIODS, SavingsRange, empty_range, savings_range
 from ha_spark.api.site_pairing import load_pairing, save_pairing
 from ha_spark.api.snapshot_v4 import parse_snapshot_v4
 from ha_spark.api.static_assets import packaged_assets
+from ha_spark.api.status_view import SocProjection, status_payload
 from ha_spark.api.timeline import household_midnight, timeline_payload
 from ha_spark.api.topology_intake import accept_topology, parse_major_loads, parse_supply_guard
 from ha_spark.authority import (
@@ -85,8 +93,10 @@ from ha_spark.daemon_channel import Request as DaemonRequest
 from ha_spark.devices.execution import execution_context
 from ha_spark.devices.outcomes import ActionLine, ActionOutcome
 from ha_spark.energy import v2l
+from ha_spark.energy.activity import ActivityRecorder
 from ha_spark.energy.axle_events import AxleEvent, window_evidence
 from ha_spark.energy.carbon import carbon_payload
+from ha_spark.energy.db_path import table_present
 from ha_spark.energy.energy_ledger import EnergyLedger, LedgerSlot
 from ha_spark.energy.forecast import load_timezone
 from ha_spark.energy.ledger_repair import claim_repair, last_repair, run_ledger_repair
@@ -94,6 +104,7 @@ from ha_spark.energy.models import ChargePlan, ExportIntent
 from ha_spark.energy.plan_run import StoredPlanRun
 from ha_spark.energy.publish import plan_to_payload
 from ha_spark.energy.readiness_measurements import HALF_HOUR
+from ha_spark.energy.slot_measurements import day_bounds, slot_start
 from ha_spark.energy.soc_integrity import SocMeasurement, SocStatus
 from ha_spark.energy.solar_forecasts import recorded_solar
 from ha_spark.energy.solar_measured import MeasuredSolar
@@ -121,20 +132,18 @@ INGRESS_PORT = 8099
 # The Supervisor's ingress proxy address on the internal hassio network. HA's
 # add-on docs: "Only connections from 172.30.32.2 must be allowed."
 INGRESS_PROXY_IP = "172.30.32.2"
-# Optional published port (Task 9): bound only when the user opts in via
-# `agent_surface == "on"` and `agent_expose_port`. Mapped to the host in config.yaml.
+# Optional read-only API port, mapped to the host when the owner opts in.
 AGENT_PORT = 8098
 STATE_ATTR = "ha_spark_state"
-# The fixed answer to every agent config change (``/agent/config`` and the MCP
-# ``set_config`` tool) until owner-approved config proposals exist (#457).
-AGENT_CONFIG_REFUSAL: dict[str, str] = {
-    "error": "unavailable",
-    "detail": "agent config changes need owner approval, which is not available in this version",
-}
 
 
 # Above one 60 s daemon tick, below HA's ingress proxy timeout.
 _MODE_REPLY_TIMEOUT_S = 90
+# Typed replan outcome (#639): a closed set of fixed reason constants. The
+# route never copies reply text, line text or exception text into a reason.
+_REPLAN_REFUSED_REASON = "a device action was refused"
+_REPLAN_OBSERVE_REASON = "the run executed in observe"
+_REPLAN_NOT_APPLIED_REASON = "not every plan line was read back as applied"
 _PAGE_HEADERS = {
     "Content-Security-Policy": (
         "default-src 'self'; script-src 'self'; connect-src 'self'; "
@@ -185,6 +194,9 @@ _REPAIR_ROUTES = frozenset({
 })
 
 
+_SavingsCacheKey = tuple[datetime, tuple[datetime, datetime | None] | None, str, str]
+
+
 class AppState:
     """Daemon/API state; settings operations delegate to the settings service.
 
@@ -206,7 +218,10 @@ class AppState:
         self.plan_run: StoredPlanRun | None = None
         self.plan_at = plan_at
         self.executor = executor
+        self.activity: ActivityRecorder | None = None
         self.intake_lock = asyncio.Lock()
+        self.savings_lock = asyncio.Lock()
+        self.savings_cache: tuple[_SavingsCacheKey, bytes] | None = None
         self.refused_site: str | None = None
         self.integration_link = IntegrationLink(
             None, None, False, ParsedSolarForecast(load_solar_source_kind(settings)),
@@ -215,6 +230,12 @@ class AppState:
         self.commands = CommandQueue("")
         self.loop_tick: datetime | None = None
         self.soc_observation_ok: bool = False
+        # #854: display-only projections for the ingress status route, set where
+        # the boolean above is set; never read by a planner, gate or write path.
+        self.soc_projection: SocProjection | None = None
+        # The last accepted heartbeat's guard verdict; False on add-on-owned
+        # sites and before any heartbeat.
+        self.guard_limited: bool = False
         # The running owner repair job, held so it is never garbage-collected.
         self.statistics_repair_task: asyncio.Task[None] | None = None
         # Ids of export transitions already notified (or knowingly left unsent).
@@ -274,6 +295,7 @@ class AppState:
             "preconditions": {target: dict(unchecked)
                               for target in ("observe", "protect", "optimise")},
             "planned_export": self._planned_export_view(),
+            "supervisions": [],
         }
         authority = link.v4.authority
         if (authority is None or link.received_at is None or link.skew
@@ -286,6 +308,16 @@ class AppState:
             view["failing_actions"] = list(authority.transition.failing_actions)
         if authority.store_state != "ok":
             view["mode"] = "authority_unknown"
+        else:
+            view["supervisions"] = [
+                {"inverter_id": entry.inverter_id, "id": supervision.id,
+                 "event": supervision.event.model_dump(mode="json", include={
+                     "direction", "start", "end",
+                 }),
+                 "ends_at": supervision.ends_at.isoformat()}
+                for entry in link.v4.export
+                if (supervision := entry.supervision) is not None
+            ]
         view["command_results"] = [r.model_dump(mode="json")
                                    for r in self.commands.results.values()]
         return view
@@ -397,7 +429,7 @@ class AppState:
             ])
         return reply
 
-    def integration_link_view(self) -> dict[str, object]:
+    def integration_link_view(self, *, for_socket: bool = False) -> dict[str, object]:
         """Read the current link without affecting authority or planning."""
         now = datetime.now(UTC)
         measurement = (
@@ -405,13 +437,19 @@ class AppState:
             if self.settings_service.repair is not None
             else snapshot_soc(self.integration_link, now, self.settings)
         )
-        return {**link_view(self.integration_link, now),
+        view = {**link_view(self.integration_link, now),
                 "refused_site_id": self.refused_site,
                 "native_soc_status": measurement.status.value,
                 "native_soc_pct": measurement.value,
                 "native_soc_age_s": (
                     int(measurement.age_s) if measurement.age_s is not None else None
                 )}
+        # Health reads the source entities itself. Keep their ids off HTTP diagnostics.
+        if for_socket and retirement_status(self.settings) is not None:
+            evidence = snapshot_evidence(self.integration_link, now)
+            view["evidence_options"] = evidence.model_dump(mode="json") if evidence else None
+            view["dispatch_handover"] = dispatch_handover(self.integration_link)
+        return view
 
     @property
     def settings(self) -> Settings:
@@ -432,6 +470,21 @@ class AppState:
         self.plan = plan
         self.plan_run = plan_run
         self.plan_at = datetime.now(UTC)
+
+    def agent_mode(self) -> str:
+        """Read the confirmed authority view, not the retired local mode."""
+        v4 = self.integration_link.v4
+        if (self.executor is None
+                or (v4 is not None and v4.owner in ("pending_integration", "pending_addon"))
+                or rollback_pending(self.settings)
+                or (v4 is not None and v4.owner == "integration"
+                    and retirement_status(self.settings) != "retired")):
+            return "authority_unknown"
+        view = self.executor.authority_status()
+        mode = view.get("mode")
+        if not view.get("save_failed") and isinstance(mode, str):
+            return mode if mode in ("observe", "protect", "optimise") else "authority_unknown"
+        return "authority_unknown"
 
     def current_options(self) -> dict[str, Any]:
         return self.settings_service.read_view()
@@ -459,120 +512,68 @@ def _iso(dt: datetime | None) -> str | None:
     return dt.isoformat() if dt is not None else None
 
 
+def _replan_outcome(reply: Reply) -> tuple[str, str | None]:
+    """Steps 5-8 of the typed replan outcome (#639); error replies were answered above.
+
+    Never "applied" without at least one line, every line verified, and the run
+    not in Observe; never on a joined request (that is "combined").
+    """
+    if reply.operating_mode == "observe":
+        # Whatever the lines say: Observe computes and writes nothing.
+        return "computed_only", _REPLAN_OBSERVE_REASON
+    verified = (ActionOutcome.VERIFIED, ActionOutcome.UNCHANGED_VERIFIED)
+    applied = bool(reply.lines) and all(line.outcome in verified for line in reply.lines)
+    if reply.joined:
+        # One run, one shared reply, never a resubmit: the shared verdict is
+        # the detail, carried as a fixed reason code.
+        return "combined", "applied" if applied else "not_applied"
+    if applied:
+        return "applied", None
+    return "not_applied", _REPLAN_NOT_APPLIED_REASON
+
+
 def _state_of(request: Request) -> AppState:
     state: AppState = getattr(request.app.state, STATE_ATTR)
     return state
 
 
-class _Gate:
-    """FastAPI dependency enforcing :func:`~ha_spark.agent.exposure.allowed`.
+def _authority_status_view(st: AppState) -> dict[str, Any]:
+    """The authority facts /api/health and /api/status share; read-only."""
+    if st.executor is not None:
+        return st.executor.authority_status()
+    repair = st.settings_service.repair
+    loaded = load_authority(st.settings if repair is None else st.settings_service.bootstrap)
+    return authority_view(loaded.state, known=loaded.status == "known")
 
-    Resolves the operation's tier from :data:`OPERATION_TIERS` and evaluates the
-    live ``state.settings`` per request, so runtime exposure changes apply
-    without a rebuild. A denied tier 404s, reading the same as a route that was
-    never registered -- in particular never a 405, since the path/method always
-    matches and the dependency rejects before the handler runs.
-    """
 
-    def __init__(self, state: AppState, operation: str) -> None:
-        self._state = state
-        # Public: the schema filter reads the operation back off the registered
-        # route's own gate rather than restating the binding (see
-        # :func:`_gate_bindings`).
-        self.operation = operation
+def _register_agent_reads(app: FastAPI, state: AppState) -> None:
+    """Register only the read set on the published listener."""
 
-    async def __call__(self) -> None:
-        if not allowed(self._state, OPERATION_TIERS[self.operation]):
+    async def read_gate(request: Request) -> None:
+        if not allowed(state, principal_from(request.scope), "read"):
             raise HTTPException(status_code=404)
 
+    dependencies = [Depends(read_gate)]
 
-# (path, lowercase method, operation) per gated route -- lowercase to match the
-# schema's method keys.
-_GateBindings = tuple[tuple[str, str, str], ...]
+    @app.get("/agent/plan", dependencies=dependencies)
+    async def plan() -> tools.PlanSnapshotResult:
+        return tools.get_plan(
+            state.settings, state.plan, state.plan_run, state.plan_at, state.agent_mode(),
+        )
 
-
-def _gate_bindings(router: APIRouter) -> _GateBindings:
-    """The route -> operation binding, read back off each route's own :class:`_Gate`.
-
-    The gate the request path evaluates is the only place a route's operation is
-    named, so the schema filter cannot drift from what is enforced and adding a
-    route needs no second edit (#93 flagged this matrix being written twice).
-    Only the *binding* is static here; the exposure decision it feeds is still
-    taken per request against the live settings.
-    """
-    bindings: list[tuple[str, str, str]] = []
-    for route in router.routes:
-        if not isinstance(route, APIRoute):
-            continue
-        for dependency in route.dependencies:
-            gate = dependency.dependency
-            if isinstance(gate, _Gate):
-                bindings.extend(
-                    (route.path, method.lower(), gate.operation) for method in route.methods or ()
-                )
-    return tuple(bindings)
-
-
-class _SparkAPI(FastAPI):
-    """App whose ``/openapi.json`` reflects the *current* gate.
-
-    Routes are registered once and gated per request (:class:`_Gate`), so the
-    advertised schema must apply the same predicate per call: an operation
-    denied at the live tier is filtered out, keeping "absent below this tier"
-    true for discovery as well as execution.
-    """
-
-    def __init__(self, *args: Any, gate_bindings: _GateBindings, **kwargs: Any) -> None:
-        self._gate_bindings = gate_bindings
-        super().__init__(*args, **kwargs)
-
-    def openapi(self) -> dict[str, Any]:
-        self.openapi_schema = None  # settings may have changed since the last call
-        schema = super().openapi()
-        state: AppState = getattr(self.state, STATE_ATTR)
-        paths: dict[str, Any] = schema.get("paths", {})
-        for path, method, operation in self._gate_bindings:
-            if allowed(state, OPERATION_TIERS[operation]):
-                continue
-            ops: dict[str, Any] | None = paths.get(path)
-            if ops is not None:
-                ops.pop(method, None)
-                if not ops:
-                    paths.pop(path, None)
-        return schema
-
-
-def _agent_router(state: AppState) -> APIRouter:
-    """Build the ``/agent/*`` router: every route registered once, each behind a
-    request-time :class:`_Gate`.
-
-    ``state.settings`` is read per request (never captured here), so
-    ``POST /api/config`` exposure changes take effect without a restart, and
-    ``agent_surface == "off"`` denies every route (#93).
-    """
-    router = APIRouter(prefix="/agent")
-
-    @router.get("/plan", dependencies=[Depends(_Gate(state, "get_plan"))])
-    async def plan() -> tools.PlanResult:
-        return await tools.get_plan(state.settings)
-
-    @router.get("/state", dependencies=[Depends(_Gate(state, "get_state"))])
+    @app.get("/agent/state", dependencies=dependencies)
     async def state_() -> tools.StateResult:
-        return await tools.get_state(state.settings)
+        return tools.get_state(state.settings, state.plan_run, state.plan_at, state.agent_mode())
 
-    @router.get("/forecast", dependencies=[Depends(_Gate(state, "get_forecast"))])
+    @app.get("/agent/forecast", dependencies=dependencies)
     async def forecast() -> tools.ForecastResult:
-        return await tools.get_forecast(state.settings)
+        return tools.get_forecast(state.plan_run, state.plan_at)
 
-    @router.get("/predictions", dependencies=[Depends(_Gate(state, "get_predictions"))])
+    @app.get("/agent/predictions", dependencies=dependencies)
     async def predictions() -> tools.PredictionsResult:
         return await tools.get_predictions(state.settings)
 
-    @router.get("/health", dependencies=[Depends(_Gate(state, "get_health"))])
-    async def health_() -> tools.HealthResult:
-        return await tools.get_health(state.settings)
-
-    @router.get("/statistics", dependencies=[Depends(_Gate(state, "get_statistics"))])
+    @app.get("/agent/statistics", dependencies=dependencies)
     async def statistics(range: str, at: str | None = None) -> tools.StatisticsResult:
         try:
             return await tools.get_statistics(state.settings, range, at)
@@ -581,79 +582,64 @@ def _agent_router(state: AppState) -> APIRouter:
         except tools.StatisticsUnavailable:
             raise HTTPException(status_code=503, detail="statistics unavailable") from None
 
-    @router.get("/context", dependencies=[Depends(_Gate(state, "get_context"))])
+    @app.get("/agent/context", dependencies=dependencies)
     async def context() -> tools.ContextResult:
         return await tools.get_context(state.settings)
 
-    @router.post("/context", dependencies=[Depends(_Gate(state, "add_context"))])
-    async def add_context(body: dict[str, object]) -> tools.ContextResult:
-        try:
-            return await tools.add_context(
-                state.settings,
-                str(body["kind"]),
-                date.fromisoformat(str(body["start_date"])),
-                date.fromisoformat(str(body["end_date"])),
-                note=str(body.get("note", "")),
-            )
-        except (KeyError, ValueError) as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    @router.post("/run", dependencies=[Depends(_Gate(state, "run_plan"))])
-    async def run() -> tools.PlanResult:
-        return await tools.run_plan(state.settings, executor=state.executor)
+def _published_app(state: AppState, store: ApiClientStore) -> FastAPI:
+    from ha_spark.agent.mcp_server import build_mcp
 
-    @router.post("/config", dependencies=[Depends(_Gate(state, "set_config"))])
-    async def config() -> JSONResponse:
-        # Agents may not change configuration until owner-approved config
-        # proposals exist (ADR-0006, #457): refuse without reading the body.
-        return JSONResponse(AGENT_CONFIG_REFUSAL, status_code=409)
+    # The mount's lifespan is not run automatically; adopt its session manager.
+    mcp_app = build_mcp(state).streamable_http_app()
+    app = FastAPI(title="ha-spark", docs_url=None, redoc_url=None, openapi_url=None,
+                  lifespan=mcp_app.router.lifespan_context)
+    _register_agent_reads(app, state)
+    app.mount("/mcp", mcp_app)
 
-    return router
+    @app.get("/openapi.json", include_in_schema=False)
+    async def openapi_schema() -> dict[str, Any]:
+        # Every admitted principal has the same read level; the schema is static.
+        return app.openapi()
+
+    routes = frozenset(
+        (method, route.path) for route in app.routes if isinstance(route, APIRoute)
+        for method in route.methods or ()
+    )
+    if routes != PUBLISHED_ROUTES:
+        raise RuntimeError("published API routes differ from the read-only allowlist")
+    app.add_middleware(_RepairGate, state=state, ui_paths=set())
+    app.add_middleware(ApiClientGate, state=state, store=store, routes=PUBLISHED_ROUTES)
+    return app
 
 
 def build_app(
     state: AppState,
     *,
-    require_token: bool = False,
-    token: str = "",
+    api_clients: ApiClientStore | None = None,
     ingress_peer: str | None = None,
     integration: IntegrationDiscovery | None = None,
     measured_solar: MeasuredSolar | None = None,
 ) -> FastAPI:
     """Build the FastAPI app with the API routes bound to ``state``.
 
-    ``require_token``/``token`` gate every route (including ``/api/*``) behind
-    bearer auth -- used by the published port (Task 9). ``ingress_peer``, set
-    for the add-on ingress listener, answers 403 to ingress requests (``/mcp``
-    included) whose socket peer is not that address. ``integration`` isolates
-    the heartbeat namespace under its per-boot credential before those checks.
+    ``api_clients`` selects the isolated published listener. ``ingress_peer``
+    restricts ingress to its socket peer, and ``integration`` isolates its
+    heartbeat namespace behind the integration's per-boot bearer.
     """
     if integration is not None and (
-        require_token or ingress_peer is None or state.settings_service.bootstrap.is_standalone
+        api_clients is not None or ingress_peer is None
+        or state.settings_service.bootstrap.is_standalone
     ):
         raise ValueError("Integration requires the add-on ingress listener")
+    if api_clients is not None:
+        if ingress_peer is not None:
+            raise ValueError("Published API and ingress require separate listeners")
+        return _published_app(state, api_clients)
 
-    # Local import: mcp_server does ``from ha_spark.api.server import AppState``,
-    # so a module-top import would cycle.
-    from ha_spark.agent.mcp_server import build_mcp
-
-    # FastMCP's streamable-HTTP app owns its own lifespan (a StreamableHTTP
-    # session manager); FastAPI does NOT auto-run a mounted sub-app's lifespan,
-    # so we adopt it as the app's lifespan or /mcp 500s with "Task group is not
-    # initialized". Build the app and read its lifespan BEFORE creating FastAPI.
-    mcp_app = build_mcp(state).streamable_http_app()
-    # Built before the app so the schema filter is handed the bindings of the
-    # very router that gets included below -- one object, no restated table.
-    agent_router = _agent_router(state)
-    app = _SparkAPI(
-        title="ha-spark",
-        docs_url=None,
-        redoc_url=None,
-        lifespan=mcp_app.router.lifespan_context,
-        gate_bindings=_gate_bindings(agent_router),
-    )
+    app = FastAPI(title="ha-spark", docs_url=None, redoc_url=None, openapi_url=None)
     setattr(app.state, STATE_ATTR, state)
-    ingress = ingress_peer is not None and not require_token
+    ingress = ingress_peer is not None
     app.state.ingress = ingress
     if ingress:
         # A slash redirect would answer a UI path without the page headers.
@@ -670,13 +656,9 @@ def build_app(
             state.commands = CommandQueue(integration.session_id)
         app.add_middleware(_IntegrationGate, state=state, integration=integration)
 
-    if require_token:
-
-        async def _auth(authorization: str | None = Header(default=None)) -> None:
-            if not auth.verify(authorization, token):
-                raise HTTPException(status_code=401, detail="invalid or missing token")
-
-        app.router.dependencies.append(Depends(_auth))
+    @app.get("/openapi.json", include_in_schema=False)
+    async def openapi_schema() -> dict[str, Any]:
+        return app.openapi()
 
     if ingress:
         def register_asset(path: str, name: str, content: bytes) -> None:
@@ -699,6 +681,94 @@ def build_app(
             return JSONResponse(await carbon_payload(
                 settings.db_path, settings.carbon_region, datetime.now(UTC),
             ), headers={"Cache-Control": "no-store"})
+
+        @app.get("/api/status")
+        async def get_status(request: Request) -> JSONResponse:
+            """The Home screen's read-only status projection (#854).
+
+            In-memory state only: no store is opened, nothing is written and no
+            request reaches a device, the authority store, settings or facts.
+            """
+            st = _state_of(request)
+            now = datetime.now(UTC)
+            authority = _authority_status_view(st)
+            if st.executor is not None:
+                inputs = st.executor.authority_inputs()
+            else:
+                loaded = load_authority(st.settings)
+                inputs = AuthorityInputs(loaded.state, loaded.status == "known", False)
+            holds = inputs.state.holds if inputs.state is not None else ()
+            link = st.integration_link_view()
+            if link.get("native_soc_status") != SocStatus.OK.value:
+                # Unlike /api/health, the Home payload never carries an untrusted
+                # SoC figure: the value is masked before serialisation (#854).
+                link = {**link, "native_soc_pct": None}
+            payload = status_payload(
+                plan=st.plan, plan_at=st.plan_at, soc_observation_ok=st.soc_observation_ok,
+                soc=st.soc_projection, link=link, authority=authority,
+                now=now, timezone=st.settings.timezone, holds=holds,
+                guard_limited=st.guard_limited,
+            )
+            return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+
+        @app.get("/api/savings")
+        async def get_savings(request: Request) -> Response:
+            """Read only the measured ledger and its Axle evidence for Home."""
+            st = _state_of(request)
+            settings = st.settings
+            headers = {"Cache-Control": "no-store"}
+            try:
+                now = datetime.now(UTC)
+                repair = await last_repair(settings.db_path)
+                # Invalidate on both claim and completion, even within one half-hour.
+                repair_key = (repair.started_at, repair.finished_at) if repair is not None else None
+                key = (slot_start(now), repair_key, settings.db_path, settings.timezone)
+
+                def cached_response() -> Response | None:
+                    cached = st.savings_cache
+                    if cached is not None and cached[0] == key:
+                        return Response(cached[1], media_type="application/json", headers=headers)
+                    return None
+
+                if (cached := cached_response()) is not None:
+                    return cached
+                async with st.savings_lock:
+                    if (cached := cached_response()) is not None:
+                        return cached
+                    if await asyncio.to_thread(
+                        table_present, settings.db_path, "energy_ledger_slots",
+                    ):
+                        ledger = EnergyLedger(settings.db_path)
+                        tz = load_timezone(settings.timezone)
+                        today = now.astimezone(tz).date()
+                        ranges: list[SavingsRange] = []
+                        for period in PERIODS:
+                            if period == "all":
+                                first = await ledger.first_slot()
+                                if first is None:
+                                    ranges.append(empty_range(period))
+                                    continue
+                                if first.utcoffset() is None:
+                                    raise ValueError("naive ledger instant")
+                                start, end = first, now
+                            else:
+                                start, stop = range_bounds(period, today, tz)
+                                end = min(stop, now)
+                            # The previous half-hour can price a Happy Hour spanning the start.
+                            rows = await ledger.slots(start - HALF_HOUR, end)
+                            events, event_rows = await window_evidence(settings.db_path, start, end)
+                            ranges.append(await asyncio.to_thread(
+                                savings_range, period, rows, start, end, tz, events, event_rows,
+                            ))
+                        response = JSONResponse({"ranges": ranges, "ledger": "ok"}, headers=headers)
+                        st.savings_cache = key, bytes(response.body)
+                        return response
+            except Exception:  # noqa: BLE001 - fail closed without exposing stored evidence
+                pass
+            log.warning("Savings read failed")
+            return JSONResponse({
+                "ranges": [empty_range(period) for period in PERIODS], "ledger": "unavailable",
+            }, headers=headers)
 
         @app.get("/api/mode")
         async def get_mode(request: Request) -> JSONResponse:
@@ -830,7 +900,8 @@ def build_app(
                 )
             except TimeoutError:
                 return JSONResponse(
-                    {"error": "pending", "detail": "request queued; reload the plan"},
+                    {"error": "pending", "detail": "request queued; reload the plan",
+                     "outcome": "pending"},
                     status_code=504,
                 )
             except Exception:  # noqa: BLE001 - fixed text; never the exception's own
@@ -840,11 +911,20 @@ def build_app(
                 if reply.error in ("daemon stopped", "daemon request queue full",
                                    CONFIGURATION_REPAIR):
                     return JSONResponse({"error": reply.error}, status_code=503)
+                if reply.error == "device action refused":
+                    # A refused line is never "applied"; fixed text only.
+                    return JSONResponse({
+                        "error": "replan failed", "outcome": "not_applied",
+                        "reason": _REPLAN_REFUSED_REASON,
+                    }, status_code=500)
                 # Fixed text only: never the reply's own wording or reasons.
                 return JSONResponse({"error": "replan failed"}, status_code=500)
+            outcome, reason = _replan_outcome(reply)
             return JSONResponse({
                 "generated_at": _iso(st.plan_at),
                 "lines": [line.text for line in reply.lines],
+                "outcome": outcome,
+                "reason": reason,
             })
 
         @app.get("/api/statistics/repair")
@@ -969,6 +1049,32 @@ def build_app(
                 log.warning("Config import failed: %s", type(exc).__name__)
                 return JSONResponse({"error": "config import failed"}, status_code=400)
             return JSONResponse(result)
+
+        @app.get("/api/activity")
+        async def get_activity(request: Request) -> JSONResponse:
+            """Read recorded plan asks and Axle events for a household-local day."""
+            headers = {"Cache-Control": "no-store"}
+            invalid = JSONResponse({"error": "invalid activity day"}, 400, headers=headers)
+            params = request.query_params
+            if set(params) - {"day"} or len(params.getlist("day")) > 1:
+                return invalid
+            settings = _state_of(request).settings
+            tz = load_timezone(settings.timezone)
+            now = datetime.now(UTC)
+            today = now.astimezone(tz).date()
+            try:
+                raw = params.get("day", today.isoformat())
+                day = date.fromisoformat(raw)
+                if day.isoformat() != raw or day > today:
+                    return invalid
+                start, end = day_bounds(day, tz.key)
+                # Check the bounds can also be represented on the household clock.
+                start.astimezone(tz)
+                end.astimezone(tz)
+            except (ValueError, OverflowError):
+                return invalid
+            payload = await read_activity(settings.db_path, day, start, end, now, tz)
+            return JSONResponse(payload, headers=headers)
 
         @app.get("/api/history")
         async def get_history(request: Request) -> JSONResponse:
@@ -1112,13 +1218,7 @@ def build_app(
         """Liveness + whether a plan has been computed yet (full doctor stays in the CLI)."""
         st = _state_of(request)
         repair = st.settings_service.repair
-        if st.executor is not None:
-            authority = st.executor.authority_status()
-        else:
-            loaded = load_authority(
-                st.settings if repair is None else st.settings_service.bootstrap
-            )
-            authority = authority_view(loaded.state, known=loaded.status == "known")
+        authority = _authority_status_view(st)
         failed = authority["mode"] == "authority_unknown" or authority["save_failed"]
         result: dict[str, Any] = {
             "status": "fail" if failed or repair is not None else "ok",
@@ -1133,14 +1233,22 @@ def build_app(
 
     @app.get("/api/plan")
     async def get_plan(request: Request) -> dict[str, Any]:
-        """The latest plan as the same sensor payload the daemon would push."""
+        """The latest plan as the same sensor payload the daemon would push.
+
+        The current SoC observation gates the payload exactly as it gates
+        /api/status: a plan computed while trusted is masked at serialisation
+        when the observation has since failed, never by changing the stored
+        plan or run, and an observation that is ok again unmasks it.
+        """
         st = _state_of(request)
         result: dict[str, Any] = {"plan": None, "generated_at": None}
         if st.plan is not None:
             result = {
                 "plan": [
                     {"entity_id": eid, "state": value, "attributes": attrs}
-                    for eid, value, attrs in plan_to_payload(st.plan, st.settings)
+                    for eid, value, attrs in plan_to_payload(
+                        st.plan, st.settings, soc_observation_ok=st.soc_observation_ok,
+                    )
                 ],
                 "generated_at": _iso(st.plan_at),
             }
@@ -1150,61 +1258,21 @@ def build_app(
             else:
                 loaded = load_authority(st.settings)
                 mode = authority_view(loaded.state, known=loaded.status == "known")["mode"]
+            # The projection is the display twin of the observation behind the
+            # flag; its failure wording is the one source /api/status shows.
+            projection = st.soc_projection
             result["timeline"] = (
-                timeline_payload(st.plan_run, mode, datetime.now(UTC))
+                timeline_payload(
+                    st.plan_run, mode, datetime.now(UTC),
+                    soc_observation_ok=st.soc_observation_ok,
+                    observed=(SocMeasurement(projection.status, projection.observed_at)
+                              if projection is not None else None),
+                )
                 if st.plan is not None else None
             )
         return result
 
-    app.include_router(agent_router)
-    # FastAPI router dependencies (the ``_auth`` gate above) do NOT propagate to a
-    # mounted ASGI sub-app, so on the published port /mcp would otherwise be
-    # reachable without the bearer token while /api/* and /agent/* require it.
-    # Wrap the mount in the same check so every inbound surface is gated alike.
-    # The surface gate is applied first (checked on every request), then the
-    # Origin gate only on the published port, then the token gate outermost so
-    # auth 401s before Origin 403s and surface 404s. This matches the /agent/*
-    # ordering (router-level _auth runs before the route _Gate).
-    mcp_mount = _surface_gated(mcp_app, state)
-    app.mount(
-        "/mcp",
-        _token_gated(_origin_gated(mcp_mount), token) if require_token else mcp_mount,
-    )
     return app
-
-
-def _surface_gated(asgi_app: Any, state: AppState) -> Any:
-    """Wrap an ASGI app so ``agent_surface == "off"`` 404s it like an unmounted path.
-
-    The MCP-level gate denies tools individually (see ``mcp_server._Gated``);
-    this removes the surface itself, so with the master switch off ``/mcp``
-    reads exactly as if it were never mounted. Checked per request against the
-    live ``state.settings``. Non-HTTP scopes (lifespan) pass through untouched.
-    """
-
-    async def gated(scope: Any, receive: Any, send: Any) -> None:
-        if scope["type"] == "http" and not surface_on(state):
-            await JSONResponse({"detail": "Not Found"}, status_code=404)(scope, receive, send)
-            return
-        await asgi_app(scope, receive, send)
-
-    return gated
-
-
-def _origin_gated(asgi_app: Any) -> Any:
-    """Reject browser origins on the published MCP port after token authentication."""
-
-    async def gated(scope: Any, receive: Any, send: Any) -> None:
-        if scope["type"] == "http" and _has_origin(scope):
-            await JSONResponse({"error": "forbidden"}, status_code=403)(scope, receive, send)
-            return
-        await asgi_app(scope, receive, send)
-
-    return gated
-
-
-def _has_origin(scope: Any) -> bool:
-    return any(name.lower() == b"origin" for name, _ in scope.get("headers", []))
 
 
 _HEARTBEAT_MAX_BODY = 64 * 1024
@@ -1250,9 +1318,11 @@ def _integration_app(state: AppState, integration: IntegrationDiscovery) -> Fast
     async def command_result(request: Request) -> JSONResponse:
         try:
             result = CommandResult.model_validate(await command_body(request, 16384))
-            state.commands.accept(result)
+            command = state.commands.accept(result)
         except Exception:  # never expose a stream, validation or handler exception
             return JSONResponse({"error": "invalid command request"}, status_code=400)
+        if state.activity is not None and command is not None:
+            state.activity.command_result(command.kind, result)
         return JSONResponse({"accepted": True}, headers={"Cache-Control": "no-store"})
 
     @app.post("/integration/heartbeat")
@@ -1356,6 +1426,13 @@ def _integration_app(state: AppState, integration: IntegrationDiscovery) -> Fast
                         if isinstance(c, dict) else c for c in connections
                     ]}
             guard, guard_reason = parse_supply_guard(guard_raw, topology)
+            # #854: the last accepted heartbeat's guard verdict, kept for the
+            # ingress status projection only; never a gate or planning input,
+            # and False on add-on-owned sites and before any heartbeat.
+            state.guard_limited = bool(
+                guard is not None and guard.limiting
+                and v4 is not None and v4.owner == "integration"
+            )
             state.integration_link = IntegrationLink(
                 snapshot, now, False, parsed, topology, readings, guard,
                 readings_reason, guard_reason,
@@ -1365,6 +1442,9 @@ def _integration_app(state: AppState, integration: IntegrationDiscovery) -> Fast
                 authority_epoch=(v4.authority.epoch if v4 and v4.authority
                                  else previous.authority_epoch),
             )
+            if state.activity is not None:
+                state.activity.native_snapshot(v4, now)
+                state.activity.native_export(v4)
             # Planning inputs for the daemon and in-process agent previews (#542). A
             # changed record supersedes the limits any in-flight write was planned
             # under; never an authority change.
@@ -1388,9 +1468,13 @@ def _integration_app(state: AppState, integration: IntegrationDiscovery) -> Fast
             settings=state.settings, authority=authority,
             guard_limited=guard is not None and guard.limiting, topology=topology,
             export_acks=state.export_acks(),
+            plan_run=state.plan_run.run if state.plan_run else None,
         )
         if v4 is not None and v4.owner == "integration":
             summary["commands_pending"] = bool(state.commands.pending)
+        elif v4 is not None and v4.owner in ("pending_integration", "pending_addon"):
+            # An ownership handshake is not a source of protection evidence.
+            summary.pop("addon_dispatches", None)
         if handshake_failed:
             summary["addon_authority"] = {
                 "active": "active", "mode": "authority_unknown", "holds_present": False,
@@ -1490,32 +1574,10 @@ class _PeerGate:
         await self.app(scope, receive, send)
 
 
-def _token_gated(asgi_app: Any, token: str) -> Any:
-    """Wrap an ASGI app so HTTP requests must carry a valid bearer token.
-
-    FastAPI route dependencies don't reach mounted sub-apps, so the published
-    port gates ``/mcp`` here instead, reusing :func:`auth.verify`. Non-HTTP
-    scopes (lifespan) pass through untouched.
-    """
-
-    async def gated(scope: Any, receive: Any, send: Any) -> None:
-        if scope["type"] == "http":
-            header = next(
-                (v.decode("latin-1") for k, v in scope.get("headers", []) if k == b"authorization"),
-                None,
-            )
-            if not auth.verify(header, token):
-                await JSONResponse({"error": "invalid or missing token"}, status_code=401)(
-                    scope, receive, send
-                )
-                return
-        await asgi_app(scope, receive, send)
-
-    return gated
-
-
 def make_server(app: FastAPI, host: str, port: int) -> uvicorn.Server:
-    config = uvicorn.Config(app, host=host, port=port, log_level="warning", access_log=False)
+    config = uvicorn.Config(app, host=host, port=port, log_level="warning", access_log=False,
+                            proxy_headers=port != AGENT_PORT,
+                            ws="none" if port == AGENT_PORT else "auto")
     return uvicorn.Server(config)
 
 

@@ -85,7 +85,9 @@ On an integration-owned site the integration's authority store is the write
 gate. The add-on sends typed device intents with the authority epoch; it never
 writes hardware directly. Its own supply guard, hold reconcile, SoC monitor,
 and clock sync do not run for that site. The V2L tally and notifications still
-run; they write no hardware. Native charge writes,
+run; they write no hardware. They read the power sensor of the topology's V2L
+charger, not `v2l_power_entity`, and run only when exactly one V2L charger has
+a power sensor. Native charge writes,
 including fallback and guard changes, share the same limit checks and exact
 read-back. A read-only device prevents entry to Protect or Optimise. Optimise
 also needs a live add-on session, trusted and recovered SoC, and valid fallback.
@@ -95,7 +97,10 @@ it.
 The native inverter's previous-period energy sensors (yesterday, last month
 and last year) are disabled by default and have no state class, so they keep
 no long-term statistics. The lifetime totals keep `total_increasing`; use them
-for the Energy dashboard. If you enabled a previous-period sensor before this
+for the Energy dashboard. A lifetime total that reads zero, or less than its
+last value since the integration loaded (as can happen for one poll after a
+reconnect), shows as unavailable while it does, instead of a false meter reset.
+If you enabled a previous-period sensor before this
 change, Home Assistant may show a "no longer has a state class" repair for it.
 Fix it in **Developer tools → Statistics**, which offers to delete the old
 long-term statistics. History and the current value are unaffected.
@@ -179,7 +184,15 @@ reads or an `entity` with `battery_direction_entity` and
 `ev_power_entity`, `live_dispatch_entity`, `adjusted_rate_entity` and
 `dispatch_grid_power_entity`; `dispatch_grid_invert` reverses the last source's
 sign. Set each configured source's `*_max_age_s`. Continue to Site topology
-and **Save topology** to apply the evidence draft.
+and **Save topology** to apply the evidence draft. On a site the integration
+controls, the add-on uses these same sources to prove a started dispatch is
+charging the car before it plans a dispatch purchase; its own copies of these
+settings are ignored there, and `ha-spark health` says which are in effect.
+This needs API version 7 on both sides: with an older integration the add-on
+proves no dispatch purchase. With dispatch handover on and no fresh draw
+source (EV status, EV power or grid import), `ha-spark health` warns. A
+configured source that stays unavailable or stale for 15 minutes raises a
+repair naming it.
 
 Only fresh evidence starts holds. Optional `ev_liveness_entity` (EV status,
 plug and power) and `dispatch_liveness_entity` (live dispatch and adjusted rate)
@@ -195,7 +208,15 @@ charging window and fresh no-discharge evidence can prevent a new EV hold,
 never clear a confirmed one. Holds beat fallback and exports. Protection can
 continue without the add-on, but requires Home Assistant to remain running;
 do not assume switch persistence through a whole-Home-Assistant outage.
-Kraken-only dispatches are not available natively.
+If the Octopus dispatching entity only updates on request
+(`manually_refresh_dispatches`), the integration asks for a refresh every five
+minutes while the car is plugged in, and once after a plug or charging change.
+The add-on also sends its Octopus (Kraken) dispatch schedule to the
+integration. A Kraken window counts only while it is running and the
+integration's own fresh evidence shows the car charging, at 1.4 kW or more, or
+plugged in. It can start or extend a dispatch hold and support the dispatch
+hold handover, never end one; a hold it backs lasts to that window's end even if
+the add-on goes quiet, and a restart forgets this.
 
 ### Native notify target
 
@@ -225,8 +246,8 @@ bound; their ratings must together fit the site export limit. Native bounds
 use rated output tied to validated identity and the gateway ownership claim,
 not an enabled inverter export limit. ha-spark never writes that limit.
 
-Be present throughout. Keep **End supervision** and its supervision id ready,
-and check the battery stops exporting afterwards. Supervision ends at the
+Be present throughout. Keep **End supervision** on the Mode screen ready, and
+check the battery stops exporting afterwards. Supervision ends at the
 event end, on trusted cancellation, leaving Optimise, fallback, manual control
 or an explicit end. Changed identity or gateway claim ends the affected bound;
 recovery needs fresh owner supervision, not replay of an old command. Slot 1
@@ -384,11 +405,13 @@ is `validation unknown`, also a warning. A native inverter with a nonempty
 `solis_control_hub` is `inconsistent` and fails that check. Resolve repairs and
 restore the channel rather than treating unknown as validated. **Happy Hour**
 reports the Weekend Happy Hour booking source: `disabled`, `not configured`
-(naming the missing setting), a failed read as a warning (no Happy Hour is
-planned), `no booking`, or each booked hour's date and start-end times on the
-household clock. A booked hour can add `allowance unusable: <reason>` when
-the session allowance counter cannot be used; the booking then uses the ordinary
-tariff. **Free Electricity** reports `disabled`, `not configured` (set the
+(naming the missing setting), a failed read as a warning naming the failed
+step, such as `auth rejected`, `query HTTP 503` or `schema drift` (no Happy
+Hour is planned), `no booking`, or each booked hour's date and start-end times on the
+household clock. Each booking shows the remaining allowance when underway,
+or whether and when a baseline was saved before it starts. If the counter is
+unusable, the row shows `allowance unusable: <reason>` and the booking uses the
+ordinary tariff. **Free Electricity** reports `disabled`, `not configured` (set the
 Octopus API key and account number), `read failed (<reason>)`, `not enrolled`,
 `no session`, or `listed:` with session start and end timestamps. **Meter
 history** reports the newest stored Octopus interval and any background pull
@@ -448,8 +471,9 @@ below is off and the legacy entity path is unchanged.
 
 Known limitations: native Solcast needs a household time zone whose UTC offset
 is a whole number of half-hours (otherwise native solar counts as zero); and the
-add-on's own CLI and agent previews plan with zero solar on a native site,
-because only the daemon has the forecast.
+CLI and offline previews compute with zero solar on a native site because only
+the daemon has the forecast. The API serves the daemon's plan snapshot instead
+of computing a preview.
 
 ### Entities
 
@@ -512,17 +536,63 @@ summary and connection outcome, with the token and host redacted.
 **never connected**, **connected**, **unreachable** or **version skew**. A
 missing integration is a warning, not a planning failure.
 
+## Ingress app
+
+Open **ha-spark → Open Web UI** in Home Assistant. The app has six screens:
+**Home**, **Plan**, **Activity**, **Mode**, **Statistics** and **Settings**. It
+opens on Home, a reload keeps the screen you were on, and it follows your light
+or dark preference. On a phone the menu runs across the top.
+
+The app is only on ingress; it is not served on the agent port or the
+standalone/dev listener.
+
+The header on every screen shows the operating mode and says in words when a
+mode change is in progress, fallback charging is active (and why), writes are
+blocked, or the daemon isn't running.
+
+### Home
+
+**Now** and **Next** say what the plan is doing and what it does next, on the
+household clock. In Observe they describe a plan that is only simulated. They
+are greyed, under "The last plan is shown, but nothing is being applied right
+now", when the operating mode is unknown, its record could not be saved, the
+switch of authority owner isn't finished, or the integration is out of touch on
+an integration-owned site. During fallback charging, Now says so and the plan's
+own action is marked **Paused**.
+
+Below them, Home shows the battery's SoC when it is trusted, or the reason it
+isn't; the plan's figures are hidden while it isn't trusted. It also shows the
+integration link (integration-owned sites) and any read-only device with its
+reason.
+
+**Battery savings** covers this week (from Monday), this month and since the
+energy ledger began, which is not install day. Each has its coverage and any
+estimated Axle earnings, which are included. The **Free sessions** line values
+free import at your normal rate. It is partly counted in Battery savings, so
+never add the two.
+
+Status refreshes every minute while the tab is visible. If it can't be read,
+Home says so instead of showing old values. **Refresh** reloads everything,
+including the savings.
+
 ## Operating-mode page
 
-Open **ha-spark → Open Web UI** in Home Assistant. This ingress-only page is
-available only to Home Assistant administrators; it is not served on the agent
-port or the standalone/dev listener. Standalone mode changes are CLI-only.
+The **Mode** screen is available only to Home Assistant administrators.
+Standalone mode changes are CLI-only.
 
-The page shows the site mode (including **authority unknown**), epoch,
-transition and failing actions, holds and their causes, fallback and its causes,
-last change and requester kind, and every unmet entry precondition for each
-mode. Refresh to see current progress; an accepted request is not proof that
-hardware has verified it.
+It shows in plain words the operating mode, any change in progress, fallback
+charging, the authority owner and who asked for the last change. Cards below
+list battery holds with their cause and end, the planned export and, on
+integration-owned sites, active export supervisions and any manual control
+session. **Details** holds the authority epoch, ids, transition steps and
+failing actions. Refresh to see current progress; an accepted request is not
+proof that hardware has verified it.
+
+**Change operating mode** lists every unmet entry precondition for each mode. On
+integration-owned sites the integration checks them when you ask.
+
+To stop a supervised export, choose **End supervision** beside it and confirm.
+You don't need to type its id. Check that the battery stops exporting.
 
 Protect and Optimise require confirmation. Before enabling Optimise, disable
 any pre-existing automations or manual schedules that write the same devices.
@@ -548,19 +618,20 @@ integration-owned sites it forwards them to the integration's authority store ra
 
 ## Plan view
 
-Open **ha-spark → Open Web UI** in Home Assistant. The app opens on **Plan**, and
-the side rail switches to **Mode**. A reload keeps the screen you were on, and
-the app follows your light or dark preference. The header shows the site's
-operating mode, whether authority is known and the fallback state, so you can
-tell whether ha-spark may write to hardware. If the daemon isn't running, the
-header says **daemon not running**, and Replan and the mode buttons are
-disabled. The Plan screen is ingress-only; it is not served on the agent port or
-the standalone listener.
+The **Plan** screen explains the current plan. **Why this plan** has three views:
 
-The Plan screen shows what the planner decided for the current plan. The
-headline gives the battery's SoC now, the target SoC, the charge needed, the
-minimum SoC and the battery capacity. The cost tiles give the planned cost, the
-cost without a battery and, when there is any, export revenue.
+- **Answer**: a one-sentence summary with the battery's SoC now, the charge
+  needed, the target SoC, the minimum SoC and the capacity.
+- **Timeline**: numbered reasons in time order, matching numbered markers on
+  the chart.
+- **Ledger**: the limits the plan used and every reason behind it.
+
+The reasons include the charge target, limits, reserves, export funding and
+when the battery is forecast to reach minimum SoC. The CLI, chat and the
+read-only API use the same wording.
+
+**Forecast for this plan** gives the planned cost, the cost without a battery
+and any export revenue. These are forecasts, not money saved.
 
 The half-hour chart is on your household clock. It shows:
 
@@ -568,12 +639,14 @@ The half-hour chart is on your household clock. It shows:
   target lines;
 - the raw solar forecast (dashed), the plan's after-haircut solar (dotted) and
   the forecast house load;
-- a lane each for charge, hold, export, skip and V2L;
+- for today's past half-hours, the overnight plan's SoC and the actual SoC
+  (see [Today so far](#today-so-far));
+- a lane each for charge, hold, export and skip;
 - import and export price steps.
 
 The reason lines below the chart are the planner's own wording. Reservations
-show their kWh and reason, a hold names its cause, and back-to-back V2L refills
-or export skips with the same reason are folded together. Select a line to
+show their kWh and reason, a hold names its cause, and back-to-back export
+skips with the same reason are folded together. Select a line to
 highlight its span on the chart, or select a half-hour to see that slot's
 prices, solar, load, SoC and actions. The plan view displays the planner's
 numbers and wording; it makes no decisions of its own.
@@ -585,9 +658,9 @@ such as Solis. They add no energy, cost or SoC benefit and do not shrink the
 overnight purchase. No saving figure is shown for a daytime purchase. In Observe,
 the timeline marks purchases as simulated; the plan is not proof of actuation.
 
-When the SoC reading isn't trusted, the SoC lane, SoC-derived numbers, costs and
-the charge, export, skip and V2L actions and lines are blank, and the planner's
-SoC warning is shown. On the daily planning model, the headline, costs and
+When the SoC reading isn't trusted, the SoC forecast, SoC-derived numbers, costs
+and the charge, export and skip actions and lines are blank, and the planner's
+SoC warning is shown. This also hides a plan made before the reading failed. On the daily planning model, the headline, costs and
 reasons still appear, without the per-slot chart. Before the first plan exists,
 the screen says **no plan yet** rather than looking broken.
 
@@ -601,18 +674,33 @@ has five-minute statistics for that entity; otherwise the span says measured
 solar isn't available and why. Half-hours without a trustworthy measurement are
 left blank. A **now** marker separates today so far from the plan.
 
+The chart also compares two SoC traces. **Overnight plan** (dashed) is what the
+last plan made before midnight expected for the day; later replans don't change
+it. **Actual** (solid) uses trusted readings only. Half-hours without both are
+left blank. The overnight plan is first recorded at the midnight after updating
+to 0.48.0, and after an add-on restart the rest of that day is blank.
+
 ### Replan
 
 **Replan** asks the daemon for a fresh plan through the same path as
-`ha-spark run` and the agent's `run_plan`, so it plans exactly as the current
-operating mode allows. It never writes more than the mode permits, and
-unchanged setpoints write nothing. Several presses close together, from you or
+`ha-spark run`, so it plans exactly as the current operating mode allows. It
+never writes more than the mode permits, and unchanged setpoints write nothing.
+Several presses close together, from you or
 another owner, combine into one replan. Each request is recorded under your Home
 Assistant user, and the plan view refreshes with the new plan when it finishes.
 
-If the reply times out, the page says the request is still queued: reload rather
-than press again. Replan is disabled while the daemon isn't running, and
-configuration repair blocks it.
+When it finishes, a card says what happened:
+
+| Card | Meaning |
+|---|---|
+| **Applied and read back** | Every action was confirmed on the devices |
+| **Computed only** | The site was in Observe, so nothing was written |
+| **Combined with a queued request** | Your request joined one already waiting; the card says whether that one was applied |
+| **Not applied** | An action was refused, or not every action was confirmed. An unchanged setting that was skipped, not read back, counts as not confirmed |
+| **Still pending** | No reply yet; reload the plan rather than press again |
+
+The card stays until you dismiss it or replan again. Replan is disabled while
+the daemon isn't running or the configuration needs repair.
 
 ### Grid carbon
 
@@ -639,70 +727,48 @@ The strip is display only. Carbon never affects the plan, the operating mode,
 Protect or Optimise, or readiness. Carbon intensity data: NESO Carbon Intensity
 API, CC BY 4.0 (see <https://github.com/carbon-intensity/terms/>).
 
-## Updating to 0.26.0
+## Activity
 
-Update the add-on first, then the integration through HACS, then restart Home
-Assistant and accept the discovery if this is your first install. The add-on
-no longer pushes any Home Assistant states, so install the integration to keep
-your plan sensors. Standalone installs no longer get those states.
+The **Activity** screen shows one household day at a time: what the plan asked
+for, and what happened. **Older** and **Newer** change the day; **Older** goes
+back to the first recorded half-hour.
 
-Either upgrade order keeps today's entity ids: before registration the
-integration removes old pushed states that have no entity registry entry.
-If an earlier attempt left an id ending in `_2`, open **Settings → Devices &
-services → Entities**, delete or rename the old entity occupying the desired
-id, then edit the new entity's id to remove `_2`. This is a one-time fix;
-check dashboards and automations for references to the old id.
+**Day at a glance** has a ribbon of half-hours, the overnight plan's SoC against
+the actual SoC (see [Today so far](#today-so-far)), counts and a card for each
+notable event. **Hour by hour** lists everything, newest first, with filters; on
+a narrow screen choose **See more**.
 
-### Sensor and automation cutover
+**Asked for** is what the plan wanted at the start of that half-hour: charge,
+export, hold or no change. It is not a record of what was written to a device,
+and a later replan or mode change in the same half-hour doesn't change it. Rows
+in Observe are marked as not written.
 
-| Removed entity | Replacement |
-|---|---|
-| `sensor.ha_spark_soc_now` | Your inverter's SoC entity |
-| `sensor.ha_spark_soc_integrity` | **Fallback active** for fallback state; SoC status and reason in **Plan status** attributes |
-| `sensor.ha_spark_v2l_power_w` | Your V2L power source entity |
-| `sensor.ha_spark_predictions` | No replacement in this release; the ingress plan view arrives later |
+Activity also lists:
 
-Replace references to these removed ids in dashboards and automations.
-`sensor.ha_spark_plan_status` now shows `hold`, `export`, `charge` or `idle`,
-not the model name. Change state triggers and conditions that match old model
-names to the appropriate action values; use the `model` attribute if the
-model itself matters. The `operating_mode` attribute is removed: use
-`sensor.ha_spark_operating_mode` instead.
+- Axle events;
+- mode changes, with who asked (Home Assistant, the command line or ha-spark).
+  On integration-owned sites it shows when the add-on saw the change, and the
+  requester is unknown;
+- export windows and command results, on integration-owned sites;
+- notifications the add-on sent, as their type and time only. Titles and
+  messages are not stored.
 
-**V2L net saving** no longer has a state class: Home Assistant doesn't accept
-`measurement` on a monetary sensor, so it keeps no new long-term statistics.
-Its history and current value are unaffected.
+Mode changes, export windows, command results and notifications are recorded
+from 0.48.0 on, while the add-on is running.
 
-## Updating to 0.25.0 (cutover)
+Half-hour asks, Axle events and the rest ("What happened") are read separately.
+One that can't be read, or hasn't been recorded yet, says **unavailable** and
+the others still show. After updating, What happened stays unavailable until
+its first event.
 
-1. **Switch the operating mode to Observe before updating**, using the mode
-   page or `ha-spark mode set observe`. Wait for the handover to complete.
-2. **Copy your options YAML and keep it:** open the add-on **Configuration**
-   tab, choose **Edit in YAML**, and save the contents somewhere safe before
-   the update. This legacy copy may contain secrets; do not share it.
-3. **Update.** On the first start, ha-spark seeds its store once from
-   `options.json`, or from the Supervisor's stored copy of your options. On
-   current Supervisors the expected source after an update is `supervisor`,
-   because the Supervisor strips retired keys from `options.json` but keeps
-   them in its stored copy. The log line
-   `Configuration committed ... actor=seed source=options|supervisor|defaults`
-   tells you which source was used. Options never saved in the form are absent
-   from the Supervisor's copy; ha-spark's code defaults match the 0.24.1 defaults.
-
-   If no saved options are found while the operating mode is Protect or
-   Optimise, ha-spark enters configuration repair with:
-   “No saved options found to seed from while the operating mode is not Observe; import a saved configuration”.
-   Run `ha-spark config import <file>` on the saved copy. Invalid seed values
-   also require repair, not an unchecked start. In Observe the same case seeds
-   defaults instead (`source=defaults`), so import the saved copy then.
-4. **Check `ha-spark config show`**, confirm the mappings and limits, then
-   return to your previous mode through the mode page or `ha-spark mode set`.
-   Importing settings never changes the operating mode.
-
-After updating, the Supervisor logs `Option '<key>' does not exist in the schema`
-for each retired key every 15 minutes. This is expected and harmless: those
-stored legacy options are no longer runtime settings. Keep your saved YAML
-until you have checked the new store.
+Recorded events are kept indefinitely by default. To keep less, set
+`activity_retention` to a number from 1 to 9999 followed by `d` (days), `m`
+(calendar months) or `y` (calendar years), for example
+`ha-spark config set activity_retention=90d`. Cleanup runs when the add-on
+starts and then daily, using the household time zone. It deletes old mode
+changes, export windows, command results and notifications, which cannot be
+recovered; half-hour asks and Axle events are kept. An empty value keeps
+everything from then on.
 
 ## Configuration
 
@@ -721,7 +787,7 @@ contains:
   `schema_version`, a positive `revision`, and `settings` holding explicit owner
   inputs only. Defaults and derived device definitions are not copied into it.
 - `ha_spark_secrets.json`: the separate **secrets file**, mode `0600`, containing
-  the Octopus key, Axle key and agent token inputs at the same revision.
+  the Octopus and Axle keys at the same revision.
 
 Every commit increments the revision and commits the pair together; matching
 `*.prev` files allow recovery from an interrupted pair replacement. The
@@ -734,8 +800,9 @@ the operating mode or hardware. The data directory cannot be moved by a save.
 Safe planning, tariff and fenced entity-ID changes apply live and request a
 replan under the normal operating-mode gates. Device/driver addressing (including
 `inverter`, explicit `devices`, `solis_control_hub`, `solis_modbus_slave` and
-`alphaess_serial`), listeners, the agent token and startup-bound clients require
-an add-on restart. The read view includes each field's `owner`, `secret` and
+`alphaess_serial`), listeners and startup-bound clients require an add-on
+restart. Display-only settings (`date_format`, `carbon_region` and
+`activity_retention`) apply live without a replan. The read view includes each field's `owner`, `secret` and
 `reload` metadata. Integration-owned fields remain here for now, tagged
 `integration`; they have not yet moved to a companion integration.
 
@@ -1022,8 +1089,10 @@ This command uses only HA REST GETs: no register writes, select/switch service
 calls, clock writes, refresh service calls, or authority-store writes. It works
 in Observe as well as Protect/Optimise and does not change any existing write gate.
 
-Add the three slow-polling input sensors from the overlay document to enable
-identity reads (`model_word`, `inverter_type_definition`, `tou_version`). Only
+On a legacy overlay site, add the three slow-polling input sensors from the
+overlay document to enable identity reads (`model_word`,
+`inverter_type_definition`, `tou_version`); native sites read identity in the
+integration instead. Only
 the two-word reference identity is validated, not Solis in general. If identity
 cannot be read, leave `solis_model_confirmed: false` unless you have independently
 confirmed that reference identity. AlphaESS declares no validated hold surface
@@ -1191,23 +1260,22 @@ devices:
 
 ### Daemon command channel
 
-`plan --apply`, `run --once`, `solis sync-clock`, the agent's `run_plan`
-(including MCP) and `POST /agent/run` submit fixed operations to the running
-ha-spark daemon. Replans use the daemon's live SoC, fallback and hold state;
-a one-shot request cannot overwrite an active fallback charging schedule.
-The site's committed operating mode and safety checks still apply. On an
-integration-owned site the daemon forwards typed commands; only the integration
-writes hardware.
+`plan --apply`, `run --once` and `solis sync-clock` submit fixed operations to
+the running ha-spark daemon. Replans use the daemon's live SoC, fallback and
+hold state; a one-shot request cannot overwrite an active fallback charging
+schedule. The site's committed operating mode and safety checks still apply.
+On an integration-owned site the daemon forwards typed commands; only the
+integration writes hardware.
 
 The CLI connects only to `ha_spark.sock` in `/data` (standalone/dev: beside the
 configured database). The Unix socket is mode `0600`, not a TCP endpoint or an
 ingress/agent port. An exclusive `ha_spark.lock` prevents a second daemon;
 only its holder removes a stale socket, and shutdown removes the socket.
-In-process agent requests use the same daemon queue directly. Requests are
-processed on the loop's next tick, normally within 60 seconds.
+Commands are processed on the loop's next tick, normally within 60 seconds.
+API clients cannot submit commands or request a replan.
 
-Without a reachable daemon, plan/run commands and standalone agent apps still
-compute and return the plan, but refuse hardware writes with a clear reason.
+Without a reachable daemon, plan/run commands still compute and return the
+plan, but refuse hardware writes with a clear reason.
 CLI plan/run exit successfully after printing that refusal; `sync-clock`
 returns 1 because no sync was verified (2 for a non-Solis install).
 
@@ -1681,6 +1749,11 @@ remove the credit.
 
 Accepted export events are recorded on add-on-owned and integration-owned sites
 with their window, direction, committed energy, event rate and lifecycle state.
+If ha-spark first sees an acceptance more than two minutes after it happened
+(for example after the add-on was down), the committed energy is recorded as
+unknown rather than taken from a later plan, so that event's outcome shows
+`unknown`. Recent supplier reads are stored, so a cancellation is still
+recognised across a restart.
 Outcome and delivered energy are worked out from the ledger each time
 statistics are read, so a later fill can change them. Estimated earnings = grid export measured in the window × the event
 rate ha-spark recorded. This is a credit in actual cost and battery savings;
@@ -1698,16 +1771,22 @@ none of those outcomes occurred.
 
 #### Statistics screen
 
-The ingress app adds **Statistics** (`#/statistics`) beside Plan and Mode. It
-shows Day/Week/Month/Year/All time with Previous/Next stepping, aligned to the
+The ingress app's **Statistics** screen (`#/statistics`) shows Day/Week/Month/Year/All time with Previous/Next stepping, aligned to the
 household clock. The Day view is the same half-hour grid as the plan view.
-Flows, costs and Battery savings show the formula. Coverage and gap markers use
-the legend G (gap), F (statistics fill), D (distributed), H (lower resolution,
+Flows, costs and Battery savings show the formula. The half-hour chart's key
+explains its markers: G (gap), F (statistics fill), D (distributed), H (lower resolution,
 hourly) and U (unpriced). Opening a half-hour shows captured rates, session
 credit and cost inputs. Axle earnings (estimated) and event outcomes, forecast
 accuracy and meter reconciliation each show "unavailable" on their own when
 their evidence can't be read. Coverage follows the rule above, so every period
 matches `stats` exactly.
+
+#### Date format
+
+In the ingress **Settings** screen (`#/settings`), **Date format** sets how
+all dates are displayed. Choose `16-01-2026` (default), `16/01/2026`,
+`2026-01-16`, or `Friday 16 January` (with the year shown for other years).
+Saving it changes only the display; it doesn't replan.
 
 #### Repair data
 
@@ -1726,8 +1805,10 @@ hours counts as failed so a new one can start.
 #### Meter history
 
 The background Octopus pull fetches the previous day's grid-import intervals
-once they are published, using the configured credentials, and resumes from the
-newest stored interval. A failure shows as a `Meter history` row in `health`
+once they are published, using the configured credentials. It resumes from
+household midnight of the newest day in the last seven that is missing any
+half-hour, so a partly published day is completed later; after a longer gap it
+catches up from the newest stored interval. A failure shows as a `Meter history` row in `health`
 and retries hourly. The store is used only for reconciliation in `stats`; it
 does not feed the load forecast. `import-csv` rejects the whole file on any
 invalid row. `pull-consumption` still works.
@@ -1858,11 +1939,13 @@ These are runtime settings in ha-spark's own store, not the Supervisor
 | --- | --- | --- |
 | `octopus_backend_api_url` | `https://api.backend.octopus.energy/v1` | Octopus backend endpoint for Weekend Happy Hour bookings. Blank turns that source off. The endpoint is undocumented and may change without notice. |
 | `happy_hour_enabled` | `true` | Read booked Weekend Happy Hours. |
+| `happy_hour_import_entity` | blank | Cumulative grid-import meter for Happy Hours. Blank uses `derive_grid_import_entity`; base-load derivation is unchanged. |
 | `free_electricity_enabled` | `true` | Read Free Electricity Sessions for an enrolled account. |
 
 Both sources are read-only and use the existing `octopus_api_key` and
 `octopus_account_number`. Happy Hour needs an existing booking and a usable
-cumulative grid-import entity, `derive_grid_import_entity`. Free Electricity
+cumulative grid-import meter. Prefer a fine-resolution energy sensor that
+reports regularly even when unchanged. Free Electricity
 uses the public Octopus API and counts a listed session only when the account
 is enrolled. It needs no import counter because it has no cap. ha-spark never
 books, cancels or changes an account, and uses no third-party session feed.
@@ -1873,9 +1956,15 @@ counts as no free session; a failed read does not invent one.
 10% margin and the forecast house load for that hour. Grid import already
 counted against the booking reduces what remains. The counter is kept per
 booking in the add-on's SQLite store and survives restarts; adjacent bookings
-never pool their allowance. An unset, unreadable, stale, backwards or implausible
-cumulative reading falls back to the ordinary tariff. The **Happy Hour** health
-row names why the session allowance is unusable. Free Electricity has no cap.
+never pool their allowance. The daemon samples the meter every minute in the
+10 minutes before a known booking, without polling Octopus. A report from up to
+60 minutes before the start can serve as the baseline; once the hour starts,
+the latest report must be at most 10 minutes old. An unset, unreadable, stale,
+backwards or implausible reading falls back to the ordinary tariff. Changing
+meters invalidates saved baselines. The **Happy Hour** health row shows each
+booking's baseline status, remaining allowance or failure reason. The plan log
+reports when a booking neither charges nor keeps the battery full. Free
+Electricity has no session allowance.
 
 **Import-price overlay.** Each slot has one winner: holds, then Axle export
 events, then negative explicit prices, then Free Electricity, then Happy Hour.
@@ -1888,11 +1977,15 @@ off-peak rate for its remaining time. A planned dispatch or a live dispatch
 flag alone does not buy.
 
 **Daytime purchase.** The planner charges towards the target cap within the
-device, bank and site limits and the major-load reserve. The next overnight
-purchase shrinks by what was bought, not by an anticipated free session. On a
-coarse-hold inverter such as Solis, a purchase inside an EV or dispatch hold is
-kept as a refused diagnostic naming the hold. It sends no dated charge window
-and leaves the overnight purchase unchanged. The one exception is a started
+device, bank and site limits and the major-load reserve. A booked Happy Hour
+can fill to 100%, above the target cap. If the battery is already full and
+allowance and charging capacity remain, the dated window keeps it from
+discharging so the house runs on free grid import. Once a plan tick sees the
+allowance is exhausted, it stops requesting that window. The next overnight
+purchase shrinks by the energy the battery gains or keeps, not by an anticipated
+free session. On a coarse-hold inverter such as Solis, a purchase inside an EV
+or dispatch hold is kept as a refused diagnostic naming the hold. It sends no
+dated charge window and leaves the overnight purchase unchanged. The one exception is a started
 dispatch purchase under the dispatch purchase handover below.
 
 **Native Solis actuation only.** On an integration-owned native Solis site in
@@ -1911,7 +2004,8 @@ get no daytime window; the plan names the refusal.
 **Dispatch purchase handover.** Off by default. Turn it on in the integration's
 **Options → Dispatch purchase handover** (native topologies only). It needs
 API version 6 on both sides; with an older add-on or integration the dispatch
-hold keeps refusing. When it is on, the plan buys from a started dispatch with
+hold keeps refusing. This add-on proves the purchase from the integration's
+evidence sources, which needs API version 7 (see the evidence settings above). When it is on, the plan buys from a started dispatch with
 the car drawing, as on an inverter without a coarse hold, and sends the window
 with its target SoC. The integration arms Slot 2 while the hold still has the
 power switch off, checks it by read-back, and only then turns the switch on. A forced charge window keeps the battery charging rather
@@ -1935,7 +2029,8 @@ time until it is cleared. The durable record survives restarts and Re-probes,
 so the integration still clears it without the add-on.
 
 Not included: Power-ups (#684), shrinking the purchase before a session (#685)
-and live trimming of the Happy Hour session allowance (#686).
+and live trimming of the Happy Hour session allowance; live trimming is not
+planned.
 
 ### Ollama (optional)
 
@@ -1967,11 +2062,12 @@ versions get a `409` version refusal, and authenticated requests in
 configuration repair get `503`. The route is not served on the agent port or
 in standalone mode. The port is not mapped to the host network.
 
-The current API version is 5. Snapshots may carry the site topology, major-load
-readings and supply guard state. Dated daytime charge intents need version 5;
-an older integration receives none. A snapshot without topology blocks means
-the legacy limits, and nothing changes until you save a topology. Both halves
-support versions 1–5, so either update order works.
+The current API version is 7. Snapshots may carry the site topology, major-load
+readings and supply guard state. Dated daytime charge intents need version 5,
+dispatch purchase handover version 6 and the integration's evidence options
+version 7; an older peer gets none of those. A snapshot without topology
+blocks means the legacy limits, and nothing changes until you save a
+topology. Both halves support versions 1–7, so either update order works.
 
 The separate `/api/*` ingress endpoints answer only connections from Home
 Assistant's ingress proxy (`172.30.32.2`); requests from any other address get
@@ -1981,8 +2077,8 @@ standalone/dev mode (`ha_url` + `ha_token`) the listener binds only to
 
 - `GET /api/health`: liveness, when the latest plan was computed, and the read-only
   integration link (state, site id, integration release and API versions, snapshot time and age)
-- `GET /api/plan`: the latest plan as sensor-style rows used by the API and agent,
-  plus the plan view's `timeline` on ingress
+- `GET /api/plan`: the latest plan as sensor-style rows, plus the plan view's
+  `timeline` on ingress
 - `GET /api/history?range=day|week|month|year|all[&at=YYYY-MM-DD]` (the
   Statistics screen): ledger buckets, totals and coverage for a household
   calendar range, counted up to now as in `### Statistics`; future, malformed,
@@ -1994,10 +2090,18 @@ standalone/dev mode (`ha_url` + `ha_token`) the listener binds only to
   inverted or future bounds are a 400; an unreadable ledger still returns 200
   with `unavailable.statistics`. Successful responses in both forms set
   `Cache-Control: no-store`.
+- `GET /api/status`: Home's Now and Next, SoC, integration link and mode, with
+  SoC-derived figures withheld while SoC isn't trusted
+- `GET /api/savings`: Battery savings, coverage, Axle earnings and free-session
+  value for this week, this month and since the energy ledger began
+- `GET /api/activity[?day=YYYY-MM-DD]`: one household day's Activity (today by
+  default), with each source's availability; a future or malformed day is a 400
 - `GET /api/carbon`: the cached NESO regional carbon rows for the selected region
 - `POST /api/replan`: ask the daemon for a fresh plan. It requires the ingress
   proxy's valid `X-Remote-User-Id`, `X-HA-Spark-Request: replan` and
-  `Content-Type: application/json`; 504 means the request is still queued, and
+  `Content-Type: application/json`. A finished replan returns an `outcome` of
+  `applied`, `computed_only`, `combined` or `not_applied`; a refused device
+  action is a 500 with `not_applied`, 504 means the request is still queued, and
   503 means no daemon, configuration repair or a full request queue.
 - `GET /api/config`: the settings service's read view, with revision, field
   metadata, input keys and pending-restart status; secrets are set/unset only.
@@ -2012,61 +2116,121 @@ standalone/dev mode (`ha_url` + `ha_token`) the listener binds only to
 
 The config POST endpoints require the ingress proxy's valid `X-Remote-User-Id`,
 `X-HA-Spark-Request: config` and `Content-Type: application/json`. Failed request
-checks return 403 or 415. All writes use the same validation and save guards;
-no settings page is added in this phase.
+checks return 403 or 415. All writes use the same validation and save guards.
 
 The config endpoints exist only on ingress. They aren't served on the
 published agent port, whatever the token, or on the standalone/dev listener.
 
-### Agent surface
+### API clients (read-only)
 
-The agent surface is off by default. Set `agent_surface: on` to let an
-external model (e.g. Claude, or any OpenAPI-compatible tool client) read
-ha-spark's data and, optionally, trigger a few gated actions.
+The agent surface lets other programs read ha-spark's data. It is off by
+default. To enable it, run `ha-spark config set agent_surface=on
+agent_expose_port=true`, map `8098/tcp` to host port **8098** in the
+add-on's **Network** settings, and restart the add-on. Leave the port
+unmapped unless you use it. Neither Home
+Assistant ingress nor the standalone/dev listener serves `/agent/*` or `/mcp`.
 
-- `agent_surface` (`off` | `on`): the master switch, off by default.
-- `agent_exposure` (`read` | `read_act` | `read_write`, default `read_act`):
-  how much is exposed. `read` is data only (states, plan, forecast,
-  predictions, health, statistics). `read_act` adds `add_context` and `run_plan`.
-  `read_write` adds `set_config`, which in this version refuses every change
-  with `unavailable`: agents can't change configuration until owner-approved
-  config proposals exist in phase 14.
-- `get_statistics(range, at)`: measured energy, cost, battery savings, Axle
-  earnings, delivery rate and event outcomes for a household calendar range
-  (`day|week|month|year|all`; `at` = `YYYY-MM-DD`, default today). The current
-  period is counted up to now. Read-only; same figures and coverage as `stats`
-  and `/api/history` (see `### Statistics`).
-- `agent_api_token`: bearer token for the published port. If you leave it
-  blank, the add-on generates one on first start and saves it to
-  `/data/agent_token` in the add-on container (read it from the add-on shell
-  with `cat /data/agent_token`). The token never appears in the add-on log.
-  Set your own token with `ha-spark config set-secret agent_api_token`;
-  config reads show only set/unset status, never the token.
-- `agent_expose_port` (`bool`, default `false`): publish the agent surface on
-  the host network for clients that can't reach add-on ingress.
+#### Manage clients
 
-The agent surface is always served through HA's ingress proxy, which already
-authenticates the user, so requests there need no token. For external clients
-(Claude Desktop, open-webui on your LAN or Tailnet) that can't use ingress, set
-`agent_expose_port: true` and map host port **8098** (the `ports:` entry in
-this add-on's configuration). Requests on that published port need the bearer
-token.
+No clients exist until you create one. Give each program its own named client.
+Run these commands as the owner from a shell in the add-on container, with the
+ha-spark daemon running. The CLI uses the owner-only Unix socket, not HTTP.
 
-- **open-webui**: add a tool server pointing at
-  `http://<host>:8098/openapi.json`, with header `Authorization: Bearer
-  <token>`.
-- **Claude (Desktop, or via your own reverse proxy)**: point an MCP
-  (Streamable HTTP) connector at `http://<host>:8098/mcp`, with the same
-  bearer token. The server 307-redirects `/mcp` to `/mcp/`, and MCP clients
-  follow the redirect.
-- **claude.ai (web)** also needs a public HTTPS endpoint in front of the
-  published port, such as a reverse proxy or Nabu Casa, because claude.ai
-  can't reach a bare LAN or Tailnet address. You set that up yourself; the
-  add-on doesn't.
+```sh
+ha-spark api-client create NAME
+ha-spark api-client list
+ha-spark api-client revoke NAME
+ha-spark api-client set-level NAME read
+```
 
-Hardware actions still go through the daemon's site operating mode gate, and the model
-never calls `call_service` directly. The deterministic planner still makes
-every hardware decision.
+Replace `NAME` with a unique name of 1–32 lowercase letters, digits, underscores
+or hyphens. `create` prints the bare token once; save it securely for that program.
+ha-spark stores only a hash of the token. `list` prints a JSON array with
+`name`, `level`, `created_at`, `last_authenticated_at` and `revoked_at` for each
+client, never its token. `revoke` permanently stops that token from working
+without affecting other clients. `revoke` and `set-level` print nothing on
+success. Every client is at the `read` level in 0.47.0.
+
+#### What clients can read
+
+| MCP tool | REST endpoint | Result |
+|---|---|---|
+| `get_plan` | `GET /agent/plan` | The last plan as sensor-style entities plus a text explanation; `actions` is always empty |
+| `get_state` | `GET /agent/state` | Snapshot inputs, devices and the confirmed operating mode (`authority_unknown` if unconfirmed) |
+| `get_forecast` | `GET /agent/forecast` | The base-load forecast used for that plan |
+| `get_predictions` | `GET /agent/predictions` | Advisory predictions |
+| `get_context` | `GET /agent/context` | Recorded household facts |
+| `get_statistics` | `GET /agent/statistics` | Measured energy, cost, battery savings, Axle earnings, delivery rate and event outcomes |
+
+Plan, state and forecast reads use the daemon's last plan snapshot, not a fresh
+computation. Each includes `generated_at`, the snapshot time. At boot, before
+the first snapshot, all three return `status: unavailable` with
+`generated_at: null`. A hot reload keeps the last snapshot and its
+`generated_at` until the next daemon tick replaces it. If a plan has no stored
+run (for example, a fallback plan), `get_plan` returns `status: ok`, while
+`get_state` and `get_forecast` return `status: unavailable`.
+
+`get_statistics(range, at)` accepts `day`, `week`, `month`, `year` or `all` for
+`range`. Omit `at` to use today on the household clock, or pass `YYYY-MM-DD`.
+The current period is counted up to now, with the same figures and coverage as
+`stats` and `/api/history` (see [Statistics](#statistics)).
+
+There is no client health endpoint. Clients cannot submit a replan, add facts,
+change settings or the operating mode, or control devices. The companion
+integration does not accept API client tokens.
+
+#### Reach the port over Tailscale
+
+- **Path A — direct over the tailnet.** Map port 8098 as above. From a device on
+  your tailnet, use the Home Assistant host's tailnet IP or MagicDNS name, for
+  example `http://100.x.y.z:8098`. Tailscale encrypts the tailnet leg.
+- **Path B — HTTPS with Tailscale Serve (optional).** Use the Home Assistant
+  [Tailscale app's documentation](https://github.com/hassio-addons/addon-tailscale/blob/main/tailscale/DOCS.md)
+  to configure its `services` option to serve HTTPS on the tailnet and forward
+  to `http://127.0.0.1:8098`. This needs `advertise_tags` and tailnet admin
+  approval. Use the app's `https://homeassistant.tailnet-name.ts.net` address
+  with the same API paths.
+
+**Warning: mapping port 8098 exposes plain HTTP on the LAN on every host
+interface, even with Path B.** A client using the mapped port over the LAN
+sends its bearer token in clear text. Restrict access to the mapped port.
+ha-spark provides no TLS or tailnet detection. Do not publish this port through
+Tailscale Funnel, Nabu Casa or a public reverse proxy.
+
+Tailscale is only a transport: it does not bypass authentication. Every
+request requires `Authorization: Bearer <token>`, including `/openapi.json`
+and requests to unknown paths. An invalid or missing token gets `401` with
+`{"detail": "unauthorized"}` and `WWW-Authenticate: Bearer`, or `429` with
+`{"detail": "too many failed attempts"}` and `Retry-After` during backoff.
+After authentication, MCP requests with an `Origin` header get `403` before
+the agent surface is checked. If the surface is off, requests get `404`,
+including the schema. Otherwise only the exact REST paths and methods listed
+above, `GET /openapi.json` and the exact MCP path `/mcp/` are admitted. The MCP
+SDK handles methods on `/mcp/`; other paths, methods or slash variants get
+`404`, with no redirects. An MCP tool outside the read set returns `Unknown tool`.
+
+Use `http://<host-tailnet-ip>:8098/agent/...` for REST and
+`http://<host-tailnet-ip>:8098/mcp/` for MCP (Streamable HTTP). For example,
+with the token loaded securely into `HA_SPARK_API_TOKEN` on the client:
+
+```sh
+curl --fail --header "Authorization: Bearer ${HA_SPARK_API_TOKEN}" \
+  'http://100.x.y.z:8098/agent/plan'
+```
+
+#### Client compatibility
+
+- **Verified:** No client-specific setups have a recorded successful trial yet.
+- **Unverified (#280):** Claude Code and open-webui have not been tried with
+  this API over Tailscale.
+- **Unsupported:** Claude's hosted apps (claude.ai, Claude Desktop custom
+  connectors and Claude mobile) connect from Anthropic's cloud and cannot
+  reach a LAN or tailnet address. Home Assistant's MCP client accepts only
+  OAuth bearers, not ha-spark's API client tokens (#281).
+
+**Upgrading to 0.47.0:** The old shared token no longer works and its file is
+removed on upgrade. Create a separate API client for each program that still
+needs access.
 
 ## Onboarding
 
@@ -2226,7 +2390,8 @@ uses bootstrap `DB_PATH` to fix the database and data directory at startup.
 data directory or database. Settings and secrets live beside it. The add-on
 also keeps the last accepted native topology in `ha_spark_topology.json`, with
 an initialisation marker (`ha_spark_topology.initialised`), beside the database.
-The daemon is its only writer; the CLI and agent previews only read it.
+The daemon is its only writer. CLI and offline previews can read it to compute
+a plan; API plan reads serve the daemon's snapshot instead.
 
 Dispatch power evidence: `ev_power_entity` reads direct car draw (W or kW).
 `dispatch_grid_power_entity` supplies an independent grid-import reading;
@@ -2238,3 +2403,70 @@ both readable power signals are below those thresholds. Missing or invalid
 power evidence retains it; live dispatch, adjusted rate, charging status and
 a connected plug retain their existing precedence. Planning and the minute reconcile use the daily-average house forecast
 (the latter from the last plan). The Solis preset supplies both sensors and inversion.
+
+## Older upgrade notes
+
+### Updating to 0.26.0
+
+Update the add-on first, then the integration through HACS, then restart Home
+Assistant and accept the discovery if this is your first install. The add-on
+no longer pushes any Home Assistant states, so install the integration to keep
+your plan sensors. Standalone installs no longer get those states.
+
+Either upgrade order keeps today's entity ids: before registration the
+integration removes old pushed states that have no entity registry entry.
+If an earlier attempt left an id ending in `_2`, open **Settings → Devices &
+services → Entities**, delete or rename the old entity occupying the desired
+id, then edit the new entity's id to remove `_2`. This is a one-time fix;
+check dashboards and automations for references to the old id.
+
+#### Sensor and automation cutover
+
+| Removed entity | Replacement |
+|---|---|
+| `sensor.ha_spark_soc_now` | Your inverter's SoC entity |
+| `sensor.ha_spark_soc_integrity` | **Fallback active** for fallback state; SoC status and reason in **Plan status** attributes |
+| `sensor.ha_spark_v2l_power_w` | Your V2L power source entity |
+| `sensor.ha_spark_predictions` | No replacement in this release; the ingress plan view arrives later |
+
+Replace references to these removed ids in dashboards and automations.
+`sensor.ha_spark_plan_status` now shows `hold`, `export`, `charge` or `idle`,
+not the model name. Change state triggers and conditions that match old model
+names to the appropriate action values; use the `model` attribute if the
+model itself matters. The `operating_mode` attribute is removed: use
+`sensor.ha_spark_operating_mode` instead.
+
+**V2L net saving** no longer has a state class: Home Assistant doesn't accept
+`measurement` on a monetary sensor, so it keeps no new long-term statistics.
+Its history and current value are unaffected.
+
+### Updating to 0.25.0 (cutover)
+
+1. **Switch the operating mode to Observe before updating**, using the mode
+   page or `ha-spark mode set observe`. Wait for the handover to complete.
+2. **Copy your options YAML and keep it:** open the add-on **Configuration**
+   tab, choose **Edit in YAML**, and save the contents somewhere safe before
+   the update. This legacy copy may contain secrets; do not share it.
+3. **Update.** On the first start, ha-spark seeds its store once from
+   `options.json`, or from the Supervisor's stored copy of your options. On
+   current Supervisors the expected source after an update is `supervisor`,
+   because the Supervisor strips retired keys from `options.json` but keeps
+   them in its stored copy. The log line
+   `Configuration committed ... actor=seed source=options|supervisor|defaults`
+   tells you which source was used. Options never saved in the form are absent
+   from the Supervisor's copy; ha-spark's code defaults match the 0.24.1 defaults.
+
+   If no saved options are found while the operating mode is Protect or
+   Optimise, ha-spark enters configuration repair with:
+   “No saved options found to seed from while the operating mode is not Observe; import a saved configuration”.
+   Run `ha-spark config import <file>` on the saved copy. Invalid seed values
+   also require repair, not an unchecked start. In Observe the same case seeds
+   defaults instead (`source=defaults`), so import the saved copy then.
+4. **Check `ha-spark config show`**, confirm the mappings and limits, then
+   return to your previous mode through the mode page or `ha-spark mode set`.
+   Importing settings never changes the operating mode.
+
+After updating, the Supervisor logs `Option '<key>' does not exist in the schema`
+for each retired key every 15 minutes. This is expected and harmless: those
+stored legacy options are no longer runtime settings. Keep your saved YAML
+until you have checked the new store.

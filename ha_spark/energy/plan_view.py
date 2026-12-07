@@ -6,8 +6,8 @@ serialises this output, and the ingress scripts only render it.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta, tzinfo
 from typing import TYPE_CHECKING, Literal
 
 from ha_spark.energy.models import align
@@ -16,6 +16,7 @@ from ha_spark.energy.soc_integrity import SocStatus
 if TYPE_CHECKING:
     from ha_spark.energy.models import ChargePlan, PlannerConfig, PlannerInputs
     from ha_spark.energy.tariff import TariffSchedule
+    from ha_spark.energy.topology import EffectiveLimits
 
 
 @dataclass(frozen=True)
@@ -87,6 +88,297 @@ _SOC_WARNINGS = {
     SocStatus.STALE: "SoC report is stale",
     SocStatus.UNCHANGED_TOO_LONG: "SoC unchanged beyond the maximum age despite a live source",
 }
+
+
+_SOC_MASKED = "SoC is not trusted, so the plan's figures are hidden."
+_LIMITS_SOURCE = {
+    "legacy": ("legacy", "Legacy settings"),
+    "native": ("native", "Native limits"),
+    "native (preview only)": ("preview", "Native preview"),
+    "other": ("other", "Other limits source"),
+}
+
+
+def household_instant(value: datetime | None, tz: tzinfo | None) -> str | None:
+    """Use the household offset (including the fold) for timeline instants."""
+    return value.astimezone(UTC).astimezone(tz or UTC).isoformat() if value else None
+
+
+@dataclass(frozen=True)
+class WhyLimits:
+    charge_kw: float
+    discharge_kw: float
+    import_kw: float
+    site_export_kw: float
+
+
+@dataclass(frozen=True)
+class WhyAllocation:
+    inverter_id: str | None
+    charge_a: float | None
+
+
+@dataclass(frozen=True)
+class WhyPreview:
+    limits_source: str
+    effective_limits: WhyLimits | None
+    inverter_allocations: tuple[WhyAllocation, ...]
+    target_soc: float | None
+    reason: str | None
+    note: str
+
+
+@dataclass(frozen=True)
+class WhyExportSkip:
+    at: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class WhyReason:
+    # The field (or group of fields) this sentence explains. Repeatable for skips.
+    code: str
+    sentence: str
+
+
+@dataclass(frozen=True)
+class WhyAnnotation:
+    at: str
+    code: str
+    sentence: str
+
+
+@dataclass(frozen=True)
+class PlanWhy:
+    summary: str
+    soc_trusted: bool
+    soc_reason: str | None
+    limits_source: str
+    effective_limits: WhyLimits | None
+    inverter_allocations: tuple[WhyAllocation, ...]
+    limits_preview: WhyPreview | None
+    export_soc_needed_pct: float | None
+    export_soc_needed_at: str | None
+    export_skips: tuple[WhyExportSkip, ...]
+    pre_window_drain_kwh: float | None
+    dispatch_ev_kwh: float | None
+    shortfall_before_window_kwh: float | None
+    shortfall_after_window_kwh: float | None
+    run_out_before_window_at: str | None
+    run_out_after_window_at: str | None
+    forecast_note: str
+    forecast_sentence: str | None
+    reasons: tuple[WhyReason, ...]
+    annotations: tuple[WhyAnnotation, ...]
+
+    def log_safe(self) -> PlanWhy:
+        allocations = tuple(replace(a, inverter_id=None) for a in self.inverter_allocations)
+        preview = self.limits_preview
+        if preview is not None:
+            preview = replace(preview, inverter_allocations=tuple(
+                replace(a, inverter_id=None) for a in preview.inverter_allocations
+            ))
+        sentences = {
+            "hardware_limit_reason": "Charging limited by hardware.",
+            "inverter_allocations": _allocation_sentence(allocations),
+            "preview_allocation": _allocation_sentence(preview.inverter_allocations, preview=True)
+            if preview else "",
+        }
+        return replace(
+            self, inverter_allocations=allocations, limits_preview=preview,
+            reasons=tuple(replace(r, sentence=sentences[r.code]) if r.code in sentences else r
+                          for r in self.reasons),
+        )
+
+
+def _why_limits(limits: EffectiveLimits | None) -> WhyLimits | None:
+    if limits is None or not limits.banks or not limits.connections:
+        return None
+    bank, connection = limits.banks[0], limits.connections[0]
+    return WhyLimits(bank.charge_kw, bank.discharge_kw, connection.import_kw,
+                     connection.site_export_kw)
+
+
+def _limits_sentence(limits: WhyLimits, source: str, label: str) -> str:
+    return (
+        f"{label}: {source}; charge {limits.charge_kw:.2f} kW DC; "
+        f"discharge {limits.discharge_kw:.2f} kW; import {limits.import_kw:.2f} kW; "
+        f"site export {limits.site_export_kw:.2f} kW."
+    )
+
+
+def _why_allocations(plan: ChargePlan, trusted: bool) -> tuple[WhyAllocation, ...]:
+    return tuple(WhyAllocation(a.inverter_id, a.charge_a) for a in plan.inverter_allocations
+                 ) if trusted else ()
+
+
+def _allocation_sentence(allocations: tuple[WhyAllocation, ...], *, preview: bool = False) -> str:
+    label = "Preview charge allocation" if preview else "Charge allocation"
+    shares = []
+    for allocation in allocations:
+        share = (f"{allocation.charge_a:g} A" if allocation.charge_a is not None
+                 else "no charge command")
+        shares.append(f"{allocation.inverter_id} {share}" if allocation.inverter_id else share)
+    count = ""
+    if allocations and allocations[0].inverter_id is None:
+        noun = "inverter" if len(allocations) == 1 else "inverters"
+        count = f"{len(allocations)} {noun}: "
+    return f"{label}: {count}{', '.join(shares)}."
+
+
+def _charge_sentence(plan: ChargePlan) -> str:
+    return (f"Charge the house battery with {plan.required_kwh:.2f} kWh "
+            f"to reach {plan.target_soc:.0f}% SoC.")
+
+
+def build_plan_why(plan: ChargePlan, tz: tzinfo | None = None) -> PlanWhy:
+    """Explain the final plan, copying only display fields; never size a plan here."""
+    trusted = plan.soc.ok
+    reasons: list[WhyReason] = []
+    annotations: list[WhyAnnotation] = []
+
+    def fact(code: str, sentence: str | None, at: str | None = None) -> None:
+        if sentence is not None:
+            reasons.append(WhyReason(code, sentence))
+            if at is not None:
+                annotations.append(WhyAnnotation(at, code, sentence))
+
+    def instant(at: datetime | None) -> str | None:
+        return household_instant(at, tz)
+
+    def clock(at: str) -> str:
+        return datetime.fromisoformat(at).strftime("%H:%M")
+
+    source, source_label = _LIMITS_SOURCE.get(plan.limits_source, _LIMITS_SOURCE["other"])
+    limits = _why_limits(plan.effective_limits)
+    if limits is not None:
+        fact("effective_limits", _limits_sentence(limits, source_label, "Effective limits"))
+    allocations = _why_allocations(plan, trusted)
+    if allocations:
+        fact("inverter_allocations", _allocation_sentence(allocations))
+    fact("limits_reason", plan.limits_reason)
+    advisory = plan.reserve_advisory if trusted else None
+    if trusted:
+        fact("hardware_limit_reason", plan.hardware_limit_reason)
+        fact("reserve_limit_reason", plan.reserve_limit_reason)
+        fact("reserve_advisory", advisory)
+
+    preview = None
+    if (alternative := plan.limits_preview) is not None:
+        preview_trusted = trusted and alternative.soc.ok
+        preview_source, preview_label = _LIMITS_SOURCE["native (preview only)"]
+        preview = WhyPreview(
+            preview_source, _why_limits(alternative.effective_limits),
+            _why_allocations(alternative, preview_trusted),
+            alternative.target_soc if preview_trusted else None, alternative.limits_reason,
+            "The native preview is for display only; it is not applied.",
+        )
+        fact("limits_preview", preview.note)
+        if preview.effective_limits is not None:
+            fact("preview_limits", _limits_sentence(
+                preview.effective_limits, preview_label, "Preview limits",
+            ))
+        if preview.inverter_allocations:
+            fact("preview_allocation", _allocation_sentence(preview.inverter_allocations,
+                                                            preview=True))
+        fact("preview_target", f"Preview target: {preview.target_soc:.0f}% SoC."
+             if preview.target_soc is not None else _SOC_MASKED)
+        fact("preview_reason", preview.reason)
+
+    dispatch_ev_kwh = plan.dispatch_ev_kwh
+    drain = (plan.pre_window_drain_kwh or None) if trusted else None
+    export_pct = plan.export_soc_needed_pct if trusted else None
+    export_at = instant(plan.export_soc_needed_at) if trusted else None
+    skips: tuple[WhyExportSkip, ...] = ()
+    before, after, out_before, out_after = None, None, None, None
+    summary = _SOC_MASKED
+    forecast_note = _SOC_MASKED
+    forecast_sentence = None
+    if trusted:
+        summary = ("This plan schedules charging in the main charge window."
+                   if plan.required_kwh > 0 else "This plan needs no charge in the main window.")
+        if plan.required_kwh > 0:
+            fact("charge_target", _charge_sentence(plan),
+                 instant(plan.charge_intent.window_start_at))
+        if plan.limits_reason is not None:
+            summary = "This plan cannot schedule charging under the available limits."
+        elif plan.charge_intent.export is not None:
+            summary = "This plan schedules paid export from the house battery."
+        elif plan.shortfall_before_window_kwh > 0:
+            summary = "The forecast shows a shortfall before the charge window."
+        elif plan.shortfall_after_window_kwh > 0:
+            summary = "The forecast shows a shortfall after the charge window."
+        forecast_note = (
+            "These figures are forecasts for the plan horizon, not measured costs."
+            if plan.planned_cost is not None else "There is no cost forecast for this plan."
+        )
+        if plan.planned_cost is not None and plan.baseline_cost is not None:
+            forecast_sentence = (
+                f"Forecast for this plan: £{plan.planned_cost:.2f} "
+                f"(£{plan.baseline_cost:.2f} without battery)."
+            )
+            if plan.export_revenue is not None and plan.export_revenue > 0:
+                forecast_sentence += f" Includes £{plan.export_revenue:.2f} export revenue."
+        export = plan.charge_intent.export
+        fact("export_funding", plan.export_funding,
+             instant(export.window_start) if export else None)
+        if export_pct is not None and export_at is not None:
+            sentence = f"The export event needs {export_pct:.0f}% SoC at {clock(export_at)}"
+            sentence += (" — more than a full battery can fund." if export_pct > 100 else ".")
+            fact("export_soc_needed", sentence, export_at)
+        skips = tuple(WhyExportSkip(at, skip.reason) for skip in plan.export_skips
+                      if (at := instant(skip.start)) is not None)
+        for skip in skips:
+            fact("export_skips", f"{clock(skip.at)} — {skip.reason}", skip.at)
+        if drain is not None:
+            fact("pre_window_drain_kwh", f"Expected drain before charging: {drain:.2f} kWh; "
+                 f"net usable energy at the window start: {plan.usable_now_kwh - drain:.2f} kWh.",
+                 instant(plan.charge_intent.window_start_at))
+        before = plan.shortfall_before_window_kwh or None
+        after = plan.shortfall_after_window_kwh or None
+        out_before = instant(plan.run_out_before_window_at)
+        out_after = instant(plan.run_out_after_window_at)
+        for side, kwh, at in (("before", before, out_before), ("after", after, out_after)):
+            if kwh is not None or at is not None:
+                parts = []
+                if at is not None:
+                    parts.append(f"The battery is forecast to reach minimum SoC at {clock(at)} "
+                                 f"{side} the charge window.")
+                if kwh is not None:
+                    parts.append(f"Forecast shortfall {side} the charge window: {kwh:.2f} kWh.")
+                fact(f"shortfall_{side}_window", " ".join(parts), at)
+    else:
+        # Anchor a single generic marker at the observation, never at a derived run-out.
+        at = instant(plan.soc.observed_at)
+        fact("soc_masked", _SOC_MASKED, at)
+
+    if dispatch_ev_kwh is not None:
+        fact("dispatch_ev_kwh",
+             f"EV dispatch energy: {dispatch_ev_kwh:.2f} kWh planned by Octopus.")
+    annotations.sort(key=lambda item: datetime.fromisoformat(item.at))
+    return PlanWhy(
+        summary=summary,
+        soc_trusted=trusted,
+        soc_reason=(None if trusted
+                    else _SOC_WARNINGS.get(plan.soc.status, "SoC reading not trusted")),
+        limits_source=source,
+        effective_limits=limits,
+        inverter_allocations=allocations,
+        limits_preview=preview,
+        export_soc_needed_pct=export_pct,
+        export_soc_needed_at=export_at,
+        export_skips=skips,
+        pre_window_drain_kwh=drain,
+        dispatch_ev_kwh=dispatch_ev_kwh,
+        shortfall_before_window_kwh=before,
+        shortfall_after_window_kwh=after,
+        run_out_before_window_at=out_before,
+        run_out_after_window_at=out_after,
+        forecast_note=forecast_note,
+        forecast_sentence=forecast_sentence,
+        reasons=tuple(reasons),
+        annotations=tuple(annotations),
+    )
 
 
 def _slots(
@@ -196,8 +488,7 @@ def _lines(plan: ChargePlan, cfg: PlannerConfig, inputs: PlannerInputs) -> tuple
                 start = max(start, now)
             if start is None or end is None or start < end:
                 rows.append(PlanLine("charge", start, end,
-                                      f"Charge the house battery with {plan.required_kwh:.2f} kWh "
-                                      f"to reach {plan.target_soc:.0f}% SoC.",
+                                      _charge_sentence(plan),
                                       plan.required_kwh))
         for purchase in plan.daytime_purchases:
             start = max(purchase.start, now) if now is not None else purchase.start

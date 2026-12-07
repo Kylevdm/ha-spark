@@ -18,6 +18,7 @@ import aiosqlite
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from ha_spark.config import FixedTariffConfig, Settings
+from ha_spark.energy.db_path import db_exists
 from ha_spark.energy.derived_base_load import (
     ComponentSpec,
     base_load_balance,
@@ -27,8 +28,9 @@ from ha_spark.energy.forecast import load_timezone
 from ha_spark.energy.horizon import _window_bounds, parse_time
 from ha_spark.energy.onboarding import ENERGY_FACTORS, POWER_FACTORS, statistic_unit
 from ha_spark.energy.plausibility import plausible, plausible_kw
-from ha_spark.energy.readiness_ledger import BOUNDARY_TOLERANCE, slot_start
-from ha_spark.energy.readiness_measurements import (
+from ha_spark.energy.session_allowance import CounterResult, read_counter
+from ha_spark.energy.slot_measurements import (
+    BOUNDARY_TOLERANCE,
     COMPONENTS,
     HALF_HOUR,
     RETRY_DELAY,
@@ -36,8 +38,8 @@ from ha_spark.energy.readiness_measurements import (
     STATS_RETENTION,
     day_bounds,
     measurement_series,
+    slot_start,
 )
-from ha_spark.energy.session_allowance import CounterResult, read_counter
 from ha_spark.energy.tariff import HAPPY_HOUR_ALLOWANCE_KWH, HAPPY_HOUR_MARGIN, _slot_overlap
 from ha_spark.ha.rest import HomeAssistantRest
 from ha_spark.ha.statistics import list_statistic_ids, statistics_during_period
@@ -523,7 +525,7 @@ class EnergyLedger:
 
     async def slots(self, start: datetime, end: datetime) -> list[LedgerSlot]:
         """Read slots in [start, end) without creating the database or its tables."""
-        if not await asyncio.to_thread(Path(self.db_path).exists):
+        if not await asyncio.to_thread(db_exists, self.db_path):
             return []
         path = await asyncio.to_thread(Path(self.db_path).resolve)
         async with aiosqlite.connect(path.as_uri() + "?mode=ro", uri=True) as db:
@@ -543,7 +545,7 @@ class EnergyLedger:
 
     async def first_slot(self) -> datetime | None:
         """Find the earliest row, including hourly backfill, without creating the store."""
-        if not await asyncio.to_thread(Path(self.db_path).exists):
+        if not await asyncio.to_thread(db_exists, self.db_path):
             return None
         path = await asyncio.to_thread(Path(self.db_path).resolve)
         async with aiosqlite.connect(path.as_uri() + "?mode=ro", uri=True) as db:
@@ -558,7 +560,7 @@ class EnergyLedger:
 
     async def first_recorder_slot(self) -> datetime | None:
         """Find the first live or day-close row without creating the store."""
-        if not await asyncio.to_thread(Path(self.db_path).exists):
+        if not await asyncio.to_thread(db_exists, self.db_path):
             return None
         path = await asyncio.to_thread(Path(self.db_path).resolve)
         async with aiosqlite.connect(path.as_uri() + "?mode=ro", uri=True) as db:
@@ -620,7 +622,7 @@ class EnergyLedger:
         captured rates and session evidence are never touched. A bad payload
         degrades to an untouched row, never an aborted sweep.
         """
-        if not await asyncio.to_thread(Path(self.db_path).exists):
+        if not await asyncio.to_thread(db_exists, self.db_path):
             return set()
         path = await asyncio.to_thread(Path(self.db_path).resolve)
         async with aiosqlite.connect(path.as_uri() + "?mode=rw", uri=True) as db:

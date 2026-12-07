@@ -2,6 +2,7 @@
 import asyncio
 import json
 from pathlib import Path
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -12,7 +13,9 @@ from ha_spark.api.server import AppState, build_app
 from ha_spark.authority import AuthorityStore
 from ha_spark.config import Settings
 from ha_spark.daemon_channel import DaemonChannel
+from ha_spark.energy.activity import ActivityRecorder
 from ha_spark.integration_discovery import IntegrationDiscovery
+from tests.test_activity_recorder import event, rows
 
 
 @pytest.fixture
@@ -56,6 +59,81 @@ async def test_fetch_reoffers_and_result_acknowledges(channel):
                   "reason": "not_available"}
         assert (await c.post("/integration/commands/result", json=result)).status_code == 200
         assert (await c.post("/integration/commands/fetch", json=payload)).json()["commands"] == []
+
+
+@pytest.mark.parametrize("capture_state", [
+    "ok", "absent", "raises", "blocked", "blocked_full", "db_directory",
+])
+async def test_terminal_results_capture_only_new_acceptances(channel, monkeypatch, capture_state):
+    state, app = channel
+    path = Path(state.settings.db_path)
+    capture = ActivityRecorder(str(path), lambda: state.settings)
+    state.activity = None if capture_state == "absent" else capture
+    entered, release = asyncio.Event(), asyncio.Event()
+    put = Mock(wraps=capture.put)
+    if capture_state == "raises":
+        put.side_effect = RuntimeError("capture_canary")
+    elif capture_state in {"blocked", "blocked_full"}:
+        async def blocked(value):
+            entered.set()
+            await release.wait()
+
+        monkeypatch.setattr(capture, "_write", blocked)
+        capture.put(event("blocked"))
+    elif capture_state == "db_directory":
+        await asyncio.to_thread(path.mkdir)
+    monkeypatch.setattr(capture, "put", put)
+    capture.start()
+    try:
+        if capture_state in {"blocked", "blocked_full"}:
+            await asyncio.wait_for(entered.wait(), timeout=2)
+            put.reset_mock()
+        if capture_state == "blocked_full":
+            for i in range(capture._queue.maxsize):
+                capture.put(event(f"full:{i}"))
+            assert capture._queue.full()
+            put.reset_mock()
+        outcomes = ("applied", "unchanged", "deferred", "refused", "unverified", "failed")
+        for outcome in outcomes:
+            kind = "apply" if outcome in {"applied", "unchanged"} else "sync_clock"
+            payload = ({"intents": []} if kind == "apply" else
+                       {"requester_kind": "ingress", "user_id": "command_user_canary"})
+            state.commands.enqueue(epoch=1, kind=kind, payload=payload)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://addon",
+                                     headers={"Authorization": "Bearer secret"}) as client:
+            batch = await client.post("/integration/commands/fetch", json={
+                "session_id": "addon", "integration_session_id": "receiver",
+                "last_result_sequence": 0,
+            })
+            assert batch.status_code == 200
+            for sequence, outcome in enumerate(outcomes, 1):
+                result = {"session_id": "addon", "sequence": sequence, "outcome": outcome}
+                for updates, status in (({"session_id": "foreign"}, 400),
+                                        ({"sequence": 100}, 400), ({"outcome": "pending"}, 200),
+                                        ({}, 200), ({}, 200)):
+                    response = await asyncio.wait_for(client.post(
+                        "/integration/commands/result", json=result | updates,
+                    ), timeout=2)
+                    assert response.status_code == status
+                    assert response.json() == ({"accepted": True} if status == 200 else
+                                               {"error": "invalid command request"})
+                assert state.commands.results[sequence].outcome == outcome
+            assert not state.commands.pending
+            assert len(state.commands.results) == len(outcomes)
+        assert put.call_count == (0 if capture_state == "absent" else len(outcomes))
+    finally:
+        release.set()
+        await capture.stop()
+    if capture_state == "ok":
+        recorded = rows(str(path))
+        assert [row[1] for row in recorded] == list(outcomes)
+        for sequence, (_, outcome, source, text, fields) in enumerate(recorded, 1):
+            assert (source, text) == (f"command:addon:{sequence}", "Command result")
+            assert json.loads(fields) == {"command": "apply" if sequence <= 2 else "sync_clock",
+                                          "outcome": outcome, "reason": None}
+        assert b"command_user_canary" not in await asyncio.to_thread(path.read_bytes)
+    elif capture_state != "db_directory":
+        assert not await asyncio.to_thread(path.exists)
 
 
 @pytest.mark.parametrize("path,cap", [("fetch", 65536), ("result", 16384)])

@@ -2,9 +2,11 @@
 
 HA states are untrusted; only last_reported establishes entity freshness. The
 native direction default never reads an HA copy of the battery-power entity.
+A current Kraken schedule can add active windows with local corroboration,
+never supply clear evidence.
 """
 from dataclasses import dataclass
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from math import isfinite
 from typing import TYPE_CHECKING
 
@@ -21,6 +23,7 @@ from .native_hold import (
     EvidenceOptions,
     Freshness,
     charge_window,
+    dispatch_corroborated,
     dispatch_kept,
     fresh,
     in_window,
@@ -31,6 +34,11 @@ from .topology import Inverter
 
 if TYPE_CHECKING:
     from .coordinator import SparkCoordinator
+    from .wire import AddonDispatches
+
+EVIDENCE_REPAIR_GRACE = timedelta(minutes=15)
+KRAKEN_MAX_AGE = timedelta(minutes=45)
+KRAKEN_CLOCK_SKEW = timedelta(seconds=60)
 
 
 @dataclass(frozen=True)
@@ -41,11 +49,13 @@ class EvidenceRead:
     dispatches: tuple[DispatchWindow, ...]
     overnight: bool
     ev_via_sibling: bool = False
+    corroborated: tuple[DispatchWindow, ...] = ()
 
 
 class NativeEvidence:
     def __init__(self, coordinator: "SparkCoordinator") -> None:
         self.coordinator = coordinator
+        self._unavailable_since: dict[str, tuple[str, datetime]] = {}
 
     def options(self) -> EvidenceOptions | None:
         try:
@@ -65,6 +75,42 @@ class NativeEvidence:
             )
         else:
             ir.async_delete_issue(c.hass, DOMAIN, issue_id)
+
+    def check_health(self, now: datetime) -> None:
+        """Warn about sustained evidence loss independently of any hold."""
+        c = self.coordinator
+        owned = c.ownership.verified and c.ownership.owner == "integration"
+        options = self.options() if owned else None
+        freshness = self.freshness(now) if options is not None else {}
+        registry = ir.async_get(c.hass)
+        for key in (*EV_GROUP, *DISPATCH_GROUP, "dispatch_grid_power"):
+            issue_id = f"evidence_source_unavailable_{c.entry.entry_id}_{key}"
+            source = getattr(options, key, None)
+            entity_id = source.entity_id if source is not None else None
+            reading = freshness.get(key)
+            if entity_id is None or reading is None or reading.validity == "fresh":
+                self._unavailable_since.pop(key, None)
+                ir.async_delete_issue(c.hass, DOMAIN, issue_id)
+                continue
+
+            placeholders = {"source_key": key, "entity_id": entity_id}
+            issue = registry.async_get_issue(DOMAIN, issue_id)
+            if issue is not None and issue.translation_placeholders != placeholders:
+                ir.async_delete_issue(c.hass, DOMAIN, issue_id)
+            if reading.validity not in ("unknown", "stale"):
+                self._unavailable_since.pop(key, None)
+                continue
+
+            previous_id, since = self._unavailable_since.get(key, (entity_id, now))
+            if previous_id != entity_id or now < since:
+                since = now
+            self._unavailable_since[key] = (entity_id, since)
+            if now - since >= EVIDENCE_REPAIR_GRACE:
+                ir.async_create_issue(
+                    c.hass, DOMAIN, issue_id, is_fixable=False, severity=ir.IssueSeverity.WARNING,
+                    translation_key="evidence_source_unavailable",
+                    translation_placeholders=placeholders,
+                )
 
     @property
     def configured(self) -> bool:
@@ -123,6 +169,10 @@ class NativeEvidence:
         ev = states["ev_status"]
         charging = (ev.state.strip().lower() in ("charging", "boosting", "delivering")
                     if ev is not None else None)
+        plug = states["ev_plug"]
+        plug_value = plug.state if plug else None
+        ev_value = ev.state if ev else None
+        car_kw = power("ev_power")
         dispatch = states["live_dispatch"]
         windows: list[DispatchWindow] = []
         # Only a fresh configured report carrying its dispatch list is trusted;
@@ -148,11 +198,10 @@ class NativeEvidence:
                     grid = power("dispatch_grid_power")
                     if grid is not None and options.dispatch_grid_invert:
                         grid = -grid
-                    plug = states["ev_plug"]
                     if dispatch_kept(window, now, live=dispatch.state.strip().lower() == "on",
                         adjusted=adjusted is True or isinstance(adjusted, str)
-                        and adjusted.strip().lower() == "true", status=ev.state if ev else None,
-                        plug=plug.state if plug else None, car_kw=power("ev_power"), grid_kw=grid):
+                        and adjusted.strip().lower() == "true", status=ev_value,
+                        plug=plug_value, car_kw=car_kw, grid_kw=grid):
                         windows.append(window)
         if not trusted:
             windows = []
@@ -161,9 +210,32 @@ class NativeEvidence:
         # Match the shipped start-clock exclusion, only when
         # every inverter has a fresh readable window. Unknown retains the hold.
         windows = [w for w in windows if not all(self._covered(i, w, now) for i in inverters)]
+        addon = self._addon_dispatches(now)
+        corroborated: list[DispatchWindow] = []
+        if addon is not None:
+            for start, end in addon.windows:
+                if dispatch_corroborated(start, end, now, status=ev_value, plug=plug_value,
+                                         car_kw=car_kw):
+                    window = DispatchWindow(start=start, end=end)
+                    if not all(self._covered(i, window, now) for i in inverters):
+                        corroborated.append(window)
         via_sibling = freshness.get("ev_status", Freshness("unknown", None)).via_sibling
         return EvidenceRead(charging, ev.last_reported if ev and not via_sibling else None,
-                            trusted, tuple(windows), overnight, via_sibling)
+                            trusted, tuple(windows + corroborated), overnight, via_sibling,
+                            corroborated=tuple(corroborated))
+
+    def _addon_dispatches(self, now: datetime) -> "AddonDispatches | None":
+        c = self.coordinator
+        summary = c.summary
+        if ((c.counted_api_version or 0) < 7 or not c.connected or summary is None
+                or summary.session_id != c.entry.data.get("session_id")
+                or not fresh(c.last_counted, now, 120) or summary.loop_tick is None
+                or not -5 <= (now - summary.loop_tick).total_seconds() <= 120):
+            return None
+        addon = summary.addon_dispatches
+        if addon is None or not -KRAKEN_CLOCK_SKEW <= now - addon.fetched_at <= KRAKEN_MAX_AGE:
+            return None
+        return addon
 
     def _window(self, inverter: Inverter, now: datetime) -> tuple[time, time] | None:
         reading = self.coordinator.native.reading(inverter, "holding_43141")

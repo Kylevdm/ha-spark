@@ -2,11 +2,12 @@
 
 `run_once` computes and applies a single charge plan (the same path as
 `ha-spark plan --apply`). `run_forever` wakes once a minute and calls
-`run_once` once per local half-hour slot. A failed run is retried on the next
-tick because the completed slot is not recorded until the run succeeds. An
-unchanged plan is skipped only while it is known resident: a failed or blocked
-apply, or a run that raised, leaves no baseline, so the next replan applies
-again (#168).
+`run_once` once per local half-hour slot. A failed boundary run is retried on
+the next tick because the completed slot is not recorded until the run succeeds.
+During a trusted dispatch hold, the car starting to draw can trigger one extra
+plan per slot. An unchanged plan is skipped only while it is known resident:
+a failed or blocked apply, or a run that raised, leaves no baseline, so the
+next replan applies again (#168).
 
 When `grid_power_entity` is set, every tick inside the charge window also runs
 the supply guard: throttle the battery's charge-current setpoint while
@@ -92,17 +93,18 @@ from contextlib import AsyncExitStack
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 from datetime import datetime as utc_datetime
+from pathlib import Path
 from typing import NamedTuple
 from uuid import uuid4
 
 import httpx
 import uvicorn
 
-from ha_spark.agent.auth import resolve_token
-from ha_spark.api.contract import IntegrationLink, dispatch_handover
+from ha_spark.agent.api_clients import ApiClientStore
+from ha_spark.api.contract import IntegrationLink, dispatch_handover, snapshot_evidence
 from ha_spark.api.native_apply import NativeApply, NativeApplyArgs, build_intents, snapshot_soc
+from ha_spark.api.server import AGENT_PORT as AGENT_PORT
 from ha_spark.api.server import (
-    AGENT_PORT,
     INGRESS_PORT,
     INGRESS_PROXY_IP,
     OPTIONS_PATH,
@@ -112,6 +114,7 @@ from ha_spark.api.server import (
     serve_in_background,
     stop_server,
 )
+from ha_spark.api.status_view import SocProjection
 from ha_spark.authority import (
     FALLBACK_CAUSE_SOC_INTEGRITY,
     AuthorityStore,
@@ -119,7 +122,11 @@ from ha_spark.authority import (
     RequesterKind,
     retirement_status,
 )
-from ha_spark.config import Settings, actuation_settings_changed
+from ha_spark.config import (
+    Settings,
+    actuation_settings_changed,
+    only_display_settings_changed,
+)
 from ha_spark.daemon_channel import DaemonChannel, Pending, Reply, action_lines
 from ha_spark.devices import Capability, Device, inverter_device
 from ha_spark.devices.execution import (
@@ -133,6 +140,7 @@ from ha_spark.devices.inverters.solis import (
     validated_fallback_current_a,
 )
 from ha_spark.devices.outcomes import ActionLine, ActionOutcome, is_verified, legacy_action_line
+from ha_spark.energy.activity import ActivityRecorder
 from ha_spark.energy.axle_events import AxleEventRecorder
 from ha_spark.energy.carbon import CarbonRefresher
 from ha_spark.energy.derived_base_load import (
@@ -156,7 +164,7 @@ from ha_spark.energy.horizon import HorizonGeometry
 from ha_spark.energy.ledger import ForecastLedger
 from ha_spark.energy.ledger_backfill import backfill_energy_ledger
 from ha_spark.energy.meter_pull import MeterPullOutcome, pull_meter_history
-from ha_spark.energy.models import ChargeIntent, ChargePlan, DispatchSlot, LoadForecast
+from ha_spark.energy.models import ChargeIntent, ChargePlan, DispatchSlot, FreeSession, LoadForecast
 from ha_spark.energy.native_export_notices import notify_export_transitions
 from ha_spark.energy.plan_run import PlanRun, StoredPlanRun, current_plan
 from ha_spark.energy.publish import plan_to_payload
@@ -170,6 +178,7 @@ from ha_spark.energy.readiness_ledger import (
 )
 from ha_spark.energy.readiness_measurements import RETRY_DELAY, record_closed_days
 from ha_spark.energy.report import format_plan
+from ha_spark.energy.session_allowance import SessionAllowanceCounter, read_grid_import
 from ha_spark.energy.soc_integrity import SocMeasurement, SocStatus
 from ha_spark.energy.soc_monitor import SocMonitor, SocMonitorSnapshot, observe_soc
 from ha_spark.energy.solar_forecasts import SolarForecastStore
@@ -178,20 +187,22 @@ from ha_spark.energy.sources import (
     NATIVE_MAX_AGE,
     SessionCache,
     ev_hold_status_from_read,
+    evidence_settings,
     parse_time,
     read_dispatch_evidence,
     read_dispatches_and_live,
+    read_ev_hold_status,
 )
 from ha_spark.energy.supply_guard import SupplyGuard
 from ha_spark.energy.tariff import _controlled_windows
 from ha_spark.energy.tariff import _in_overnight_window as in_window
-from ha_spark.energy.topology_record import LoadedTopology
 from ha_spark.energy.v2l import (
     run_v2l_needed,
     run_v2l_tick,
     run_v2l_topup,
     warn_deprecated_notify_target,
 )
+from ha_spark.ha.notices import set_observer
 from ha_spark.ha.notifier import send_notification
 from ha_spark.ha.rest import HomeAssistantRest
 from ha_spark.integration_discovery import IntegrationDiscovery
@@ -202,9 +213,12 @@ from ha_spark.transitions import PreconditionReport, TransitionRequest, propose_
 
 log = get_logger(__name__)
 
+_RETIRED_AGENT_TOKEN_PATH = Path("/data/agent_token")
+
 # How often the signal sampler records occupancy/heat-pump/temperature signals.
 SIGNAL_SAMPLE_INTERVAL = timedelta(minutes=30)
-
+# Sample the Happy Hour meter in this window before a cached booking starts.
+BASELINE_SAMPLE_LEAD = timedelta(minutes=10)
 
 REPLAN_INTERVAL = timedelta(minutes=30)
 
@@ -233,6 +247,33 @@ def _slot_start(now: datetime) -> datetime:
 def should_run(now: datetime, last_run_slot: datetime | None) -> bool:
     """True when the current local half-hour slot has not run successfully."""
     return _slot_start(now) != last_run_slot
+
+
+def _covers(start: datetime, end: datetime, now: datetime) -> bool:
+    # HA can supply offset-free dispatch times: compare those on the wall clock.
+    if start.utcoffset() is None or end.utcoffset() is None:
+        return start <= now.replace(tzinfo=None) < end
+    return start <= now < end
+
+
+def draw_replan_due(
+    plan: ChargePlan | None, now: datetime, last_draw_replan_slot: datetime | None
+) -> bool:
+    """Whether to check for EV draw that the last plan could not see.
+
+    ``last_draw_replan_slot`` is the UTC start of the slot already rechecked, so
+    the repeated local hour at a clock change is still a separate slot.
+    """
+    return (
+        plan is not None
+        and last_draw_replan_slot != _slot_start(now).astimezone(UTC)
+        and plan.charge_intent.hold_trusted
+        and any(_covers(start, end, now) for start, end in plan.charge_intent.holds)
+        and not any(
+            purchase.overlay == "dispatch" and _covers(purchase.start, purchase.end, now)
+            for purchase in plan.daytime_purchases
+        )
+    )
 
 
 # Asymmetric deadband on the programmed charge current, in whole register amps
@@ -441,6 +482,46 @@ async def _record_evening_forecast(settings: Settings, run: PlanRun, source: Sol
         log.warning("Recording evening-plan solar forecast failed")
 
 
+def _log_happy_hour_misses(run: PlanRun) -> None:
+    inputs = run.inputs
+    if (now := getattr(inputs, "now", None)) is None or not inputs.happy_hour_trusted:
+        return
+    geometry = inputs.geometry_for(run.cfg)
+    tz = run.tz or now.tzinfo
+    now = now.astimezone(UTC)
+    view = run.plan.view
+    projected_soc = {point.at: point.soc_pct for point in view.soc} if view and view.soc else {}
+    handled = {
+        p.session_id for p in run.plan.daytime_purchases
+        if p.overlay == "happy_hour" and not p.refused
+    }
+    for session in inputs.free_sessions:
+        if session.kind != "happy_hour" or session.session_id in handled:
+            continue
+        start, end = session.start.astimezone(UTC), session.end.astimezone(UTC)
+        in_horizon = (geometry is not None
+                      and start < geometry.horizon_end and end > geometry.horizon_start)
+        if end <= now or (start > now and not in_horizon):
+            continue
+        reason = (inputs.happy_hour_session_reasons.get(session.session_id)
+                  or inputs.happy_hour_source_reason)
+        if reason is None:
+            soc_at_start = projected_soc.get(max(now, start), inputs.soc_now)
+            if inputs.happy_hour_remaining_kwh.get(session.session_id, 0) <= 0:
+                reason = "no remaining session allowance"
+            elif not inputs.soc.ok:
+                reason = "SoC is untrusted"
+            elif soc_at_start >= 100.0:
+                reason = "no headroom (battery full)"
+            else:
+                reason = "no purchase fits the planned tariff and charge limits"
+        log.info(
+            "Happy Hour %s–%s: no purchase; %s",
+            start.astimezone(tz).strftime("%Y-%m-%d %H:%M"),
+            end.astimezone(tz).strftime("%H:%M"), reason,
+        )
+
+
 async def run_once(
     settings: Settings,
     *,
@@ -488,10 +569,12 @@ async def run_once(
     context = execution or execution_context()
     # Ownership comes from the durable retirement marker only, never a snapshot.
     native = retirement_status(settings) is not None
+    evidence_options = None
     if native:
-        soc = (snapshot_soc(native_link, datetime.now(UTC), settings)
-               if native_link is not None else SocMeasurement(SocStatus.UNAVAILABLE,
-                                                              datetime.now(UTC)))
+        observed_at = datetime.now(UTC)
+        soc = (snapshot_soc(native_link, observed_at, settings) if native_link is not None
+               else SocMeasurement(SocStatus.UNAVAILABLE, observed_at))
+        evidence_options = snapshot_evidence(native_link, observed_at)
     generation = context.planned_generation.get()
     if generation is None:
         generation = context.config_generation
@@ -500,20 +583,22 @@ async def run_once(
     ) as rest:
         run = await current_plan(
             settings, rest, soc=soc, source=source,
-            limits=context.limits_record or LoadedTopology(), major_loads=context.major_loads,
+            limits=context.limits_in_force(settings), major_loads=context.major_loads,
             session_cache=(
                 session_cache if session_cache is not None else context.session_cache
             ),
             dispatch_handover=native and dispatch_handover(native_link),
+            evidence_options=evidence_options, retired=native,
         )
         plan, inputs, load_source = run.plan, run.inputs, run.load_source
         log.info(
             "Charge plan:\n%s",
             format_plan(
                 plan, load_source, forecast_date=run.forecast.target_date, tz=run.tz,
-                for_logging=True,
+                why=run.why, for_logging=True,
             ),
         )
+        _log_happy_hour_misses(run)
         intent = plan.charge_intent
         assert intent is not None  # planner always sets it
         device = (
@@ -636,7 +721,9 @@ async def run_once(
     await _run_derived_rerive(settings)
     return RunResult(
         plan, applied_plan, tuple(apply_lines),
-        format_plan(plan, load_source, forecast_date=run.forecast.target_date, tz=run.tz),
+        format_plan(
+            plan, load_source, forecast_date=run.forecast.target_date, tz=run.tz, why=run.why,
+        ),
         tuple(lines),
         revision,
         StoredPlanRun(run, ev_hold_active),
@@ -679,6 +766,24 @@ async def _run_derived_rerive(settings: Settings) -> None:
         )
     for note in result.degradation:
         log.info("Derived base-load rerive: %s", note)
+
+
+async def _sample_happy_hour_baselines(
+    settings: Settings, sessions: tuple[FreeSession, ...], now: datetime,
+) -> None:
+    """Read the counter only; the booking evidence came from the last gather."""
+    try:
+        async with HomeAssistantRest(
+            settings.ha_rest_url, settings.auth_token, timeout=settings.ha_timeout,
+        ) as rest:
+            meter = await read_grid_import(settings, rest, now)
+        if meter.reason is not None:
+            log.debug("Happy Hour baseline sample unavailable: %s", meter.reason)
+        await SessionAllowanceCounter.from_settings(settings).update(
+            sessions, reading=meter.reading, reason=meter.reason, now=now,
+        )
+    except Exception:  # noqa: BLE001 - sampling must never break the control loop
+        log.warning("Happy Hour baseline sampling failed; will retry next tick")
 
 
 async def sample_signals(settings: Settings, now: datetime) -> None:
@@ -970,6 +1075,7 @@ async def notify_remapped_holds(settings: Settings, rest: HomeAssistantRest) -> 
                 settings, rest, "ha-spark degraded hold",
                 "Held control mapping changed; the original hold is retained. "
                 "Move to Observe before using the replacement mapping.",
+                "hold_remapped",
             )
         except Exception:  # noqa: BLE001 - notification failure must not block protection
             log.warning("Remapped hold notification failed")
@@ -1013,6 +1119,7 @@ async def _hold_degraded_notice(
             await send_notification(
                 settings, rest, "ha-spark degraded hold",
                 f"Retaining {cause} hold without fresh evidence; check its source.",
+                "hold_degraded",
             )
         except Exception:  # noqa: BLE001 - notice failure must not block protection
             log.warning("Degraded hold notification failed")
@@ -1057,6 +1164,7 @@ async def _release_refused_notice(
                 settings, rest, "ha-spark hold not released",
                 f"The {record.cause} hold has ended but the battery is still held: "
                 f"{reason}. Check the inverter power switch.",
+                "hold_not_released",
             )
         except Exception:  # noqa: BLE001 - notice failure must not block protection
             log.warning("Refused-release notification failed")
@@ -1386,6 +1494,7 @@ async def _notify_fallback_entered(settings: Settings, rest: HomeAssistantRest) 
         f"SoC integrity failure: fallback charging entered "
         f"(cause: {FALLBACK_CAUSE_SOC_INTEGRITY}); the configured cheap window is "
         "programmed at the configured fallback current",
+        "fallback_entered",
     )
 
 
@@ -1401,6 +1510,7 @@ async def _notify_fallback_left(settings: Settings, rest: HomeAssistantRest) -> 
         "Fallback charging ownership ended: the owner is leaving Optimise"
         if leaving_optimise else
         "SoC integrity recovered: fallback charging left; normal programming resumed",
+        "fallback_left",
     )
 
 
@@ -1757,6 +1867,11 @@ async def run_forever(settings: Settings, *, poll_seconds: int = 60) -> None:
         await channel.__aexit__(None, None, None)
 
 
+def _observe_authority(channel: DaemonChannel) -> None:
+    if channel.authority_observer is not None and channel.authority is not None:
+        channel.authority_observer(channel.authority.state)
+
+
 async def _accept_mode(
     settings: Settings, channel: DaemonChannel, pending: Pending,
     measurement: SocMeasurement | None, now: datetime, *, soc_programming_held: bool,
@@ -1802,11 +1917,13 @@ async def _accept_mode(
     old_mode = store.state.committed_mode if known and store.state else "authority_unknown"
     if decision.confirm_observe:
         store.confirm_observe(kind)
+        _observe_authority(channel)
     elif decision.state is store.state:
         return Reply(authority=channel.authority_status())
     else:
         assert decision.state is not None
         store.save(decision.state)
+        _observe_authority(channel)
     assert store.state is not None
     log.info("Operating mode requester=%s old=%s target=%s epoch=%d",
              pending.ingress_user or "cli", old_mode, request.target, store.state.epoch)
@@ -1862,6 +1979,7 @@ async def _mode_lifecycle(
                                 "Switching to Observe dropped a hold on an inverter that is "
                                 "no longer configured. Its power switch may still be Off; "
                                 "check it and turn it On yourself if it should run.",
+                                "hold_dropped",
                             )
                 if step == "verify_fresh_plan":
                     # The normal tick runs the fresh plan and protection every
@@ -1951,6 +2069,7 @@ async def _mode_lifecycle(
                 if transition.target != "optimise":
                     updates["fallback"] = FallbackState()
             store.save(current.model_copy(update=updates))
+            _observe_authority(channel)
             if current.fallback.active and "fallback" in updates:
                 async with HomeAssistantRest(
                     settings.ha_rest_url, settings.auth_token, timeout=settings.ha_timeout,
@@ -2034,6 +2153,18 @@ async def _run_forever(
             await discovery.withdraw()
 
 
+def _slot_native_mode(channel: DaemonChannel) -> str:
+    try:
+        if channel.native_status is not None:
+            status = channel.native_status()
+            mode = status.get("mode") if status is not None else None
+            if isinstance(mode, str) and mode in ("observe", "protect", "optimise"):
+                return mode
+    except Exception:
+        log.warning("Readiness native mode read failed")
+    return "unknown"
+
+
 async def _run_paired(
     settings: Settings, channel: DaemonChannel, *, poll_seconds: int,
     discovery: IntegrationDiscovery | None,
@@ -2045,6 +2176,14 @@ async def _run_paired(
     picks up the active snapshot on its next tick (hot reload, no restart).
     """
     await channel.__aenter__()
+    try:
+        await asyncio.to_thread(_RETIRED_AGENT_TOKEN_PATH.unlink)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        log.warning("Could not remove retired agent token file")
+    else:
+        log.info("Removed retired agent token file")
     service = SettingsService(OPTIONS_PATH, settings=settings)
     channel.settings_service = service
     while True:
@@ -2060,7 +2199,10 @@ async def _run_paired(
     warn_deprecated_notify_target(settings)
     state = AppState(settings=settings, options_path=OPTIONS_PATH, executor=channel,
                      settings_service=service)
-    channel.link_view = state.integration_link_view
+    activity = ActivityRecorder(settings.db_path, lambda: state.settings)
+    state.activity = activity
+    channel.authority_observer = activity.addon_state
+    channel.link_view = lambda: state.integration_link_view(for_socket=True)
     server = _ingress_server(state) if discovery is None else _ingress_server(state, discovery)
     authority = AuthorityStore(settings)
     try:
@@ -2068,6 +2210,8 @@ async def _run_paired(
     except (OSError, ValueError):
         authority.save_failed = True
         log.warning("Authority persistence failed; hardware writes refused")
+    channel.authority = authority
+    _observe_authority(channel)
     context = execution_context()
     context.authority = authority
     # #692: one in-memory session poller for the daemon's lifetime. It keeps
@@ -2077,7 +2221,6 @@ async def _run_paired(
     context.session_cache = SessionCache()
     # The accepted limits record; the heartbeat replaces it on every change.
     context.limits_record = state.integration_link.topology
-    channel.authority = authority
     faults: set[str] = set()
     serve_task: asyncio.Task[None] | None = None
     try:
@@ -2090,16 +2233,16 @@ async def _run_paired(
 
     port_server: uvicorn.Server | None = None
     port_task: asyncio.Task[None] | None = None
-    if settings.agent_surface == "on" and settings.agent_expose_port:
-        token = resolve_token(settings)
-        port_server = make_server(
-            build_app(state, require_token=True, token=token), "0.0.0.0", AGENT_PORT  # noqa: S104
-        )
+    if settings.agent_expose_port:
         try:
+            port_server = make_server(
+                build_app(state, api_clients=ApiClientStore(settings.db_path)),
+                "0.0.0.0", AGENT_PORT,  # noqa: S104
+            )
             port_task = await serve_in_background(port_server)
-            log.info("Agent surface listening on :%d (token-protected)", AGENT_PORT)
+            log.info("Published read-only API listening")
         except Exception:
-            log.exception("Agent port failed to start; continuing")
+            log.warning("Published API failed to start; continuing without it")
 
     # Guard only inverters with a live charge rate (AlphaESS self-regulates);
     # re-checked only when the inverter or grid entity changes (it needs a client).
@@ -2112,18 +2255,24 @@ async def _run_paired(
             settings.supply_max_current_a,
         )
     last_run_slot: datetime | None = None
+    last_draw_replan_slot: datetime | None = None
     last_plan: ChargePlan | None = None
     last_revision: PlanRevision | None = None
+    # Records only (#861): never planned from, compared or applied.
+    recorded_revision: PlanRevision | None = None
+    overnight_revision: PlanRevision | None = None
+    overnight_day: date | None = None
     last_readiness_slot: datetime | None = None
     readiness_evaluated: date | None = None
     readiness_task: asyncio.Task[None] | None = None
+    baseline_sessions: tuple[FreeSession, ...] = ()
     ledger_task: asyncio.Task[None] | None = None
     backfill_task: asyncio.Task[bool] | None = None
     backfill_retry_at: datetime | None = None
     ledger_fill_task: asyncio.Task[None] | None = None
     meter_task: asyncio.Task[MeterPullOutcome] | None = None
     axle_task: asyncio.Task[None] | None = None
-    axle_recorder = AxleEventRecorder()
+    axle_recorder = AxleEventRecorder(read_retirement=retirement_status)
     carbon = CarbonRefresher(settings.db_path, lambda: state.settings.carbon_region)
 
     async def record_readiness(tick_settings: Settings, tick_now: datetime) -> None:
@@ -2153,6 +2302,7 @@ async def _run_paired(
     # overwrote Slot 1, so the next replan must apply even an unchanged plan.
     reapply = False
     last_settings = settings
+    last_generation: int | None = context.config_generation
     target_w: float | None = None
     last_signal_at: datetime | None = None
     monitor = SocMonitor.load(settings)
@@ -2164,11 +2314,17 @@ async def _run_paired(
     pending = None
     startup_reconciled = False
     native_apply = NativeApply(state.commands)
+    activity.start()
+    set_observer(activity.notification)
     try:
         while True:
             settings = state.settings  # hot-reloaded by POST /api/config
             # Retain lifecycle facts before the notice pass can acknowledge them.
-            axle_recorder.capture_native(state.integration_link.v4, settings, last_revision)
+            # The real clock, like the integration's acceptance stamps; reading the
+            # scripted tick clock here would consume the tests' scripted ticks.
+            axle_recorder.capture_native(
+                state.integration_link.v4, settings, last_revision, now=utc_datetime.now(UTC),
+            )
             # Capture with the settings snapshot, before any I/O can accept a save.
             context.planned_generation.set(context.config_generation)
             # The accepted limits this tick plans under, captured with their key so
@@ -2183,6 +2339,7 @@ async def _run_paired(
                 current_faults.add("authority save failure")
                 try:
                     authority.retry_pending()
+                    _observe_authority(channel)
                 except (OSError, ValueError):
                     log.warning("Authority save retry failed; hardware writes refused")
             try:
@@ -2191,11 +2348,20 @@ async def _run_paired(
                 ) as rest:
                     for fault in current_faults - faults:
                         log.warning("%s; hardware writes refused", fault)
-                        await send_notification(settings, rest, "ha-spark authority fault", fault)
+                        await send_notification(
+                            settings, rest, "ha-spark authority fault", fault, "authority_fault",
+                        )
                     await notify_remapped_holds(settings, rest)
                     if retired:
+                        # Pin the snapshot so a heartbeat during the flush cannot change
+                        # which transitions the notice pass acknowledges.
+                        notice_link = state.integration_link
+                        axle_recorder.capture_native(
+                            notice_link.v4, settings, last_revision, now=utc_datetime.now(UTC),
+                        )
+                        await axle_recorder.commit_lifecycle(settings)
                         await notify_export_transitions(
-                            settings, rest, state.integration_link,
+                            settings, rest, notice_link,
                             acknowledged=state.acknowledged_exports,
                             planned_for=state.export_notice_context,
                         )
@@ -2206,13 +2372,22 @@ async def _run_paired(
             if settings is not last_settings:
                 if actuation_settings_changed(last_settings, settings):
                     monitor.invalidate_fallback_confirmation()
-                # Never reuse a previous plan's command across a hot reload.
-                last_plan = None
-                last_revision = None
-                last_applied_plan = None
-                last_trusted_holds = None
-                target_w = None
+                # Never reuse a previous plan's command across a hot reload. A
+                # display-only save plans nothing new, so dropping the plan would
+                # idle the holds until the next slot. The generation also catches
+                # an actuation change saved and reverted between two ticks.
+                generation = context.planned_generation.get()
+                if generation != last_generation or not only_display_settings_changed(
+                    last_settings, settings
+                ):
+                    last_plan = None
+                    baseline_sessions = ()
+                    last_revision = None
+                    last_applied_plan = None
+                    last_trusted_holds = None
+                    target_w = None
                 last_settings = settings
+                last_generation = generation
             # This tick's new plan starts at the boundary, after the slot that closed.
             closed_slot_revision = last_revision
             tz = load_timezone(settings.timezone)
@@ -2224,6 +2399,9 @@ async def _run_paired(
                     await _charger_supports_live_rate(settings)
                 )
             now = datetime.now(tz)
+            previous_revision = recorded_revision
+            if now.date() != overnight_day:
+                overnight_day, overnight_revision = now.date(), recorded_revision
             # #692: every daemon tick drives the session readers, independent of
             # replanning. The cache enforces the half-hour interval, so a tick
             # between plan slots still refreshes a due source instead of waiting
@@ -2273,12 +2451,19 @@ async def _run_paired(
             # minute in every operating state, reused by everything below.
             def _observed(observed: SocMeasurement) -> None:
                 state.soc_observation_ok = observed.ok
+                # #854: the ingress status projection of the same measurement;
+                # display only, never a planning or gate input.
+                state.soc_projection = SocProjection.from_measurement(observed)
 
             measurement = (
                 snapshot_soc(state.integration_link, now, settings) if native
                 else await soc_monitor_tick(settings, monitor, _observed)
             )
             state.soc_observation_ok = measurement is not None and measurement.ok
+            state.soc_projection = (
+                SocProjection.from_measurement(measurement)
+                if measurement is not None else None
+            )
             solis_fallback_active = monitor.fallback_active and any(
                 device.type == "inverter" and device.driver == "solis"
                 for device in settings.devices
@@ -2368,8 +2553,43 @@ async def _run_paired(
             native_stale = native and native_apply.consume_stale_refusal(
                 state.integration_link.authority_epoch,
             )
-            if (pending is not None or recovering or activating or native_stale
-                    or should_run(now, last_run_slot)):
+            replan = (
+                pending is not None or recovering or activating or native_stale
+                or should_run(now, last_run_slot)
+            )
+            if not replan:
+                try:
+                    if draw_replan_due(last_plan, now, last_draw_replan_slot):
+                        async with HomeAssistantRest(
+                            settings.ha_rest_url, settings.auth_token, timeout=settings.ha_timeout
+                        ) as rest:
+                            dispatch_settings = evidence_settings(
+                                settings, snapshot_evidence(state.integration_link, now),
+                                retired=True,
+                            ) if native else settings
+                            drawing = await read_ev_hold_status(dispatch_settings, rest)
+                        # This read only schedules a plan; the plan gathers its own proof.
+                        if drawing is True:
+                            log.info("EV draw detected during a dispatch hold; replanning")
+                            last_draw_replan_slot = _slot_start(now).astimezone(UTC)
+                            replan = True
+                except Exception:
+                    log.warning("Dispatch draw replan check failed")
+            if replan:
+                # #639: the mode this run executes under, captured before the run
+                # starts and never inferred from line text. A failed or unknown
+                # read leaves no mode, which the replan route treats as not
+                # Observe, so the lines decide.
+                run_mode: str | None = None
+                if pending is not None:
+                    try:
+                        mode_view = channel.authority_status()
+                        run_mode = (mode_view.get("mode")
+                                    if isinstance(mode_view, dict) else None)
+                    except Exception:  # noqa: BLE001 - a missing mode never fails the tick
+                        log.warning("Replan operating-mode read failed")
+                    if run_mode not in ("observe", "protect", "optimise"):
+                        run_mode = None
                 try:
                     # Recovery never compares against a baseline: the resident
                     # program is the fallback, not any earlier plan.
@@ -2450,9 +2670,16 @@ async def _run_paired(
                             recovery_retry_not_before = now + RECOVERY_RETRY_DELAY
                     replanned = True
                     state.set_plan(plan, result.plan_run)
+                    gathered = result.plan_run.run.inputs if result.plan_run is not None else None
+                    baseline_sessions = (
+                        tuple(s for s in gathered.free_sessions if s.kind == "happy_hour")
+                        if gathered is not None and getattr(gathered, "happy_hour_trusted", False)
+                        else ()
+                    )
                     last_run_slot = _slot_start(now)
                     last_plan = plan
                     last_revision = result.revision
+                    recorded_revision = result.revision
                     reapply = False
                     if plan.charge_intent is not None and plan.charge_intent.hold_trusted:
                         last_trusted_holds = plan.charge_intent.holds
@@ -2466,6 +2693,20 @@ async def _run_paired(
                         # a trusted measurement (#117 recomputes on recovery).
                         target_w = None
                     if pending is not None:
+                        # The mode may have moved while the run was in flight (an
+                        # owner request, or the integration on a native site): the
+                        # run's own mode is then not safely known, so the reply
+                        # carries no mode and the lines decide — a verified or
+                        # sent line is never called "nothing was written".
+                        try:
+                            mode_view = channel.authority_status()
+                            settled = (mode_view.get("mode")
+                                       if isinstance(mode_view, dict) else None)
+                        except Exception:  # noqa: BLE001 - a missing mode never fails the tick
+                            log.warning("Replan operating-mode read failed")
+                            settled = None
+                        if settled != run_mode:
+                            run_mode = None
                         pending.future.set_result(Reply(
                             text=result.text,
                             lines=action_lines(result.action_lines),
@@ -2478,6 +2719,7 @@ async def _run_paired(
                             ),
                             plan=[{"entity_id": eid, "state": value, "attributes": attrs}
                                   for eid, value, attrs in plan_to_payload(plan, settings)],
+                            operating_mode=run_mode,
                         ))
                 except Exception:
                     if pending is not None and not pending.future.done():
@@ -2548,6 +2790,9 @@ async def _run_paired(
                     if authority.known and authority.state is not None else "authority_unknown",
                     measurement,
                     ev_hold_active=ev_hold_state.active,
+                    previous=previous_revision,
+                    overnight=overnight_revision,
+                    native_mode=_slot_native_mode(channel) if native else None,
                 )
             if not native and guard_enabled and in_window(now.time(), window_start, window_end):
                 try:
@@ -2573,6 +2818,14 @@ async def _run_paired(
             # Recorder and notice I/O must never delay the next protection tick.
             if readiness_task is None or readiness_task.done():
                 readiness_task = asyncio.create_task(record_readiness(settings, now))
+            # Awaited, not a task: a sample committed after the next gather's
+            # newer report would latch the booking as "report time went backwards".
+            # One bounded HA read (ha_timeout), like the signal sampler below.
+            if any(
+                timedelta(0) < session.start.astimezone(UTC) - now.astimezone(UTC)
+                <= BASELINE_SAMPLE_LEAD for session in baseline_sessions
+            ):
+                await _sample_happy_hour_baselines(settings, baseline_sessions, now)
             if last_signal_at is None or now - last_signal_at >= SIGNAL_SAMPLE_INTERVAL:
                 try:
                     await sample_signals(settings, now)
@@ -2587,10 +2840,18 @@ async def _run_paired(
                         await clock_sync.run(settings, rest, now)
                 except Exception:
                     log.exception("Clock-change sync failed; will retry next tick")
-            # Read, tally and notify only (no hardware), so it runs on native sites too.
-            if settings.v2l_power_entity:
+            # Read, tally and notify only. Native sites never use the add-on setting.
+            if native:
+                topology = state.integration_link.topology.topology
+                v2l_power_entity = (
+                    topology.v2l_chargers[0].power_entity
+                    if topology is not None and len(topology.v2l_chargers) == 1 else None
+                )
+            else:
+                v2l_power_entity = settings.v2l_power_entity
+            if v2l_power_entity:
                 try:
-                    await run_v2l_tick(settings, now)
+                    await run_v2l_tick(settings, now, power_entity=v2l_power_entity)
                 except Exception:
                     log.exception("V2L tick failed; will retry next tick")
             if ledger_rates is not None:
@@ -2650,7 +2911,10 @@ async def _run_paired(
         if serve_task is not None:
             await stop_server(server, serve_task)
         if port_server is not None and port_task is not None:
-            await stop_server(port_server, port_task)
+            try:
+                await stop_server(port_server, port_task)
+            except Exception:
+                log.warning("Published API failed to stop cleanly")
         # One best-effort relinquish on a clean shutdown (#143 §5), in Optimise
         # only: the charging gate is "on" in no other mode, so Protect, Observe
         # and unknown authority write nothing (#426). No plan means ha-spark never
@@ -2685,6 +2949,7 @@ async def _run_paired(
                                 settings, rest, "ha-spark hold kept on shutdown",
                                 f"ha-spark stopped with the inverter held Off: {kept}. "
                                 "It is reconciled on the next start.",
+                                "hold_kept_on_shutdown",
                             )
                         except Exception:  # noqa: BLE001 - a notice never blocks shutdown
                             log.warning("Shutdown hold notification failed")
@@ -2694,3 +2959,6 @@ async def _run_paired(
         context.planned_epoch.set(None)
         channel.authority = None
         channel.link_view = None
+        channel.authority_observer = None
+        set_observer(None)
+        await activity.stop()

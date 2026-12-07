@@ -28,6 +28,7 @@ import os
 import re
 import tempfile
 from collections.abc import Callable
+from contextlib import suppress
 from copy import deepcopy
 from pathlib import Path
 from threading import RLock
@@ -147,6 +148,17 @@ def _read_json(path: Path) -> dict[str, Any]:
 
 
 _RETIRED_V2L_KEYS = ("v2l_budget_kwh", "v2l_preferred_rate_kw")
+_RETIRED_AGENT_KEYS = {"agent_api_token", "agent_exposure"}
+
+
+def _drop_retired_agent_keys(*documents: dict[str, Any]) -> None:
+    dropped = False
+    for document in documents:
+        for key in document.keys() & _RETIRED_AGENT_KEYS:
+            del document[key]
+            dropped = True
+    if dropped:
+        log.warning("Ignoring deprecated agent settings")
 
 
 def _drop_retired_v2l(inputs: dict[str, Any]) -> list[str]:
@@ -161,6 +173,7 @@ def normalise_legacy(
 ) -> dict[str, Any]:
     """Shared pure seed/import normalisation; reasons never include input text."""
     raw = document.copy()
+    _drop_retired_agent_keys(raw)
     if fixed_path is not None and "db_path" in raw and raw["db_path"] != fixed_path:
         raise ConfigError("db_path differs from the fixed path; move the database first")
     retired = []
@@ -407,6 +420,7 @@ class SettingsService:
         retired = _drop_retired_v2l(inputs)
         if retired:
             log.warning("Ignoring deprecated options: %s", ", ".join(retired))
+        _drop_retired_agent_keys(inputs, secret_inputs)
         unknown = len(inputs.keys() - (_KEYS - _SECRET_OPTION_KEYS)) + len(
             secret_inputs.keys() - _SECRET_OPTION_KEYS
         )
@@ -660,17 +674,38 @@ class SettingsService:
             )
             if backup:
                 # Hard links preserve the current pair until both backups exist.
-                for name in ("ha_spark_config.json", "ha_spark_secrets.json"):
+                # A document still holding a retired agent key (a pre-0.47 pair
+                # on the first save after upgrading) is sanitised instead: the
+                # rollback copy keeps the on-disk envelope and loses only the
+                # retired keys (#843).
+                for name, member in (
+                    ("ha_spark_config.json", "settings"),
+                    ("ha_spark_secrets.json", "secrets"),
+                ):
                     previous = self._path(name + ".prev")
-                    previous.unlink(missing_ok=True)
-                    os.link(self._path(name), previous)
+                    try:
+                        stored = _read_json(self._path(name))
+                    except ConfigError:
+                        raise ConfigError("Configuration file unreadable") from None
+                    section = stored.get(member)
+                    if not isinstance(section, dict):
+                        raise ConfigError("Invalid configuration envelope")
+                    if section.keys() & _RETIRED_AGENT_KEYS:
+                        _drop_retired_agent_keys(section)
+                        path = self._temporary(name, stored)
+                        temporary.append(path)
+                        os.replace(path, previous)
+                    else:
+                        previous.unlink(missing_ok=True)
+                        os.link(self._path(name), previous)
                 self._sync_directory()
             os.replace(temporary[1], self._path("ha_spark_secrets.json"))
             os.replace(temporary[0], self._path("ha_spark_config.json"))
             self._sync_directory()
         finally:
             for path in temporary:
-                path.unlink(missing_ok=True)
+                with suppress(OSError):
+                    path.unlink(missing_ok=True)
 
     def _write_marker(self, name: str = "ha_spark_config.initialised") -> None:
         path = self._temporary(name, _MARKER if name == "ha_spark_config.initialised" else {})
@@ -770,6 +805,8 @@ class SettingsService:
         raw = normalise_legacy(document, self.bootstrap.db_path, strict=True)
         # Omitted secrets are preserved from a secrets file that still reads cleanly.
         kept = on_disk["ha_spark_secrets.json"].get("secrets")
+        if isinstance(kept, dict):
+            _drop_retired_agent_keys(kept)
         if not isinstance(kept, dict) or not all(
             key in _SECRET_OPTION_KEYS and isinstance(value, str) for key, value in kept.items()
         ):
