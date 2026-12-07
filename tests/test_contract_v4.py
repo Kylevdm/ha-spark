@@ -3,6 +3,7 @@
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -25,9 +26,11 @@ from ha_spark.api.server import AppState, build_app
 from ha_spark.authority import AuthorityStore, load_authority
 from ha_spark.config import Settings
 from ha_spark.devices.execution import execution_context
+from ha_spark.energy.activity import ActivityRecorder
 from ha_spark.energy.topology import Topology
 from ha_spark.energy.topology_record import LoadedTopology
 from ha_spark.integration_discovery import IntegrationDiscovery
+from tests.test_activity_recorder import rows
 
 FIXTURES = Path(__file__).parent / "fixtures" / "contract"
 NOW = datetime(2026, 10, 24, 12, tzinfo=UTC)
@@ -237,6 +240,76 @@ def test_rejected_snapshot_changes_nothing(client, state, monkeypatch, version, 
     assert state.integration_link is before
     assert execution_context().limits_record is limits
     assert link_view(before, NOW + timedelta(seconds=91))["state"] == "unreachable"
+
+
+@pytest.mark.usefixtures("retired_addon")
+def test_activity_only_captures_mode_differences_at_accepted_receipt(
+    client, state, monkeypatch,
+):
+    received_at = NOW + timedelta(seconds=3)
+    monkeypatch.setattr(server, "_heartbeat_now", lambda: received_at)
+    capture = ActivityRecorder(state.settings.db_path, lambda: state.settings)
+    state.activity = capture
+    body = fixture("site_snapshot_v4_max")
+    authority = body["authority"] | {"mode": "observe", "manual_session": None}
+    epoch = authority["epoch"]
+
+    def snapshot(**updates):
+        return body | {"authority": authority | updates}
+
+    assert post(client, snapshot()).status_code == 200
+    non_change = snapshot(epoch=epoch + 1, manual_session={
+        "deadline": None, "return_to": "observe", "keep_protection": False,
+    })
+    assert post(client, non_change).status_code == 200
+    for store_state in ("unknown", "save_failed"):
+        assert post(client, snapshot(epoch=epoch + 1, mode="protect",
+                                     store_state=store_state)).status_code == 200
+    assert post(client, snapshot(mode="optimise") | {"authority_owner": "addon"}).status_code == 200
+    assert post(client, snapshot(mode="optimise")).status_code == 400  # epoch went back
+    candidate = snapshot(epoch=epoch + 2, mode="optimise")
+    assert post(client, candidate | {"sent_at": (NOW - timedelta(seconds=20)).isoformat()}
+                ).status_code == 400
+    assert post(client, candidate | {"site_id": OTHER_SITE}).status_code == 400
+    assert post(client, candidate | {"api_version": 99}).status_code == 409
+    assert capture._queue.empty()
+
+    state.activity = None
+    without = post(client, candidate)
+    assert without.status_code == 200
+    state.activity = capture
+    with_capture = post(client, candidate)
+    assert with_capture.status_code == 200 and with_capture.json() == without.json()
+    assert post(client, candidate).status_code == 200
+    assert post(client, snapshot(mode="protect", store_identity="new_store")).status_code == 200
+
+    client.portal.call(capture.start)
+    client.portal.call(capture.stop)
+    [(stamp, code, _, text, fields)] = rows(state.settings.db_path)
+    assert datetime.fromisoformat(stamp) == received_at
+    assert (code, text) == ("optimise", "Mode change")
+    assert json.loads(fields) == {"from": "observe", "to": "optimise",
+                                  "requester": "unknown", "seen": True}
+
+
+@pytest.mark.usefixtures("retired_addon")
+def test_activity_capture_failure_leaves_heartbeat_reply_unchanged(
+    client, state, monkeypatch, caplog,
+):
+    body = fixture("site_snapshot_v4_max")
+    capture = ActivityRecorder(state.settings.db_path, lambda: state.settings)
+    state.activity = capture
+    assert post(client, body).status_code == 200
+    authority = body["authority"]
+    changed = body | {"authority": authority | {"mode": "protect", "epoch": authority["epoch"] + 1}}
+    monkeypatch.setattr(capture, "put", Mock(side_effect=RuntimeError("activity_failure_canary")))
+    with_failure = post(client, changed)
+    state.activity = None
+    without = post(client, changed)
+    assert with_failure.status_code == without.status_code == 200
+    assert with_failure.json() == without.json()
+    assert "Activity capture failed" in caplog.messages
+    assert "activity_failure_canary" not in caplog.text
 
 
 def test_equal_timestamp_is_accepted(client):

@@ -1,8 +1,10 @@
-"""Read-only Activity projection from recorded plan asks and Axle events.
+"""Read-only Activity projection from recorded plan asks, Axle and Activity events.
 
-Ticket 9 will fill ``events`` (always empty here) with these element shapes:
+``events`` currently contains:
 - {at, kind: "mode_change", from, to, requester: cli|ingress|system|unknown, seen: bool}
   Native changes have an unknown requester and are labelled "seen at" the receipt time.
+
+The remaining ticket 9 shapes (#860):
 - {at, kind: "export", code: ExportTransition.kind, window: {start, end}}
   The transition's event bounds identify its export window.
 - {at, kind: "command", command: code, outcome: CommandResult.outcome, reason: code|null}
@@ -15,17 +17,32 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from typing import Literal
 from zoneinfo import ZoneInfo
 
-from pydantic import JsonValue
+import aiosqlite
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
-from ha_spark.energy.axle_events import AxleEvent, AxleEventStore
+from ha_spark.api.snapshot_v4 import Mode
+from ha_spark.energy.axle_events import AxleEvent, AxleEventStore, _key
 from ha_spark.energy.db_path import table_present
 from ha_spark.energy.readiness_ledger import ReadinessLedger, SlotRecord
 from ha_spark.logging import get_logger
 
 log = get_logger(__name__)
 _MODES = frozenset(("observe", "protect", "optimise", "authority_unknown"))
+
+
+class ModeChange(BaseModel):
+    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
+    from_mode: Mode = Field(alias="from")
+    to: Mode
+    requester: Literal["cli", "ingress", "system", "unknown"]
+    seen: bool
+
+
+_EVENT_FIELDS: dict[str, type[BaseModel]] = {"mode_change": ModeChange}
 
 
 def _aware(instant: datetime) -> datetime:
@@ -95,6 +112,7 @@ def axle_rows(rows: list[AxleEvent], tz: ZoneInfo) -> list[JsonValue]:
 def activity_payload(
     day: date, start: datetime, end: datetime, now: datetime, tz: ZoneInfo,
     slots: list[JsonValue] | None, first: datetime | None, axle: list[JsonValue] | None,
+    events: list[JsonValue] | None,
 ) -> dict[str, JsonValue]:
     """Assemble the day and independent source states; None means unavailable."""
     local_start, local_end = start.astimezone(tz), end.astimezone(tz)
@@ -110,9 +128,9 @@ def activity_payload(
         "sources": {
             "readiness_slots": "ok" if slots is not None else "unavailable",
             "axle_events": "ok" if axle is not None else "unavailable",
-            "activity": "unavailable",
+            "activity": "ok" if events is not None else "unavailable",
         },
-        "slots": slots or [], "axle_events": axle or [], "events": [],
+        "slots": slots or [], "axle_events": axle or [], "events": events or [],
     }
 
 
@@ -147,10 +165,40 @@ async def read_axle(
     return None
 
 
+async def read_events(
+    path: str, start: datetime, end: datetime, tz: ZoneInfo,
+) -> list[JsonValue] | None:
+    try:
+        if not await asyncio.to_thread(table_present, path, "activity"):
+            return None
+        resolved = await asyncio.to_thread(Path(path).resolve)
+        placeholders = ", ".join("?" for _ in _EVENT_FIELDS)
+        async with aiosqlite.connect(resolved.as_uri() + "?mode=ro", uri=True) as db:
+            async with db.execute(
+                "SELECT at, kind, fields FROM activity "  # noqa: S608 - placeholders only
+                f"WHERE at >= ? AND at < ? AND kind IN ({placeholders}) ORDER BY at DESC, id DESC",
+                (_key(start), _key(end), *_EVENT_FIELDS),
+            ) as cursor:
+                rows = await cursor.fetchall()
+        events: list[JsonValue] = []
+        for stamp, kind, raw in rows:
+            instant = _aware(datetime.fromisoformat(stamp))
+            if _key(instant) != stamp:
+                raise ValueError("invalid Activity timestamp")
+            fields = _EVENT_FIELDS[kind].model_validate_json(raw)
+            events.append({"at": instant.astimezone(tz).isoformat(), "kind": kind,
+                           **fields.model_dump(mode="json", by_alias=True)})
+    except Exception:  # noqa: BLE001 - only this source degrades; no row contents in logs
+        log.warning("Activity read failed")
+        return None
+    return events
+
+
 async def read_activity(
     path: str, day: date, start: datetime, end: datetime, now: datetime, tz: ZoneInfo,
 ) -> dict[str, JsonValue]:
-    (slots, first), axle = await asyncio.gather(
+    (slots, first), axle, events = await asyncio.gather(
         read_slots(path, start, min(end, now), tz), read_axle(path, start, end, tz),
+        read_events(path, start, end, tz),
     )
-    return activity_payload(day, start, end, now, tz, slots, first, axle)
+    return activity_payload(day, start, end, now, tz, slots, first, axle, events)

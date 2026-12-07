@@ -93,6 +93,7 @@ from ha_spark.daemon_channel import Request as DaemonRequest
 from ha_spark.devices.execution import execution_context
 from ha_spark.devices.outcomes import ActionLine, ActionOutcome
 from ha_spark.energy import v2l
+from ha_spark.energy.activity import ActivityRecorder
 from ha_spark.energy.axle_events import AxleEvent, window_evidence
 from ha_spark.energy.carbon import carbon_payload
 from ha_spark.energy.db_path import table_present
@@ -217,6 +218,7 @@ class AppState:
         self.plan_run: StoredPlanRun | None = None
         self.plan_at = plan_at
         self.executor = executor
+        self.activity: ActivityRecorder | None = None
         self.intake_lock = asyncio.Lock()
         self.savings_lock = asyncio.Lock()
         self.savings_cache: tuple[_SavingsCacheKey, bytes] | None = None
@@ -1422,6 +1424,8 @@ def _integration_app(state: AppState, integration: IntegrationDiscovery) -> Fast
                 authority_epoch=(v4.authority.epoch if v4 and v4.authority
                                  else previous.authority_epoch),
             )
+            if state.activity is not None:
+                state.activity.native_snapshot(v4, now)
             # Planning inputs for the daemon and in-process agent previews (#542). A
             # changed record supersedes the limits any in-flight write was planned
             # under; never an authority change.

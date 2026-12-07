@@ -375,6 +375,12 @@ def _metadata(
     })
 
 
+def parse_activity_retention(value: object) -> tuple[int, str]:
+    if not isinstance(value, str) or re.fullmatch(r"[1-9][0-9]{0,3}[dmy]", value) is None:
+        raise ValueError("Activity retention must be 1 to 9999 followed by d, m or y")
+    return int(value[:-1]), value[-1]
+
+
 class Settings(BaseSettings):
     """Top-level configuration for ha-spark."""
 
@@ -417,6 +423,16 @@ class Settings(BaseSettings):
         Annotated[int, Field(strict=True, ge=1, le=17)] | None,
         _metadata("addon", display_only=True),
     ] = None
+
+    activity_retention: Annotated[str | None, _metadata("addon", display_only=True)] = None
+
+    @field_validator("activity_retention", mode="before")
+    @classmethod
+    def _activity_retention(cls, value: object) -> object:
+        if value is None or value == "":
+            return None
+        parse_activity_retention(value)
+        return value
 
     # --- Home Assistant ---
     # Add-on mode is the default (URLs/token derived from the Supervisor).
