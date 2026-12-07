@@ -191,7 +191,7 @@ def test_display_only_fields() -> None:
     metadata = field_metadata()
     assert all(type(meta["display_only"]) is bool for meta in metadata.values())
     assert {name for name, meta in metadata.items() if meta["display_only"]} == {
-        "carbon_region", "activity_retention",
+        "carbon_region", "activity_retention", "date_format",
     }
 
 
