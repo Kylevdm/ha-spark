@@ -20,8 +20,13 @@ def test_unacknowledged_commands_are_reoffered_in_bounded_batches():
     first = queue.fetch(fetch())
     assert len(first.commands) == 16
     assert queue.fetch(fetch()) == first
-    queue.accept(CommandResult(session_id="addon", sequence=1, outcome="refused",
-                               reason="not_available"))
+    pending = CommandResult(session_id="addon", sequence=1, outcome="pending")
+    assert queue.accept(pending) is None
+    assert queue.fetch(fetch()) == first
+    refused = CommandResult(session_id="addon", sequence=1, outcome="refused",
+                            reason="not_available")
+    assert queue.accept(refused) is first.commands[0]
+    assert queue.accept(refused) is None
     assert queue.fetch(fetch()).commands[0].sequence == 2
 
 

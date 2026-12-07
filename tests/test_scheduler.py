@@ -39,6 +39,7 @@ from ha_spark.energy.models import (
 )
 from ha_spark.energy.octopus import HappyHourBooking, HappyHourReading
 from ha_spark.energy.plan_run import PlanRun, StoredPlanRun, current_plan
+from ha_spark.energy.plan_view import build_plan_why
 from ha_spark.energy.scheduler import (
     SIGNAL_SAMPLE_INTERVAL,
     charge_current_changed,
@@ -58,6 +59,7 @@ from tests.authority_helpers import legacy_settings as Settings
 from tests.authority_helpers import run_daemon as run_forever
 from tests.authority_helpers import seed_authority
 from tests.solar_source_helpers import entities_source
+from tests.test_activity_recorder import rows as activity_rows
 
 pytestmark = pytest.mark.usefixtures("legacy_solis_hub")
 
@@ -438,7 +440,7 @@ def _patch_run_once_io(
         if isinstance(plan, Exception):
             raise plan
         return SimpleNamespace(
-            plan=plan,
+            plan=plan, why=build_plan_why(plan),
             inputs=SimpleNamespace(
                 ev_hold_charging=None, solar_slots=None, solar_slots_known=None,
                 geometry=None, now=None,
@@ -772,7 +774,7 @@ async def test_run_once_skips_unchanged_command_after_fresh_soc(
 
     async def fake_current_plan(_s: Settings, _rest: object, **_kw: object) -> object:
         return SimpleNamespace(
-            plan=current,
+            plan=current, why=build_plan_why(current),
             inputs=SimpleNamespace(
                 ev_hold_charging=None, solar_slots=None, solar_slots_known=None,
                 geometry=None, now=None,
@@ -826,7 +828,7 @@ async def test_run_once_retries_after_untrusted_previous_plan(
 
     async def fake_current_plan(_s: Settings, _rest: object, **_kw: object) -> object:
         return SimpleNamespace(
-            plan=current,
+            plan=current, why=build_plan_why(current),
             inputs=SimpleNamespace(
                 ev_hold_charging=None, solar_slots=None, solar_slots_known=None,
                 geometry=None, now=None,
@@ -2611,15 +2613,20 @@ async def test_loop_fallback_entry_saves_the_store_before_the_write_and_notifies
     assert result.state.epoch == store.state.epoch + 2
     assert len(_fallback_notices("ha-spark fallback entered")) == 1
     assert _fallback_notices("ha-spark fallback left") == []
+    assert [row[1] for row in activity_rows(settings.db_path)] == ["fallback_entered"]
 
 
+@pytest.mark.parametrize("status", [200, 500])
 @respx.mock
 async def test_loop_fallback_exit_clears_the_store_and_notifies_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int,
 ) -> None:
     """(#422) Exit: the store's fallback active + cause clear and the epoch
     bumps only after the recovered plan applied and read back, with one exit
     notice."""
+    respx.post("http://ha.test/api/services/persistent_notification/create").respond(
+        status, json=[],
+    )
     respx.route(method="POST").mock(return_value=httpx.Response(200, json={}))
     stop, _runs, settings = _patch_recovery_loop(
         tmp_path, monkeypatch, [0, 1, 2, 3],
@@ -2638,6 +2645,9 @@ async def test_loop_fallback_exit_clears_the_store_and_notifies_once(
     assert result.state.epoch == 4
     assert len(_fallback_notices("ha-spark fallback entered")) == 1
     assert len(_fallback_notices("ha-spark fallback left")) == 1
+    assert [row[1] for row in activity_rows(settings.db_path)] == (
+        ["fallback_entered", "fallback_left"] if status == 200 else []
+    )
 
 
 @pytest.mark.parametrize("mode", ["observe", "protect"])
@@ -3486,7 +3496,7 @@ async def test_run_once_reconciles_an_untrusted_plan_against_the_trusted_holds(
 
     async def fake_current_plan(_s: Settings, _rest: object, **_kw: object) -> object:
         return SimpleNamespace(
-            plan=current,
+            plan=current, why=build_plan_why(current),
             inputs=SimpleNamespace(
                 ev_hold_charging=None, solar_slots=None, solar_slots_known=None,
                 geometry=None, now=None,
@@ -4328,7 +4338,7 @@ async def test_run_once_applies_the_ev_hold_on_a_replan_tick(
 
     async def fake_current_plan(_s: Settings, _rest: object, **_kw: object) -> object:
         return SimpleNamespace(
-            plan=plan,
+            plan=plan, why=build_plan_why(plan),
             inputs=SimpleNamespace(
                 ev_hold_charging=True,
                 evidence_freshness={"ev_status": _fresh(datetime(2026, 6, 10, 12, 0, tzinfo=UTC))},
@@ -5251,7 +5261,7 @@ async def test_invalid_soc_never_blocks_the_ev_hold_switch_write(
 
     async def fake_current_plan(_s: Settings, _rest: object, **_kw: object) -> object:
         return SimpleNamespace(
-            plan=plan,
+            plan=plan, why=build_plan_why(plan),
             inputs=SimpleNamespace(
                 ev_hold_charging=True,
                 evidence_freshness={"ev_status": _fresh(at)},
@@ -5746,13 +5756,17 @@ async def _run_forever_until_cancelled(
     shutdown_at: datetime = datetime(2026, 6, 10, 23, 5),
     authority_mode: str = "optimise",
     holds: tuple[HoldRecord, ...] = (),
+    notice_db: Path | None = None,
 ) -> list[tuple[object, ...]]:
     """One slot tick, then a cancel (as SIGTERM delivers it) with ``shutdown_at`` left
     on the clock for the ``finally``. Returns the notifications sent."""
     notices: list[tuple[object, ...]] = []
+    send = scheduler.send_notification
 
-    async def notify(*args: object) -> None:
+    async def notify(*args) -> None:
         notices.append(args)
+        if notice_db is not None:
+            await send(*args)
 
     monkeypatch.setattr(scheduler, "send_notification", notify)
 
@@ -5783,6 +5797,7 @@ async def _run_forever_until_cancelled(
     s = Settings(
         ha_url="http://ha.test", ha_token="t", plan_run_time="22:00",
         authority_mode=authority_mode,
+        **({"db_path": str(notice_db)} if notice_db is not None else {}),
     )
     with pytest.raises(asyncio.CancelledError):
         await run_forever(s, poll_seconds=0)
@@ -5809,8 +5824,10 @@ async def test_run_forever_without_a_plan_has_nothing_to_relinquish(
     assert device.safe_states == 0
 
 
+@pytest.mark.parametrize("status", [200, 500])
+@respx.mock
 async def test_shutdown_inside_a_known_hold_leaves_the_hold_in_place(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, status: int,
 ) -> None:
     """A restart mid-dispatch must not drain the battery into the car (#143 §1).
 
@@ -5818,16 +5835,27 @@ async def test_shutdown_inside_a_known_hold_leaves_the_hold_in_place(
     next process picks the hold up within a minute.
     """
     device = _RelinquishRecordingDevice()
+    db = tmp_path / "ledger.db"
+    respx.get(url__regex=r"http://ha.test/api/.*").respond(200, json=[])
+    route = respx.post("http://ha.test/api/services/persistent_notification/create")
+    route.respond(status, json=[])
+    respx.route(method="POST").respond(200, json=[])
     notices = await _run_forever_until_cancelled(
         monkeypatch,
         device,
         plan=_plan(replace(_INTENT, holds=(_HOLD,))),
         shutdown_at=datetime(2026, 6, 10, 22, 20),
+        notice_db=db,
     )
 
     assert device.safe_states == 0
     assert device.safe_windows == 1
     assert len(notices) == 1 and "dispatch" in str(notices[0][3])
+    assert notices[0][4] == "hold_kept_on_shutdown"
+    assert route.call_count == 1
+    assert [row[1] for row in activity_rows(str(db))] == (
+        ["hold_kept_on_shutdown"] if status == 200 else []
+    )
 
 
 @pytest.mark.parametrize("pending_release", [False, True])

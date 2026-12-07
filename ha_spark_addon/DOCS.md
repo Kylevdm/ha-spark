@@ -246,8 +246,8 @@ bound; their ratings must together fit the site export limit. Native bounds
 use rated output tied to validated identity and the gateway ownership claim,
 not an enabled inverter export limit. ha-spark never writes that limit.
 
-Be present throughout. Keep **End supervision** and its supervision id ready,
-and check the battery stops exporting afterwards. Supervision ends at the
+Be present throughout. Keep **End supervision** on the Mode screen ready, and
+check the battery stops exporting afterwards. Supervision ends at the
 event end, on trusted cancellation, leaving Optimise, fallback, manual control
 or an explicit end. Changed identity or gateway claim ends the affected bound;
 recovery needs fresh owner supervision, not replay of an old command. Slot 1
@@ -536,17 +536,63 @@ summary and connection outcome, with the token and host redacted.
 **never connected**, **connected**, **unreachable** or **version skew**. A
 missing integration is a warning, not a planning failure.
 
+## Ingress app
+
+Open **ha-spark → Open Web UI** in Home Assistant. The app has six screens:
+**Home**, **Plan**, **Activity**, **Mode**, **Statistics** and **Settings**. It
+opens on Home, a reload keeps the screen you were on, and it follows your light
+or dark preference. On a phone the menu runs across the top.
+
+The app is only on ingress; it is not served on the agent port or the
+standalone/dev listener.
+
+The header on every screen shows the operating mode and says in words when a
+mode change is in progress, fallback charging is active (and why), writes are
+blocked, or the daemon isn't running.
+
+### Home
+
+**Now** and **Next** say what the plan is doing and what it does next, on the
+household clock. In Observe they describe a plan that is only simulated. They
+are greyed, under "The last plan is shown, but nothing is being applied right
+now", when the operating mode is unknown, its record could not be saved, the
+switch of authority owner isn't finished, or the integration is out of touch on
+an integration-owned site. During fallback charging, Now says so and the plan's
+own action is marked **Paused**.
+
+Below them, Home shows the battery's SoC when it is trusted, or the reason it
+isn't; the plan's figures are hidden while it isn't trusted. It also shows the
+integration link (integration-owned sites) and any read-only device with its
+reason.
+
+**Battery savings** covers this week (from Monday), this month and since the
+energy ledger began, which is not install day. Each has its coverage and any
+estimated Axle earnings, which are included. The **Free sessions** line values
+free import at your normal rate. It is partly counted in Battery savings, so
+never add the two.
+
+Status refreshes every minute while the tab is visible. If it can't be read,
+Home says so instead of showing old values. **Refresh** reloads everything,
+including the savings.
+
 ## Operating-mode page
 
-Open **ha-spark → Open Web UI** in Home Assistant. This ingress-only page is
-available only to Home Assistant administrators; it is not served on the agent
-port or the standalone/dev listener. Standalone mode changes are CLI-only.
+The **Mode** screen is available only to Home Assistant administrators.
+Standalone mode changes are CLI-only.
 
-The page shows the site mode (including **authority unknown**), epoch,
-transition and failing actions, holds and their causes, fallback and its causes,
-last change and requester kind, and every unmet entry precondition for each
-mode. Refresh to see current progress; an accepted request is not proof that
-hardware has verified it.
+It shows in plain words the operating mode, any change in progress, fallback
+charging, the authority owner and who asked for the last change. Cards below
+list battery holds with their cause and end, the planned export and, on
+integration-owned sites, active export supervisions and any manual control
+session. **Details** holds the authority epoch, ids, transition steps and
+failing actions. Refresh to see current progress; an accepted request is not
+proof that hardware has verified it.
+
+**Change operating mode** lists every unmet entry precondition for each mode. On
+integration-owned sites the integration checks them when you ask.
+
+To stop a supervised export, choose **End supervision** beside it and confirm.
+You don't need to type its id. Check that the battery stops exporting.
 
 Protect and Optimise require confirmation. Before enabling Optimise, disable
 any pre-existing automations or manual schedules that write the same devices.
@@ -572,19 +618,20 @@ integration-owned sites it forwards them to the integration's authority store ra
 
 ## Plan view
 
-Open **ha-spark → Open Web UI** in Home Assistant. The app opens on **Plan**, and
-the side rail switches to **Mode**. A reload keeps the screen you were on, and
-the app follows your light or dark preference. The header shows the site's
-operating mode, whether authority is known and the fallback state, so you can
-tell whether ha-spark may write to hardware. If the daemon isn't running, the
-header says **daemon not running**, and Replan and the mode buttons are
-disabled. The Plan screen is ingress-only; it is not served on the agent port or
-the standalone listener.
+The **Plan** screen explains the current plan. **Why this plan** has three views:
 
-The Plan screen shows what the planner decided for the current plan. The
-headline gives the battery's SoC now, the target SoC, the charge needed, the
-minimum SoC and the battery capacity. The cost tiles give the planned cost, the
-cost without a battery and, when there is any, export revenue.
+- **Answer**: a one-sentence summary with the battery's SoC now, the charge
+  needed, the target SoC, the minimum SoC and the capacity.
+- **Timeline**: numbered reasons in time order, matching numbered markers on
+  the chart.
+- **Ledger**: the limits the plan used and every reason behind it.
+
+The reasons include the charge target, limits, reserves, export funding and
+when the battery is forecast to reach minimum SoC. The CLI, chat and the
+read-only API use the same wording.
+
+**Forecast for this plan** gives the planned cost, the cost without a battery
+and any export revenue. These are forecasts, not money saved.
 
 The half-hour chart is on your household clock. It shows:
 
@@ -592,12 +639,14 @@ The half-hour chart is on your household clock. It shows:
   target lines;
 - the raw solar forecast (dashed), the plan's after-haircut solar (dotted) and
   the forecast house load;
-- a lane each for charge, hold, export, skip and V2L;
+- for today's past half-hours, the overnight plan's SoC and the actual SoC
+  (see [Today so far](#today-so-far));
+- a lane each for charge, hold, export and skip;
 - import and export price steps.
 
 The reason lines below the chart are the planner's own wording. Reservations
-show their kWh and reason, a hold names its cause, and back-to-back V2L refills
-or export skips with the same reason are folded together. Select a line to
+show their kWh and reason, a hold names its cause, and back-to-back export
+skips with the same reason are folded together. Select a line to
 highlight its span on the chart, or select a half-hour to see that slot's
 prices, solar, load, SoC and actions. The plan view displays the planner's
 numbers and wording; it makes no decisions of its own.
@@ -609,9 +658,9 @@ such as Solis. They add no energy, cost or SoC benefit and do not shrink the
 overnight purchase. No saving figure is shown for a daytime purchase. In Observe,
 the timeline marks purchases as simulated; the plan is not proof of actuation.
 
-When the SoC reading isn't trusted, the SoC lane, SoC-derived numbers, costs and
-the charge, export, skip and V2L actions and lines are blank, and the planner's
-SoC warning is shown. On the daily planning model, the headline, costs and
+When the SoC reading isn't trusted, the SoC forecast, SoC-derived numbers, costs
+and the charge, export and skip actions and lines are blank, and the planner's
+SoC warning is shown. This also hides a plan made before the reading failed. On the daily planning model, the headline, costs and
 reasons still appear, without the per-slot chart. Before the first plan exists,
 the screen says **no plan yet** rather than looking broken.
 
@@ -625,6 +674,12 @@ has five-minute statistics for that entity; otherwise the span says measured
 solar isn't available and why. Half-hours without a trustworthy measurement are
 left blank. A **now** marker separates today so far from the plan.
 
+The chart also compares two SoC traces. **Overnight plan** (dashed) is what the
+last plan made before midnight expected for the day; later replans don't change
+it. **Actual** (solid) uses trusted readings only. Half-hours without both are
+left blank. The overnight plan is first recorded at the midnight after updating
+to 0.48.0, and after an add-on restart the rest of that day is blank.
+
 ### Replan
 
 **Replan** asks the daemon for a fresh plan through the same path as
@@ -634,9 +689,18 @@ Several presses close together, from you or
 another owner, combine into one replan. Each request is recorded under your Home
 Assistant user, and the plan view refreshes with the new plan when it finishes.
 
-If the reply times out, the page says the request is still queued: reload rather
-than press again. Replan is disabled while the daemon isn't running, and
-configuration repair blocks it.
+When it finishes, a card says what happened:
+
+| Card | Meaning |
+|---|---|
+| **Applied and read back** | Every action was confirmed on the devices |
+| **Computed only** | The site was in Observe, so nothing was written |
+| **Combined with a queued request** | Your request joined one already waiting; the card says whether that one was applied |
+| **Not applied** | An action was refused, or not every action was confirmed. An unchanged setting that was skipped, not read back, counts as not confirmed |
+| **Still pending** | No reply yet; reload the plan rather than press again |
+
+The card stays until you dismiss it or replan again. Replan is disabled while
+the daemon isn't running or the configuration needs repair.
 
 ### Grid carbon
 
@@ -662,6 +726,49 @@ region turns the strip off and stops the calls.
 The strip is display only. Carbon never affects the plan, the operating mode,
 Protect or Optimise, or readiness. Carbon intensity data: NESO Carbon Intensity
 API, CC BY 4.0 (see <https://github.com/carbon-intensity/terms/>).
+
+## Activity
+
+The **Activity** screen shows one household day at a time: what the plan asked
+for, and what happened. **Older** and **Newer** change the day; **Older** goes
+back to the first recorded half-hour.
+
+**Day at a glance** has a ribbon of half-hours, the overnight plan's SoC against
+the actual SoC (see [Today so far](#today-so-far)), counts and a card for each
+notable event. **Hour by hour** lists everything, newest first, with filters; on
+a narrow screen choose **See more**.
+
+**Asked for** is what the plan wanted at the start of that half-hour: charge,
+export, hold or no change. It is not a record of what was written to a device,
+and a later replan or mode change in the same half-hour doesn't change it. Rows
+in Observe are marked as not written.
+
+Activity also lists:
+
+- Axle events;
+- mode changes, with who asked (Home Assistant, the command line or ha-spark).
+  On integration-owned sites it shows when the add-on saw the change, and the
+  requester is unknown;
+- export windows and command results, on integration-owned sites;
+- notifications the add-on sent, as their type and time only. Titles and
+  messages are not stored.
+
+Mode changes, export windows, command results and notifications are recorded
+from 0.48.0 on, while the add-on is running.
+
+Half-hour asks, Axle events and the rest ("What happened") are read separately.
+One that can't be read, or hasn't been recorded yet, says **unavailable** and
+the others still show. After updating, What happened stays unavailable until
+its first event.
+
+Recorded events are kept indefinitely by default. To keep less, set
+`activity_retention` to a number from 1 to 9999 followed by `d` (days), `m`
+(calendar months) or `y` (calendar years), for example
+`ha-spark config set activity_retention=90d`. Cleanup runs when the add-on
+starts and then daily, using the household time zone. It deletes old mode
+changes, export windows, command results and notifications, which cannot be
+recovered; half-hour asks and Axle events are kept. An empty value keeps
+everything from then on.
 
 ## Configuration
 
@@ -694,7 +801,8 @@ Safe planning, tariff and fenced entity-ID changes apply live and request a
 replan under the normal operating-mode gates. Device/driver addressing (including
 `inverter`, explicit `devices`, `solis_control_hub`, `solis_modbus_slave` and
 `alphaess_serial`), listeners and startup-bound clients require an add-on
-restart. The read view includes each field's `owner`, `secret` and
+restart. Display-only settings (`date_format`, `carbon_region` and
+`activity_retention`) apply live without a replan. The read view includes each field's `owner`, `secret` and
 `reload` metadata. Integration-owned fields remain here for now, tagged
 `integration`; they have not yet moved to a companion integration.
 
@@ -1663,16 +1771,22 @@ none of those outcomes occurred.
 
 #### Statistics screen
 
-The ingress app adds **Statistics** (`#/statistics`) beside Plan and Mode. It
-shows Day/Week/Month/Year/All time with Previous/Next stepping, aligned to the
+The ingress app's **Statistics** screen (`#/statistics`) shows Day/Week/Month/Year/All time with Previous/Next stepping, aligned to the
 household clock. The Day view is the same half-hour grid as the plan view.
-Flows, costs and Battery savings show the formula. Coverage and gap markers use
-the legend G (gap), F (statistics fill), D (distributed), H (lower resolution,
+Flows, costs and Battery savings show the formula. The half-hour chart's key
+explains its markers: G (gap), F (statistics fill), D (distributed), H (lower resolution,
 hourly) and U (unpriced). Opening a half-hour shows captured rates, session
 credit and cost inputs. Axle earnings (estimated) and event outcomes, forecast
 accuracy and meter reconciliation each show "unavailable" on their own when
 their evidence can't be read. Coverage follows the rule above, so every period
 matches `stats` exactly.
+
+#### Date format
+
+In the ingress **Settings** screen (`#/settings`), **Date format** sets how
+all dates are displayed. Choose `16-01-2026` (default), `16/01/2026`,
+`2026-01-16`, or `Friday 16 January` (with the year shown for other years).
+Saving it changes only the display; it doesn't replan.
 
 #### Repair data
 
@@ -1976,10 +2090,18 @@ standalone/dev mode (`ha_url` + `ha_token`) the listener binds only to
   inverted or future bounds are a 400; an unreadable ledger still returns 200
   with `unavailable.statistics`. Successful responses in both forms set
   `Cache-Control: no-store`.
+- `GET /api/status`: Home's Now and Next, SoC, integration link and mode, with
+  SoC-derived figures withheld while SoC isn't trusted
+- `GET /api/savings`: Battery savings, coverage, Axle earnings and free-session
+  value for this week, this month and since the energy ledger began
+- `GET /api/activity[?day=YYYY-MM-DD]`: one household day's Activity (today by
+  default), with each source's availability; a future or malformed day is a 400
 - `GET /api/carbon`: the cached NESO regional carbon rows for the selected region
 - `POST /api/replan`: ask the daemon for a fresh plan. It requires the ingress
   proxy's valid `X-Remote-User-Id`, `X-HA-Spark-Request: replan` and
-  `Content-Type: application/json`; 504 means the request is still queued, and
+  `Content-Type: application/json`. A finished replan returns an `outcome` of
+  `applied`, `computed_only`, `combined` or `not_applied`; a refused device
+  action is a 500 with `not_applied`, 504 means the request is still queued, and
   503 means no daemon, configuration repair or a full request queue.
 - `GET /api/config`: the settings service's read view, with revision, field
   metadata, input keys and pending-restart status; secrets are set/unset only.
@@ -1994,8 +2116,7 @@ standalone/dev mode (`ha_url` + `ha_token`) the listener binds only to
 
 The config POST endpoints require the ingress proxy's valid `X-Remote-User-Id`,
 `X-HA-Spark-Request: config` and `Content-Type: application/json`. Failed request
-checks return 403 or 415. All writes use the same validation and save guards;
-no settings page is added in this phase.
+checks return 403 or 415. All writes use the same validation and save guards.
 
 The config endpoints exist only on ingress. They aren't served on the
 published agent port, whatever the token, or on the standalone/dev listener.

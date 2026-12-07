@@ -206,7 +206,7 @@ async def notify_readiness(
                 f"breaches: {result.breaches}; "
                 f"MAE improvement: {result.mae_improvement_pct or 0:.1f}% "
                 f"(model {result.model_mae or 0:.2f}, median {result.median_mae or 0:.2f} kWh)."
-            ))
+            ), "optimise_readiness")
     except Exception:
         log.warning("Readiness notice failed")
 

@@ -37,6 +37,22 @@ def test_free_electricity_enabled_by_default() -> None:
     assert "free_electricity_enabled" not in _OPTION_KEYS
 
 
+def test_date_format_defaults_to_day_month_year() -> None:
+    assert Settings().date_format == "dmy_dash"
+    assert "date_format" not in _OPTION_KEYS
+
+
+@pytest.mark.parametrize("choice", ["dmy_dash", "dmy_slash", "iso", "long"])
+def test_date_format_accepts_fixed_choices(choice: str) -> None:
+    assert Settings.model_validate({"date_format": choice}).date_format == choice
+
+
+@pytest.mark.parametrize("choice", ["unknown-pattern", "", None, 42])
+def test_date_format_rejects_unknown_choices(choice: object) -> None:
+    with pytest.raises(ValidationError, match="date_format"):
+        Settings.model_validate({"date_format": choice})
+
+
 def test_addon_mode_uses_supervisor_endpoints() -> None:
     s = Settings(supervisor_token="sup-token")
     assert s.is_standalone is False
@@ -175,7 +191,30 @@ def test_display_only_fields() -> None:
     metadata = field_metadata()
     assert all(type(meta["display_only"]) is bool for meta in metadata.values())
     assert {name for name, meta in metadata.items() if meta["display_only"]} == {
-        "carbon_region",
+        "carbon_region", "activity_retention", "date_format",
+    }
+
+
+@pytest.mark.parametrize("value", ["90d", "6m", "2y", "9999y", "1d"])
+def test_activity_retention_accepts_calendar_units(value):
+    assert Settings(activity_retention=value).activity_retention == value
+
+
+@pytest.mark.parametrize("value", ["0d", "10000d", "90D", "90 d", "01d", "5w", 90,
+                                    "９d", "90d\n", " 90d"])
+def test_activity_retention_refuses_invalid_values(value):
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match="Activity retention must be"):
+        Settings(activity_retention=value)
+
+
+def test_activity_retention_defaults_and_metadata():
+    assert Settings().activity_retention is None
+    assert Settings(activity_retention="").activity_retention is None
+    assert "activity_retention" not in _OPTION_KEYS
+    assert field_metadata()["activity_retention"] == {
+        "owner": "addon", "secret": False, "reload": "live", "display_only": True,
     }
 
 

@@ -1,6 +1,6 @@
 // Display-only NESO carbon strip and region picker. The UI only renders; all
 // banding and wording come from /api/carbon.
-import {html, useEffect, useState} from "../vendor/htm-3.1.1-preact-standalone.module.js";
+import {html, useState} from "../vendor/htm-3.1.1-preact-standalone.module.js";
 
 const REGIONS = [
     "North Scotland", "South Scotland", "North West England", "North East England",
@@ -14,35 +14,15 @@ export function bandClass(index) {
     return `carbon-${index.replace(/ /g, "-")}`;
 }
 
-export function CarbonStrip({health, carbon, onConfig}) {
-    const [config, setConfig] = useState(null);
+export function CarbonStrip({health, carbon, config, onConfig, configFailed}) {
     const [open, setOpen] = useState(false);
     const [choice, setChoice] = useState("");
     const [busy, setBusy] = useState(false);
     const [conflict, setConflict] = useState(false);
-    const [message, setMessage] = useState("");
+    const [saveMessage, setMessage] = useState("");
+    const message = configFailed ? "Carbon settings unavailable. Reload to try again." : saveMessage;
     const available = health.daemon === "running"
         && health.configuration?.status !== "configuration_repair";
-    useEffect(() => {
-        if (!available) return;
-        let active = true;
-        async function load() {
-            try {
-                const response = await fetch("api/config", {cache: "no-store"});
-                if (!response.ok) throw new Error();
-                const value = await response.json();
-                if (active) {
-                    setConfig(value);
-                    setChoice(value.settings.carbon_region ?? "");
-                }
-            } catch {
-                if (active) setMessage("Carbon settings unavailable. Reload to try again.");
-            }
-        }
-        void load();
-        return () => { active = false; };
-    }, [available]);
-    useEffect(() => { onConfig(config); }, [config]);
     async function save() {
         if (!config || busy || conflict || !available) return;
         setBusy(true);
@@ -69,7 +49,7 @@ export function CarbonStrip({health, carbon, onConfig}) {
                 setMessage("Configuration saved; restart required before it becomes live.");
                 return;
             }
-            setConfig({...config, revision: result.revision,
+            onConfig({...config, revision: result.revision,
                 settings: {...config.settings, carbon_region: region}});
             setOpen(false);
             setMessage("Carbon region saved.");
@@ -83,7 +63,9 @@ export function CarbonStrip({health, carbon, onConfig}) {
     if (!available) return null;
     const region = config?.settings.carbon_region;
     const picker = html`${config ? html`<a href="#carbon-region" onClick=${event => {
-            event.preventDefault(); setOpen(true);
+            event.preventDefault();
+            setChoice(region ?? "");
+            setOpen(true);
         }}>${region == null ? "Pick a region to show grid carbon"
             : `Grid carbon region: ${REGIONS[region - 1]} — change region`}</a>` : null}
         ${open ? html`<div id="carbon-region">

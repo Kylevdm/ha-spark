@@ -4,12 +4,17 @@ No planning, clock reads or input gathering belongs here. All displayed plan
 numbers and wording come from the planner view; only timestamps are formatted.
 """
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from typing import Any
 
 from ha_spark.energy.plan_run import StoredPlanRun
-from ha_spark.energy.plan_view import ev_hold_line
+from ha_spark.energy.plan_view import (
+    build_plan_view,
+    ev_hold_line,
+    household_instant,
+)
+from ha_spark.energy.soc_integrity import SocMeasurement, SocStatus
 
 
 def household_midnight(now: datetime) -> datetime:
@@ -17,24 +22,57 @@ def household_midnight(now: datetime) -> datetime:
     return now.replace(hour=0, minute=0, second=0, microsecond=0, fold=0)
 
 
+def untrusted_record(
+    record: StoredPlanRun, observed: SocMeasurement,
+) -> StoredPlanRun:
+    """A display-only copy of the run, serialised as made with an untrusted SoC.
+
+    The stored plan and run are never changed: the copy swaps in the current
+    untrusted observation and lets the planner's own view and why builders mask
+    every SoC-derived figure and sentence, so the hiding has one source. The
+    recorded inputs, config and schedule are reused as stored.
+    """
+    run = record.run
+    plan = run.plan
+    series = plan.view.soc if plan.view is not None else None
+    untrusted = replace(plan, soc=observed)
+    untrusted = replace(
+        untrusted,
+        view=build_plan_view(untrusted, run.cfg, run.inputs, run.schedule, series or ()),
+    )
+    # PlanRun rebuilds ``why`` from the plan it is given, so the copy carries
+    # the masked explanation the planner would have stored.
+    return replace(record, run=replace(run, plan=untrusted))
+
+
 def timeline_payload(
     record: StoredPlanRun | None, operating_mode: str, now: datetime,
+    *, soc_observation_ok: bool = True, observed: SocMeasurement | None = None,
 ) -> dict[str, Any] | None:
     """Return no timeline when a legacy/bare plan has no planner view.
 
     ``now`` is the request's clock, not the plan's: a plan computed yesterday
-    still gets today's ``today_start``.
+    still gets today's ``today_start``. ``soc_observation_ok`` is the daemon's
+    current observation verdict, the same flag ``plan_block`` gates on: a plan
+    computed from a trusted reading is serialised masked exactly as a plan made
+    with an untrusted SoC while the observation is bad — never by changing the
+    stored plan or run — and an observation that is ok again unmasks it.
+    ``observed`` is the current measurement behind the flag; without one the
+    fixed unavailable wording stands in.
     """
     if record is None or record.run.plan.view is None:
         return None
+    if not soc_observation_ok and record.run.plan.soc.ok:
+        record = untrusted_record(
+            record,
+            observed if observed is not None else SocMeasurement(SocStatus.UNAVAILABLE, now),
+        )
     run = record.run
     view = run.plan.view
     assert view is not None
 
     def instant(value: datetime | None) -> str | None:
-        if value is None:
-            return None
-        return value.astimezone(UTC).astimezone(run.tz or UTC).isoformat()
+        return household_instant(value, run.tz)
 
     lines = view.lines + ((ev_hold_line(run.inputs.now),) if record.ev_hold_active else ())
     purchase_reasons = {
@@ -50,6 +88,7 @@ def timeline_payload(
         "strategy": run.plan.strategy,
         "headline": asdict(view.headline),
         "costs": asdict(view.costs),
+        "why": asdict(run.why),
         "lines": [
             dict(
                 asdict(line), start=instant(line.start), end=instant(line.end),

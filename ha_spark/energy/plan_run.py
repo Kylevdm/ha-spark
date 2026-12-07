@@ -10,13 +10,14 @@ the schedule here, once, removes that whole class of drift.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import tzinfo
 
 from ha_spark.api.snapshot_v4 import Evidence
 from ha_spark.config import Settings
 from ha_spark.devices.execution import execution_context
 from ha_spark.energy.models import ChargePlan, LoadForecast, PlannerConfig, PlannerInputs
+from ha_spark.energy.plan_view import PlanWhy, build_plan_why
 from ha_spark.energy.planner import compute_plan
 from ha_spark.energy.soc_integrity import SocMeasurement
 from ha_spark.energy.solar_source import SolarSource
@@ -50,6 +51,11 @@ class PlanRun:
     tz: tzinfo | None = None
     # Which accepted limits the plan was sized under (#542).
     limits: LimitsSelection = LimitsSelection("legacy")
+    why: PlanWhy = field(init=False)
+
+    def __post_init__(self) -> None:
+        # current_plan constructs the run only after settling the effective limits and preview.
+        object.__setattr__(self, "why", build_plan_why(self.plan, self.tz))
 
 
 @dataclass(frozen=True)

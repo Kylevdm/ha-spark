@@ -76,6 +76,8 @@ async def test_config_secret_canary_sweep(tmp_path, monkeypatch, capsys, caplog)
         with owner_client(state) as client:
             record = replace(stored_run(), ev_hold_active=True)
             state.set_plan(record.run.plan, record)
+            # The daemon publishes the tick's observation verdict with the plan.
+            state.soc_observation_ok = True
             plan_response = client.get("/api/plan")
             assert plan_response.status_code == 200
             timeline = plan_response.json()["timeline"]

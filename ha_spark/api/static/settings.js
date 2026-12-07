@@ -1,13 +1,12 @@
-// Owner-only Settings screen. This phase holds one section: Statistics data.
-// The server owns the claim and the counts; this view only reports and requests.
+// Owner-only Settings screen. The server owns configuration revisions and repair results.
 import {html, useEffect, useState} from "./vendor/htm-3.1.1-preact-standalone.module.js";
+import {DATE_FORMATS, dateFormat, formatDateTime} from "./dates.js";
 
 // The last run as one sentence; tolerant of a missing or malformed timestamp.
-export function repairSummary(run) {
+export function repairSummary(run, {format, now} = {}) {
     if (run == null) return "Never run.";
     if (run.status === "running") return "Running.";
-    const when = run.started_at ? new Date(run.started_at) : null;
-    const at = when && !Number.isNaN(when.getTime()) ? when.toLocaleString() : "unknown time";
+    const at = formatDateTime(run.started_at, format, now) || "unknown time";
     if (run.status === "failed") return `Last run ${at}: failed.`;
     return `Last run ${at}: checked ${run.checked_days ?? 0} days, ` +
         `fixed ${run.fixed_slots ?? 0} slots, ${run.still_gaps ?? 0} still gaps.`;
@@ -15,7 +14,63 @@ export function repairSummary(run) {
 
 const POLL_MS = 10000;
 
-export function SettingsScreen({repair}) {
+function DateFormatControl({config, onConfig, configFailed, format}) {
+    const [draft, setDraft] = useState(null);
+    const [busy, setBusy] = useState(false);
+    const [blocked, setBlocked] = useState(false);
+    const [message, setMessage] = useState("");
+    const choice = draft ?? format;
+    const disabled = !config || busy || blocked;
+
+    async function save(event) {
+        event.preventDefault();
+        if (disabled || choice === format) return;
+        setBusy(true);
+        setMessage("");
+        try {
+            const response = await fetch("api/config", {
+                cache: "no-store",
+                method: "POST",
+                headers: {"X-HA-Spark-Request": "config", "Content-Type": "application/json"},
+                body: JSON.stringify({changes: {date_format: choice},
+                    expected_revision: config.revision}),
+            });
+            if (response.status === 409) {
+                setBlocked(true);
+                setMessage("Settings changed elsewhere. Reload before saving again.");
+                return;
+            }
+            if (!response.ok) throw new Error();
+            const result = await response.json();
+            if (result.status === "pending_restart") {
+                setBlocked(true);
+                setMessage("Configuration saved; restart required before it becomes live.");
+                return;
+            }
+            onConfig({...config, revision: result.revision,
+                settings: {...config.settings, date_format: choice}});
+            setDraft(null);
+            setMessage("Date format saved.");
+        } catch {
+            setBlocked(true);
+            setMessage("Could not confirm the save. Reload before trying again.");
+        } finally {
+            setBusy(false);
+        }
+    }
+
+    return html`<form onSubmit=${save}>
+        <label>Date format <select value=${choice} disabled=${disabled}
+            onChange=${event => setDraft(dateFormat(event.currentTarget.value))}>
+            ${Object.entries(DATE_FORMATS).map(([key, example]) => html`
+                <option key=${key} value=${key}>${example}</option>`)}
+        </select></label>
+        <button type="submit" disabled=${disabled || choice === format}>Save date format</button>
+        <p role="status">${configFailed ? "Date settings unavailable. Reload to try again." : message}</p>
+    </form>`;
+}
+
+export function SettingsScreen({repair, dates, config, onConfig, configFailed}) {
     const [run, setRun] = useState(null);
     const [failed, setFailed] = useState(false);
     const [message, setMessage] = useState("");
@@ -78,9 +133,11 @@ export function SettingsScreen({repair}) {
         configuration with the CLI: <code>ha-spark config import FILE</code>.</p></section>`;
     return html`<section>
         <h1>Settings</h1>
+        <${DateFormatControl} config=${config} onConfig=${onConfig} configFailed=${configFailed}
+            format=${dates.format}/>
         <h2>Statistics data</h2>
         <p role="status" aria-live="polite">${message}</p>
-        <p>${failed ? "Last repair: unavailable." : repairSummary(run)}</p>
+        <p>${failed ? "Last repair: unavailable." : repairSummary(run, dates)}</p>
         <button type="button" disabled=${busy || run?.status === "running"}
             onClick=${startRepair}>Repair data</button>
         <p>Re-checks all stored energy-ledger history against the plausibility rule, clears

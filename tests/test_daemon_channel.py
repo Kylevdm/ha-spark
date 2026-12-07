@@ -57,6 +57,12 @@ async def test_replan_burst_combines_into_one_run_and_shared_reply(
             pending.future.set_result(Reply(text="replanned"))
             replies = await asyncio.gather(*callers)
     assert [reply.text for reply in replies] == ["replanned"] * 3
+    # #639: only the joining callers' copies say they joined; the shared
+    # reply object, and so the first caller, never does. No resubmit: one run.
+    assert replies[0].joined is False
+    assert [reply.joined for reply in replies[1:]] == [True, True]
+    assert pending is not None and pending.future.result().joined is False
+    assert replies[0] is not replies[1]
     assert caplog.text.count("Replan requested") == 3
     for user in ("owner-a", "owner-b", "owner-c"):
         assert f"requester={user}" in caplog.text

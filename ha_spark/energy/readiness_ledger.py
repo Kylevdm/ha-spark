@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -22,6 +23,7 @@ from ha_spark.devices import inverter_device
 from ha_spark.energy.db_path import db_exists
 from ha_spark.energy.forecast import forecast_model_tag, load_timezone
 from ha_spark.energy.plan_run import PlanRun
+from ha_spark.energy.planner import _daytime_slot_energy
 from ha_spark.energy.slot_measurements import BOUNDARY_TOLERANCE as BOUNDARY_TOLERANCE
 from ha_spark.energy.slot_measurements import slot_start as slot_start
 from ha_spark.energy.soc_integrity import SocMeasurement
@@ -84,6 +86,15 @@ class SlotRecord(BaseModel):
     config_generation: int
     limits_source: str | None = None
     effective_limits: EffectiveLimits | None = None
+    planned_soc_pct: float | None = None
+    planned_soc_issued_at: datetime | None = None
+    overnight_soc_pct: float | None = None
+    native_mode: str | None = None
+    soc_status: str | None = None
+    soc_value_pct: float | None = None
+    forecast_load_kwh: float | None = None
+    forecast_solar_kwh: float | None = None
+    planned_purchase_kwh: float | None = None
 
 
 class GuardRecord(BaseModel):
@@ -173,9 +184,28 @@ class ReadinessLedger:
                 return [GuardRecord.model_validate_json(row[0]) for row in await c.fetchall()]
 
 
+def _finite(read: Callable[[], float | None]) -> float | None:
+    try:
+        raw = read()
+        value = float(raw) if raw is not None else None
+        return value if value is not None and math.isfinite(value) else None
+    except Exception:
+        return None
+
+
+def _soc_at(revision: PlanRevision | None, start: datetime) -> float | None:
+    view = revision.run.plan.view if revision is not None else None
+    if view is None:
+        return None
+    return next((p.soc_pct for p in view.soc or ()
+                 if p.at.utcoffset() is not None and p.at.astimezone(UTC) == start), None)
+
+
 async def record_slot(
     db_path: str, now: datetime, revision: PlanRevision | None, mode: str,
     soc: SocMeasurement | None, *, ev_hold_active: bool | None = None,
+    previous: PlanRevision | None = None, overnight: PlanRevision | None = None,
+    native_mode: str | None = None,
 ) -> None:
     """Capture the boundary tick only; errors never break a daemon tick.
 
@@ -229,6 +259,22 @@ async def record_slot(
                 timedelta(),
                 min(start + timedelta(minutes=30), window_end) - max(start, window_start),
             )
+        planned_soc = _finite(lambda: _soc_at(previous, start))
+        planned_issued_at = None
+        try:
+            if planned_soc is not None and previous is not None:
+                stamp = previous.issued_at
+                if isinstance(stamp, datetime):
+                    planned_issued_at = stamp
+        except Exception:
+            pass
+        soc_status = None
+        try:
+            status = soc.status.value if soc is not None else None
+            if isinstance(status, str):
+                soc_status = status
+        except Exception:
+            pass
         await ReadinessLedger(db_path).record(SlotRecord(
             slot_start=start, operating_mode=mode, revision_id=revision.revision_id,
             issued_at=revision.issued_at,
@@ -257,6 +303,19 @@ async def record_slot(
             event_rate=event_rate,
             forecast_model=forecast_model_tag(run.forecast.source),
             config_generation=revision.config_generation,
+            planned_soc_pct=planned_soc,
+            planned_soc_issued_at=planned_issued_at,
+            overnight_soc_pct=_finite(lambda: _soc_at(overnight, start)),
+            native_mode=native_mode if isinstance(native_mode, str) else None,
+            soc_status=soc_status,
+            soc_value_pct=_finite(lambda: soc.value if soc is not None else None),
+            forecast_load_kwh=_finite(lambda: (inputs.load_slots or ())[i]),
+            forecast_solar_kwh=_finite(lambda: (inputs.solar_slots or ())[i] if (
+                (known := inputs.solar_slots_known) is None or known[i]
+            ) else None),
+            planned_purchase_kwh=_finite(
+                lambda: _daytime_slot_energy(run.plan.daytime_purchases, i)
+            ),
         ))
     except Exception:
         log.exception("Readiness slot recording failed")

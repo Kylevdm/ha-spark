@@ -375,6 +375,12 @@ def _metadata(
     })
 
 
+def parse_activity_retention(value: object) -> tuple[int, str]:
+    if not isinstance(value, str) or re.fullmatch(r"[1-9][0-9]{0,3}[dmy]", value) is None:
+        raise ValueError("Activity retention must be 1 to 9999 followed by d, m or y")
+    return int(value[:-1]), value[-1]
+
+
 class Settings(BaseSettings):
     """Top-level configuration for ha-spark."""
 
@@ -408,11 +414,26 @@ class Settings(BaseSettings):
             }
         return init_settings, env_settings, dotenv_settings
 
+    date_format: Annotated[
+        Literal["dmy_dash", "dmy_slash", "iso", "long"],
+        _metadata("addon", display_only=True),
+    ] = "dmy_dash"
+
     # Display-only grid carbon; never an actuation input.
     carbon_region: Annotated[
         Annotated[int, Field(strict=True, ge=1, le=17)] | None,
         _metadata("addon", display_only=True),
     ] = None
+
+    activity_retention: Annotated[str | None, _metadata("addon", display_only=True)] = None
+
+    @field_validator("activity_retention", mode="before")
+    @classmethod
+    def _activity_retention(cls, value: object) -> object:
+        if value is None or value == "":
+            return None
+        parse_activity_retention(value)
+        return value
 
     # --- Home Assistant ---
     # Add-on mode is the default (URLs/token derived from the Supervisor).
@@ -845,6 +866,16 @@ def actuation_settings_changed(previous: Settings, current: Settings) -> bool:
     }
     fields.update(name for name in Settings.model_fields if name.endswith("_entity"))
     return any(getattr(previous, name) != getattr(current, name) for name in fields)
+
+
+def only_display_settings_changed(previous: Settings, current: Settings) -> bool:
+    """Whether every difference is display-only, so a plan made under ``previous`` stands."""
+    metadata = field_metadata()
+    return all(
+        name in metadata and metadata[name]["display_only"]
+        for name in Settings.model_fields
+        if getattr(previous, name) != getattr(current, name)
+    )
 
 
 def load_settings(*, validate: bool = True) -> Settings:

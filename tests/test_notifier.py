@@ -26,7 +26,7 @@ async def test_with_notify_target_only_that_service_is_called() -> None:
 
     async with HomeAssistantRest(BASE, "secret-token") as rest:
         await send_notification(
-            Settings(notify_service="mobile_app_phone"), rest, "Title", "Body"
+            Settings(notify_service="mobile_app_phone"), rest, "Title", "Body", "other"
         )
 
     assert notify_route.called
@@ -41,7 +41,7 @@ async def test_without_notify_target_creates_persistent_notification() -> None:
     posts = respx.route(method="POST").mock(return_value=httpx.Response(200, json=[]))
 
     async with HomeAssistantRest(BASE, "secret-token") as rest:
-        await send_notification(Settings(), rest, "Title", "Body")
+        await send_notification(Settings(), rest, "Title", "Body", "other")
 
     paths = [call.request.url.path for call in posts.calls]
     assert paths == ["/api/services/persistent_notification/create"]
@@ -61,7 +61,7 @@ async def test_persistent_notification_uses_supplied_id() -> None:
 
     async with HomeAssistantRest(BASE, "token") as rest:
         await send_notification(
-            Settings(), rest, "Title", "Body", notification_id="my_id"
+            Settings(), rest, "Title", "Body", "other", notification_id="my_id"
         )
 
     assert json.loads(route.calls.last.request.content)["notification_id"] == "my_id"
@@ -78,7 +78,7 @@ async def test_http_error_is_logged_not_raised(
     with caplog.at_level("WARNING"):
         async with HomeAssistantRest(BASE, "secret-token") as rest:
             await send_notification(
-                Settings(notify_service="mobile_app_phone"), rest, "Title", "Body"
+                Settings(notify_service="mobile_app_phone"), rest, "Title", "Body", "other"
             )
 
     assert "Notification to notify.mobile_app_phone failed" in caplog.text
@@ -97,7 +97,7 @@ async def test_transport_error_is_logged_not_raised(
     with caplog.at_level("WARNING"):
         async with HomeAssistantRest(BASE, "secret-token") as rest:
             await send_notification(
-                Settings(notify_service="mobile_app_phone"), rest, "Title", "Body"
+                Settings(notify_service="mobile_app_phone"), rest, "Title", "Body", "other"
             )
 
     assert "Notification to notify.mobile_app_phone failed" in caplog.text
@@ -115,7 +115,7 @@ async def test_persistent_notification_failure_is_logged_not_raised(
 
     with caplog.at_level("WARNING"):
         async with HomeAssistantRest(BASE, "token") as rest:
-            await send_notification(Settings(), rest, "Title", "Body")
+            await send_notification(Settings(), rest, "Title", "Body", "other")
 
     assert "Notification to persistent_notification.create failed" in caplog.text
     assert "Body" not in caplog.text

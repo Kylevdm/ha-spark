@@ -710,6 +710,18 @@ ha-spark's use of it together, not ha-spark alone.
 (Decision: #309, 2026-10-14; amended 2026-10-18 to include Axle earnings.)
 _Avoid_: ha-spark savings, money saved (unqualified)
 
+**Free-session value**:
+Energy imported in Happy Hour and Free Electricity sessions in the period,
+multiplied by the import rate that would otherwise have applied to those slots.
+In code, it is the sum of `free_import_kwh × import_rate` over priced slots.
+Only the battery's extra free import,
+`(free_import_kwh − no_battery_free_import_kwh) × import_rate`, is counted in
+Battery savings, because both costs price free import at zero. Free import the
+house would have drawn anyway contributes to neither cost. Free-session value
+is shown beside Battery savings, never added to them.
+(Decision: #833, 2026-12-03/04.)
+_Avoid_: free savings, extra savings
+
 **Coverage**:
 The share of a span's half-hours that have trustworthy measurements (and, for
 cost figures, captured rates). Statistics always state their coverage;

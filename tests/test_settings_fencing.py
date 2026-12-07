@@ -164,7 +164,8 @@ def test_activating_optimise_also_validates_fallback(tmp_path):
 
 
 @respx.mock
-async def test_remap_notice_once_across_restart(tmp_path):
+@pytest.mark.parametrize("status", [200, 500])
+async def test_remap_notice_once_across_restart(tmp_path, observed_notices, status):
     state = app_state(tmp_path)
     store = seed_authority(state.settings, "protect")
     store.save_holds((HoldRecord(
@@ -176,7 +177,7 @@ async def test_remap_notice_once_across_restart(tmp_path):
     state.apply_options({"inverter_power_switch_entity": "select.new"},
                         state.settings_service.revision, "seed")
     route = respx.post("http://ha.test/api/services/persistent_notification/create").mock(
-        return_value=httpx.Response(200, json=[])
+        return_value=httpx.Response(status, json=[])
     )
     async with HomeAssistantRest("http://ha.test/api", "test") as rest:
         await notify_remapped_holds(state.settings, rest)
@@ -193,6 +194,7 @@ async def test_remap_notice_once_across_restart(tmp_path):
     message = json.loads(route.calls[0].request.content)["message"]
     assert "Observe" in message and "retained" in message
     assert restarted.state.holds[0].device.power_switch == "select.old"
+    assert observed_notices == (["hold_remapped"] if status == 200 else [])
 
 
 @pytest.mark.parametrize("mode", ["optimise", "protect"])

@@ -1,0 +1,12 @@
+{
+  "status": 200,
+  "body": {
+    "generated_at": "2026-01-16T12:00:00+00:00",
+    "lines": [
+      "[SKIP] charge setpoint unchanged",
+      "[OBSERVE] nothing written in Observe"
+    ],
+    "outcome": "computed_only",
+    "reason": "the run executed in observe"
+  }
+}

@@ -31,7 +31,8 @@ from ha_spark.config import Settings
 from ha_spark.devices import inverter_device
 from ha_spark.devices.execution import ExecutionContext
 from ha_spark.devices.inverters.solis import SolisDevice
-from ha_spark.ha.rest import HomeAssistantRest, notify
+from ha_spark.ha.notices import NoticeKind, send_notice
+from ha_spark.ha.rest import HomeAssistantRest
 from ha_spark.logging import get_logger
 
 log = get_logger(__name__)
@@ -106,7 +107,8 @@ class DstClockSync:
         if outcome == "synced":
             self.handled = change
             await _notify(
-                settings, rest, "Inverter clock synced at the clock change", "\n".join(lines)
+                settings, rest, "Inverter clock synced at the clock change", "\n".join(lines),
+                "clock_synced",
             )
             return
         if self.failure_notified != change and now - change >= _NOTIFY_FAILURE_AFTER:
@@ -119,13 +121,16 @@ class DstClockSync:
                 f"{change.astimezone(now.tzinfo):%H:%M %Z}; ha-spark retries every minute "
                 f"for {LOOKBACK.total_seconds() / 3600:g} h and export windows are refused "
                 "until the clock agrees.\n" + "\n".join(lines),
+                "clock_sync_failing",
             )
 
 
-async def _notify(settings: Settings, rest: HomeAssistantRest, title: str, message: str) -> None:
+async def _notify(
+    settings: Settings, rest: HomeAssistantRest, title: str, message: str, kind: NoticeKind,
+) -> None:
     if not settings.notify_service:
         return
     try:
-        await notify(rest, settings.notify_service, title, message)
+        await send_notice(rest, settings.notify_service, title, message, kind)
     except Exception:  # noqa: BLE001 - a notice is never a gate
         log.warning("Clock-change notification failed")

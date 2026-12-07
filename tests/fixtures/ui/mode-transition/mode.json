@@ -1,0 +1,47 @@
+{
+  "mode": "optimise",
+  "epoch": 8,
+  "transition": {
+    "target": "protect",
+    "started_at": "2026-01-16T12:00:00Z",
+    "steps": [
+      "cancel_export",
+      "write_fallback"
+    ],
+    "failing_actions": []
+  },
+  "transition_target": "protect",
+  "transition_state": "pending",
+  "failing_actions": [],
+  "holds": [],
+  "fallback": {
+    "active": false,
+    "causes": []
+  },
+  "last_changed_at": "2026-01-16T12:00:00+00:00",
+  "requester_kind": "cli",
+  "save_failed": false,
+  "preconditions": {
+    "observe": {
+      "passed": true,
+      "reasons": []
+    },
+    "protect": {
+      "passed": false,
+      "reasons": [
+        "Protect requires exactly one inverter",
+        "ev_status_entity must be configured for protection evidence",
+        "battery_power_entity must be configured for protection evidence"
+      ]
+    },
+    "optimise": {
+      "passed": false,
+      "reasons": [
+        "Protect requires exactly one inverter",
+        "ev_status_entity must be configured for protection evidence",
+        "battery_power_entity must be configured for protection evidence",
+        "no validated fallback charging schedule for this inverter configuration"
+      ]
+    }
+  }
+}

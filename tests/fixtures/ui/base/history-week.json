@@ -1,0 +1,217 @@
+{
+  "buckets": [
+    {
+      "start": "2026-01-12T00:00:00+00:00",
+      "components_kwh": {
+        "grid_import": 13.4569,
+        "grid_export": 0.1068,
+        "solar_generation": 2.6759,
+        "battery_charge": 4.0,
+        "battery_discharge": 1.92,
+        "ev_charge": null,
+        "v2l": null
+      },
+      "house_load_kwh": 13.946,
+      "base_load_kwh": 13.946,
+      "actual_cost": 2.5987,
+      "no_battery_cost": 2.8171,
+      "battery_savings": 0.2184,
+      "covered_slots": 48,
+      "priced_slots": 48,
+      "total_slots": 48,
+      "lower_resolution": false,
+      "energy_coverage": 1.0,
+      "cost_coverage": 1.0,
+      "partial": false
+    },
+    {
+      "start": "2026-01-13T00:00:00+00:00",
+      "components_kwh": {
+        "grid_import": 14.545,
+        "grid_export": 0.1179,
+        "solar_generation": 2.9349,
+        "battery_charge": 4.0,
+        "battery_discharge": 1.92,
+        "ev_charge": null,
+        "v2l": null
+      },
+      "house_load_kwh": 15.282,
+      "base_load_kwh": 15.282,
+      "actual_cost": 2.8678,
+      "no_battery_cost": 3.0862,
+      "battery_savings": 0.2184,
+      "covered_slots": 48,
+      "priced_slots": 48,
+      "total_slots": 48,
+      "lower_resolution": false,
+      "energy_coverage": 1.0,
+      "cost_coverage": 1.0,
+      "partial": false
+    },
+    {
+      "start": "2026-01-14T00:00:00+00:00",
+      "components_kwh": {
+        "grid_import": 15.666,
+        "grid_export": 0.1259,
+        "solar_generation": 3.1938,
+        "battery_charge": 4.0,
+        "battery_discharge": 1.92,
+        "ev_charge": null,
+        "v2l": null
+      },
+      "house_load_kwh": 16.654,
+      "base_load_kwh": 16.654,
+      "actual_cost": 3.1461,
+      "no_battery_cost": 3.3645,
+      "battery_savings": 0.2184,
+      "covered_slots": 48,
+      "priced_slots": 48,
+      "total_slots": 48,
+      "lower_resolution": false,
+      "energy_coverage": 1.0,
+      "cost_coverage": 1.0,
+      "partial": false
+    },
+    {
+      "start": "2026-01-15T00:00:00+00:00",
+      "components_kwh": {
+        "grid_import": 16.7641,
+        "grid_export": 0.1369,
+        "solar_generation": 3.4528,
+        "battery_charge": 4.0,
+        "battery_discharge": 1.92,
+        "ev_charge": null,
+        "v2l": null
+      },
+      "house_load_kwh": 18.0,
+      "base_load_kwh": 18.0,
+      "actual_cost": 3.4179,
+      "no_battery_cost": 3.6363,
+      "battery_savings": 0.2184,
+      "covered_slots": 48,
+      "priced_slots": 48,
+      "total_slots": 48,
+      "lower_resolution": false,
+      "energy_coverage": 1.0,
+      "cost_coverage": 1.0,
+      "partial": false
+    },
+    {
+      "start": "2026-01-16T00:00:00+00:00",
+      "components_kwh": {
+        "grid_import": 9.4981,
+        "grid_export": 0.03,
+        "solar_generation": 1.6239,
+        "battery_charge": 4.0,
+        "battery_discharge": 0.0,
+        "ev_charge": null,
+        "v2l": null
+      },
+      "house_load_kwh": 7.092,
+      "base_load_kwh": 7.092,
+      "actual_cost": 1.4455,
+      "no_battery_cost": 1.1455,
+      "battery_savings": -0.3,
+      "covered_slots": 24,
+      "priced_slots": 24,
+      "total_slots": 24,
+      "lower_resolution": false,
+      "energy_coverage": 1.0,
+      "cost_coverage": 1.0,
+      "partial": false
+    }
+  ],
+  "totals": {
+    "solar_forecast_kwh": null,
+    "solar_measured_kwh": null
+  },
+  "coverage": null,
+  "unavailable": {
+    "solar_measured": "slot_resolution_only",
+    "solar_forecast": "slot_resolution_only"
+  },
+  "resolution": "day",
+  "range_totals": {
+    "components_kwh": {
+      "grid_import": 69.9301,
+      "grid_export": 0.5175,
+      "solar_generation": 13.8813,
+      "battery_charge": 20.0,
+      "battery_discharge": 7.68,
+      "ev_charge": null,
+      "v2l": null
+    },
+    "house_load_kwh": 70.974,
+    "base_load_kwh": 70.974,
+    "actual_cost": 13.476,
+    "no_battery_cost": 14.0496,
+    "battery_savings": 0.5736,
+    "covered_slots": 216,
+    "priced_slots": 216,
+    "total_slots": 216,
+    "lower_resolution": false,
+    "energy_coverage": 1.0,
+    "cost_coverage": 1.0,
+    "partial": false
+  },
+  "range": {
+    "kind": "week",
+    "at": "2026-01-16",
+    "today": "2026-01-16",
+    "from": "2026-01-12T00:00:00+00:00",
+    "to": "2026-01-16T12:00:00+00:00"
+  },
+  "provenance_counts": {
+    "boundary": 216
+  },
+  "rejected_slots": 0,
+  "axle": {
+    "delivery_rate": null,
+    "earnings_by_day": [
+      {
+        "date": "2026-01-12",
+        "earnings_gbp": 0.0
+      },
+      {
+        "date": "2026-01-13",
+        "earnings_gbp": 0.0
+      },
+      {
+        "date": "2026-01-14",
+        "earnings_gbp": 0.0
+      },
+      {
+        "date": "2026-01-15",
+        "earnings_gbp": 0.0
+      },
+      {
+        "date": "2026-01-16",
+        "earnings_gbp": 0.0
+      }
+    ],
+    "events": []
+  },
+  "solar_accuracy": {
+    "mae_kwh": null,
+    "bias_kwh": null,
+    "scored_slots": 0,
+    "total": 216,
+    "coverage": 0.0,
+    "reason": "no evening plan"
+  },
+  "load_accuracy": {
+    "days": [],
+    "models": []
+  },
+  "meter_reconciliation": {
+    "by_day": {
+      "2026-01-12": null,
+      "2026-01-13": null,
+      "2026-01-14": null,
+      "2026-01-15": null,
+      "2026-01-16": null
+    },
+    "range_fraction": null,
+    "covered_days": 0
+  }
+}

@@ -178,20 +178,21 @@ class CommandQueue:
             raise ValueError("command batch too large")
         return reply
 
-    def accept(self, result: CommandResult) -> None:
+    def accept(self, result: CommandResult) -> Command | None:
         if result.session_id != self.session_id or result.sequence not in self.offered:
             raise ValueError("invalid command result")
         if result.sequence in self.results:
-            return
+            return None
         if result.outcome == "pending":
-            return
-        self.pending.pop(result.sequence, None)
+            return None
+        command = self.pending.pop(result.sequence, None)
         self.results[result.sequence] = result
         while len(self.results) > 64:
             oldest = next(iter(self.results))
             del self.results[oldest]
             self.offered.discard(oldest)
         self.changed.set()
+        return command
 
     async def wait(self, sequence: int) -> CommandResult | None:
         """Wait once, never cancel or resubmit the retained work on timeout."""

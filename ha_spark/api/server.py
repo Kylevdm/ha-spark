@@ -43,6 +43,7 @@ from ha_spark.agent.api_clients import ApiClientStore
 from ha_spark.agent.api_gate import ApiClientGate
 from ha_spark.agent.exposure import PUBLISHED_ROUTES, allowed, principal_from
 from ha_spark.api import site_pairing
+from ha_spark.api.activity_view import read_activity
 from ha_spark.api.commands import CommandQueue, CommandResult, FetchRequest, Kind
 from ha_spark.api.contract import (
     SUPPORTED_API_VERSIONS,
@@ -65,9 +66,11 @@ from ha_spark.api.history import (
     read_statistics_evidence,
 )
 from ha_spark.api.native_apply import snapshot_soc
+from ha_spark.api.savings_view import PERIODS, SavingsRange, empty_range, savings_range
 from ha_spark.api.site_pairing import load_pairing, save_pairing
 from ha_spark.api.snapshot_v4 import parse_snapshot_v4
 from ha_spark.api.static_assets import packaged_assets
+from ha_spark.api.status_view import SocProjection, status_payload
 from ha_spark.api.timeline import household_midnight, timeline_payload
 from ha_spark.api.topology_intake import accept_topology, parse_major_loads, parse_supply_guard
 from ha_spark.authority import (
@@ -90,8 +93,10 @@ from ha_spark.daemon_channel import Request as DaemonRequest
 from ha_spark.devices.execution import execution_context
 from ha_spark.devices.outcomes import ActionLine, ActionOutcome
 from ha_spark.energy import v2l
+from ha_spark.energy.activity import ActivityRecorder
 from ha_spark.energy.axle_events import AxleEvent, window_evidence
 from ha_spark.energy.carbon import carbon_payload
+from ha_spark.energy.db_path import table_present
 from ha_spark.energy.energy_ledger import EnergyLedger, LedgerSlot
 from ha_spark.energy.forecast import load_timezone
 from ha_spark.energy.ledger_repair import claim_repair, last_repair, run_ledger_repair
@@ -99,6 +104,7 @@ from ha_spark.energy.models import ChargePlan, ExportIntent
 from ha_spark.energy.plan_run import StoredPlanRun
 from ha_spark.energy.publish import plan_to_payload
 from ha_spark.energy.readiness_measurements import HALF_HOUR
+from ha_spark.energy.slot_measurements import day_bounds, slot_start
 from ha_spark.energy.soc_integrity import SocMeasurement, SocStatus
 from ha_spark.energy.solar_forecasts import recorded_solar
 from ha_spark.energy.solar_measured import MeasuredSolar
@@ -133,6 +139,11 @@ STATE_ATTR = "ha_spark_state"
 
 # Above one 60 s daemon tick, below HA's ingress proxy timeout.
 _MODE_REPLY_TIMEOUT_S = 90
+# Typed replan outcome (#639): a closed set of fixed reason constants. The
+# route never copies reply text, line text or exception text into a reason.
+_REPLAN_REFUSED_REASON = "a device action was refused"
+_REPLAN_OBSERVE_REASON = "the run executed in observe"
+_REPLAN_NOT_APPLIED_REASON = "not every plan line was read back as applied"
 _PAGE_HEADERS = {
     "Content-Security-Policy": (
         "default-src 'self'; script-src 'self'; connect-src 'self'; "
@@ -183,6 +194,9 @@ _REPAIR_ROUTES = frozenset({
 })
 
 
+_SavingsCacheKey = tuple[datetime, tuple[datetime, datetime | None] | None, str, str]
+
+
 class AppState:
     """Daemon/API state; settings operations delegate to the settings service.
 
@@ -204,7 +218,10 @@ class AppState:
         self.plan_run: StoredPlanRun | None = None
         self.plan_at = plan_at
         self.executor = executor
+        self.activity: ActivityRecorder | None = None
         self.intake_lock = asyncio.Lock()
+        self.savings_lock = asyncio.Lock()
+        self.savings_cache: tuple[_SavingsCacheKey, bytes] | None = None
         self.refused_site: str | None = None
         self.integration_link = IntegrationLink(
             None, None, False, ParsedSolarForecast(load_solar_source_kind(settings)),
@@ -213,6 +230,12 @@ class AppState:
         self.commands = CommandQueue("")
         self.loop_tick: datetime | None = None
         self.soc_observation_ok: bool = False
+        # #854: display-only projections for the ingress status route, set where
+        # the boolean above is set; never read by a planner, gate or write path.
+        self.soc_projection: SocProjection | None = None
+        # The last accepted heartbeat's guard verdict; False on add-on-owned
+        # sites and before any heartbeat.
+        self.guard_limited: bool = False
         # The running owner repair job, held so it is never garbage-collected.
         self.statistics_repair_task: asyncio.Task[None] | None = None
         # Ids of export transitions already notified (or knowingly left unsent).
@@ -272,6 +295,7 @@ class AppState:
             "preconditions": {target: dict(unchecked)
                               for target in ("observe", "protect", "optimise")},
             "planned_export": self._planned_export_view(),
+            "supervisions": [],
         }
         authority = link.v4.authority
         if (authority is None or link.received_at is None or link.skew
@@ -284,6 +308,16 @@ class AppState:
             view["failing_actions"] = list(authority.transition.failing_actions)
         if authority.store_state != "ok":
             view["mode"] = "authority_unknown"
+        else:
+            view["supervisions"] = [
+                {"inverter_id": entry.inverter_id, "id": supervision.id,
+                 "event": supervision.event.model_dump(mode="json", include={
+                     "direction", "start", "end",
+                 }),
+                 "ends_at": supervision.ends_at.isoformat()}
+                for entry in link.v4.export
+                if (supervision := entry.supervision) is not None
+            ]
         view["command_results"] = [r.model_dump(mode="json")
                                    for r in self.commands.results.values()]
         return view
@@ -478,9 +512,38 @@ def _iso(dt: datetime | None) -> str | None:
     return dt.isoformat() if dt is not None else None
 
 
+def _replan_outcome(reply: Reply) -> tuple[str, str | None]:
+    """Steps 5-8 of the typed replan outcome (#639); error replies were answered above.
+
+    Never "applied" without at least one line, every line verified, and the run
+    not in Observe; never on a joined request (that is "combined").
+    """
+    if reply.operating_mode == "observe":
+        # Whatever the lines say: Observe computes and writes nothing.
+        return "computed_only", _REPLAN_OBSERVE_REASON
+    verified = (ActionOutcome.VERIFIED, ActionOutcome.UNCHANGED_VERIFIED)
+    applied = bool(reply.lines) and all(line.outcome in verified for line in reply.lines)
+    if reply.joined:
+        # One run, one shared reply, never a resubmit: the shared verdict is
+        # the detail, carried as a fixed reason code.
+        return "combined", "applied" if applied else "not_applied"
+    if applied:
+        return "applied", None
+    return "not_applied", _REPLAN_NOT_APPLIED_REASON
+
+
 def _state_of(request: Request) -> AppState:
     state: AppState = getattr(request.app.state, STATE_ATTR)
     return state
+
+
+def _authority_status_view(st: AppState) -> dict[str, Any]:
+    """The authority facts /api/health and /api/status share; read-only."""
+    if st.executor is not None:
+        return st.executor.authority_status()
+    repair = st.settings_service.repair
+    loaded = load_authority(st.settings if repair is None else st.settings_service.bootstrap)
+    return authority_view(loaded.state, known=loaded.status == "known")
 
 
 def _register_agent_reads(app: FastAPI, state: AppState) -> None:
@@ -619,6 +682,94 @@ def build_app(
                 settings.db_path, settings.carbon_region, datetime.now(UTC),
             ), headers={"Cache-Control": "no-store"})
 
+        @app.get("/api/status")
+        async def get_status(request: Request) -> JSONResponse:
+            """The Home screen's read-only status projection (#854).
+
+            In-memory state only: no store is opened, nothing is written and no
+            request reaches a device, the authority store, settings or facts.
+            """
+            st = _state_of(request)
+            now = datetime.now(UTC)
+            authority = _authority_status_view(st)
+            if st.executor is not None:
+                inputs = st.executor.authority_inputs()
+            else:
+                loaded = load_authority(st.settings)
+                inputs = AuthorityInputs(loaded.state, loaded.status == "known", False)
+            holds = inputs.state.holds if inputs.state is not None else ()
+            link = st.integration_link_view()
+            if link.get("native_soc_status") != SocStatus.OK.value:
+                # Unlike /api/health, the Home payload never carries an untrusted
+                # SoC figure: the value is masked before serialisation (#854).
+                link = {**link, "native_soc_pct": None}
+            payload = status_payload(
+                plan=st.plan, plan_at=st.plan_at, soc_observation_ok=st.soc_observation_ok,
+                soc=st.soc_projection, link=link, authority=authority,
+                now=now, timezone=st.settings.timezone, holds=holds,
+                guard_limited=st.guard_limited,
+            )
+            return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+
+        @app.get("/api/savings")
+        async def get_savings(request: Request) -> Response:
+            """Read only the measured ledger and its Axle evidence for Home."""
+            st = _state_of(request)
+            settings = st.settings
+            headers = {"Cache-Control": "no-store"}
+            try:
+                now = datetime.now(UTC)
+                repair = await last_repair(settings.db_path)
+                # Invalidate on both claim and completion, even within one half-hour.
+                repair_key = (repair.started_at, repair.finished_at) if repair is not None else None
+                key = (slot_start(now), repair_key, settings.db_path, settings.timezone)
+
+                def cached_response() -> Response | None:
+                    cached = st.savings_cache
+                    if cached is not None and cached[0] == key:
+                        return Response(cached[1], media_type="application/json", headers=headers)
+                    return None
+
+                if (cached := cached_response()) is not None:
+                    return cached
+                async with st.savings_lock:
+                    if (cached := cached_response()) is not None:
+                        return cached
+                    if await asyncio.to_thread(
+                        table_present, settings.db_path, "energy_ledger_slots",
+                    ):
+                        ledger = EnergyLedger(settings.db_path)
+                        tz = load_timezone(settings.timezone)
+                        today = now.astimezone(tz).date()
+                        ranges: list[SavingsRange] = []
+                        for period in PERIODS:
+                            if period == "all":
+                                first = await ledger.first_slot()
+                                if first is None:
+                                    ranges.append(empty_range(period))
+                                    continue
+                                if first.utcoffset() is None:
+                                    raise ValueError("naive ledger instant")
+                                start, end = first, now
+                            else:
+                                start, stop = range_bounds(period, today, tz)
+                                end = min(stop, now)
+                            # The previous half-hour can price a Happy Hour spanning the start.
+                            rows = await ledger.slots(start - HALF_HOUR, end)
+                            events, event_rows = await window_evidence(settings.db_path, start, end)
+                            ranges.append(await asyncio.to_thread(
+                                savings_range, period, rows, start, end, tz, events, event_rows,
+                            ))
+                        response = JSONResponse({"ranges": ranges, "ledger": "ok"}, headers=headers)
+                        st.savings_cache = key, bytes(response.body)
+                        return response
+            except Exception:  # noqa: BLE001 - fail closed without exposing stored evidence
+                pass
+            log.warning("Savings read failed")
+            return JSONResponse({
+                "ranges": [empty_range(period) for period in PERIODS], "ledger": "unavailable",
+            }, headers=headers)
+
         @app.get("/api/mode")
         async def get_mode(request: Request) -> JSONResponse:
             st = _state_of(request)
@@ -749,7 +900,8 @@ def build_app(
                 )
             except TimeoutError:
                 return JSONResponse(
-                    {"error": "pending", "detail": "request queued; reload the plan"},
+                    {"error": "pending", "detail": "request queued; reload the plan",
+                     "outcome": "pending"},
                     status_code=504,
                 )
             except Exception:  # noqa: BLE001 - fixed text; never the exception's own
@@ -759,11 +911,20 @@ def build_app(
                 if reply.error in ("daemon stopped", "daemon request queue full",
                                    CONFIGURATION_REPAIR):
                     return JSONResponse({"error": reply.error}, status_code=503)
+                if reply.error == "device action refused":
+                    # A refused line is never "applied"; fixed text only.
+                    return JSONResponse({
+                        "error": "replan failed", "outcome": "not_applied",
+                        "reason": _REPLAN_REFUSED_REASON,
+                    }, status_code=500)
                 # Fixed text only: never the reply's own wording or reasons.
                 return JSONResponse({"error": "replan failed"}, status_code=500)
+            outcome, reason = _replan_outcome(reply)
             return JSONResponse({
                 "generated_at": _iso(st.plan_at),
                 "lines": [line.text for line in reply.lines],
+                "outcome": outcome,
+                "reason": reason,
             })
 
         @app.get("/api/statistics/repair")
@@ -888,6 +1049,32 @@ def build_app(
                 log.warning("Config import failed: %s", type(exc).__name__)
                 return JSONResponse({"error": "config import failed"}, status_code=400)
             return JSONResponse(result)
+
+        @app.get("/api/activity")
+        async def get_activity(request: Request) -> JSONResponse:
+            """Read recorded plan asks and Axle events for a household-local day."""
+            headers = {"Cache-Control": "no-store"}
+            invalid = JSONResponse({"error": "invalid activity day"}, 400, headers=headers)
+            params = request.query_params
+            if set(params) - {"day"} or len(params.getlist("day")) > 1:
+                return invalid
+            settings = _state_of(request).settings
+            tz = load_timezone(settings.timezone)
+            now = datetime.now(UTC)
+            today = now.astimezone(tz).date()
+            try:
+                raw = params.get("day", today.isoformat())
+                day = date.fromisoformat(raw)
+                if day.isoformat() != raw or day > today:
+                    return invalid
+                start, end = day_bounds(day, tz.key)
+                # Check the bounds can also be represented on the household clock.
+                start.astimezone(tz)
+                end.astimezone(tz)
+            except (ValueError, OverflowError):
+                return invalid
+            payload = await read_activity(settings.db_path, day, start, end, now, tz)
+            return JSONResponse(payload, headers=headers)
 
         @app.get("/api/history")
         async def get_history(request: Request) -> JSONResponse:
@@ -1031,13 +1218,7 @@ def build_app(
         """Liveness + whether a plan has been computed yet (full doctor stays in the CLI)."""
         st = _state_of(request)
         repair = st.settings_service.repair
-        if st.executor is not None:
-            authority = st.executor.authority_status()
-        else:
-            loaded = load_authority(
-                st.settings if repair is None else st.settings_service.bootstrap
-            )
-            authority = authority_view(loaded.state, known=loaded.status == "known")
+        authority = _authority_status_view(st)
         failed = authority["mode"] == "authority_unknown" or authority["save_failed"]
         result: dict[str, Any] = {
             "status": "fail" if failed or repair is not None else "ok",
@@ -1052,14 +1233,22 @@ def build_app(
 
     @app.get("/api/plan")
     async def get_plan(request: Request) -> dict[str, Any]:
-        """The latest plan as the same sensor payload the daemon would push."""
+        """The latest plan as the same sensor payload the daemon would push.
+
+        The current SoC observation gates the payload exactly as it gates
+        /api/status: a plan computed while trusted is masked at serialisation
+        when the observation has since failed, never by changing the stored
+        plan or run, and an observation that is ok again unmasks it.
+        """
         st = _state_of(request)
         result: dict[str, Any] = {"plan": None, "generated_at": None}
         if st.plan is not None:
             result = {
                 "plan": [
                     {"entity_id": eid, "state": value, "attributes": attrs}
-                    for eid, value, attrs in plan_to_payload(st.plan, st.settings)
+                    for eid, value, attrs in plan_to_payload(
+                        st.plan, st.settings, soc_observation_ok=st.soc_observation_ok,
+                    )
                 ],
                 "generated_at": _iso(st.plan_at),
             }
@@ -1069,8 +1258,16 @@ def build_app(
             else:
                 loaded = load_authority(st.settings)
                 mode = authority_view(loaded.state, known=loaded.status == "known")["mode"]
+            # The projection is the display twin of the observation behind the
+            # flag; its failure wording is the one source /api/status shows.
+            projection = st.soc_projection
             result["timeline"] = (
-                timeline_payload(st.plan_run, mode, datetime.now(UTC))
+                timeline_payload(
+                    st.plan_run, mode, datetime.now(UTC),
+                    soc_observation_ok=st.soc_observation_ok,
+                    observed=(SocMeasurement(projection.status, projection.observed_at)
+                              if projection is not None else None),
+                )
                 if st.plan is not None else None
             )
         return result
@@ -1121,9 +1318,11 @@ def _integration_app(state: AppState, integration: IntegrationDiscovery) -> Fast
     async def command_result(request: Request) -> JSONResponse:
         try:
             result = CommandResult.model_validate(await command_body(request, 16384))
-            state.commands.accept(result)
+            command = state.commands.accept(result)
         except Exception:  # never expose a stream, validation or handler exception
             return JSONResponse({"error": "invalid command request"}, status_code=400)
+        if state.activity is not None and command is not None:
+            state.activity.command_result(command.kind, result)
         return JSONResponse({"accepted": True}, headers={"Cache-Control": "no-store"})
 
     @app.post("/integration/heartbeat")
@@ -1227,6 +1426,13 @@ def _integration_app(state: AppState, integration: IntegrationDiscovery) -> Fast
                         if isinstance(c, dict) else c for c in connections
                     ]}
             guard, guard_reason = parse_supply_guard(guard_raw, topology)
+            # #854: the last accepted heartbeat's guard verdict, kept for the
+            # ingress status projection only; never a gate or planning input,
+            # and False on add-on-owned sites and before any heartbeat.
+            state.guard_limited = bool(
+                guard is not None and guard.limiting
+                and v4 is not None and v4.owner == "integration"
+            )
             state.integration_link = IntegrationLink(
                 snapshot, now, False, parsed, topology, readings, guard,
                 readings_reason, guard_reason,
@@ -1236,6 +1442,9 @@ def _integration_app(state: AppState, integration: IntegrationDiscovery) -> Fast
                 authority_epoch=(v4.authority.epoch if v4 and v4.authority
                                  else previous.authority_epoch),
             )
+            if state.activity is not None:
+                state.activity.native_snapshot(v4, now)
+                state.activity.native_export(v4)
             # Planning inputs for the daemon and in-process agent previews (#542). A
             # changed record supersedes the limits any in-flight write was planned
             # under; never an authority change.

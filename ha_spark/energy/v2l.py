@@ -29,7 +29,8 @@ from ha_spark.energy.forecast import load_timezone
 from ha_spark.energy.models import ChargePlan, FlexibilityEvent, align
 from ha_spark.energy.planner import V2L_NEEDED_KWH
 from ha_spark.energy.sources import _to_float, parse_time
-from ha_spark.ha.rest import HomeAssistantRest, notify
+from ha_spark.ha.notices import NoticeKind, send_notice
+from ha_spark.ha.rest import HomeAssistantRest
 from ha_spark.logging import get_logger
 
 log = get_logger(__name__)
@@ -139,6 +140,11 @@ def _minutes_after(now: time, cutoff: time) -> float:
     now_m = now.hour * 60 + now.minute
     cut_m = cutoff.hour * 60 + cutoff.minute
     return float((now_m - cut_m) % (24 * 60))
+
+
+_NOTICE_KINDS: dict[str, NoticeKind] = {
+    "notified_unplug": "v2l_unplug", "notified_plug_in": "v2l_plug_in",
+}
 
 
 def notification_service(settings: Settings) -> str:
@@ -355,7 +361,9 @@ async def run_v2l_needed(
         for stage, day, notice in notices:
             if sent.get(stage) == day or _needed_sent.get((path, stage)) == day:
                 continue
-            await notify(rest, notification_service(settings), notice.title, notice.message)
+            await send_notice(
+                rest, notification_service(settings), notice.title, notice.message, "v2l_needed",
+            )
             # Keep the in-process marker even if the disk write fails.
             sent[stage] = _needed_sent[path, stage] = day
             tmp = path.with_suffix(".json.tmp")
@@ -568,7 +576,7 @@ async def run_v2l_topup(
     ):
         notice = topup_notice(topup, event, now.astimezone(load_timezone(settings.timezone)))
         try:
-            await notify(rest, service, notice.title, notice.message)
+            await send_notice(rest, service, notice.title, notice.message, "v2l_request")
             record.last_sent_kwh = topup.shortfall_kwh
         except Exception:  # noqa: BLE001 - a failed send retries next plan
             log.warning("V2L top-up notify failed", exc_info=True)
@@ -598,7 +606,10 @@ async def run_v2l_tick(
 
         for notice in notifications(session, now, settings):
             try:
-                await notify(rest, notification_service(settings), notice.title, notice.message)
+                await send_notice(
+                    rest, notification_service(settings), notice.title, notice.message,
+                    _NOTICE_KINDS.get(notice.flag, "other"),
+                )
                 setattr(session, notice.flag, True)  # flag only on success
             except Exception:  # noqa: BLE001 - a failed send retries next tick
                 log.warning("V2L notify (%s) failed", notice.flag, exc_info=True)
