@@ -21,9 +21,12 @@ def assert_plan_asks(scope, payload):
         assert "applied" not in words.casefold()
         assert "Asked for at the start of the half-hour" in words
         assert slot["slot_start"][11:16] in words
-        mode = {"authority_unknown": "mode not recorded"}.get(
-            slot["operating_mode"], slot["operating_mode"].capitalize(),
-        )
+        recorded = slot["operating_mode"]
+        if recorded == "authority_unknown" and slot["native_mode"] in {
+            "observe", "protect", "optimise",
+        }:
+            recorded = slot["native_mode"]
+        mode = {"authority_unknown": "mode not recorded"}.get(recorded, recorded.capitalize())
         assert mode in words
         assert ("Nothing was written" in words) == (mode == "Observe")
         assert ("Hold not recorded" in words) == (slot["hold_state"] == "unknown")
@@ -65,6 +68,9 @@ def test_activity_glance_spine_and_filters(browser, preview_origin, width):
         assert "What happened: unavailable" in glance.inner_text()
         summary = glance.inner_text()
         assert ("Half-hour asks: unavailable" in summary) == (scenario == "activity-fresh")
+        soc_status = "unavailable" if scenario == "activity-fresh" else "not recorded"
+        assert f"Overnight plan and actual SoC {soc_status}." in summary
+        assert glance.locator(".activity-soc svg").count() == 0
         assert ("Axle events: unavailable" in summary) == (
             scenario in {"activity-noaxle", "activity-fresh"}
         )

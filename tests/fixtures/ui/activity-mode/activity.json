@@ -22,7 +22,8 @@
       "hold_state": "unknown",
       "import_rate": 0.245,
       "export_rate": 0.15,
-      "event_rate": null
+      "event_rate": null,
+      "native_mode": null
     },
     {
       "slot_start": "2026-01-16T11:00:00+00:00",
@@ -34,7 +35,8 @@
       "hold_state": "not_held",
       "import_rate": 0.245,
       "export_rate": 0.15,
-      "event_rate": null
+      "event_rate": null,
+      "native_mode": null
     },
     {
       "slot_start": "2026-01-16T09:00:00+00:00",
@@ -46,7 +48,8 @@
       "hold_state": "not_held",
       "import_rate": 0.245,
       "export_rate": 0.15,
-      "event_rate": 0.4
+      "event_rate": 0.4,
+      "native_mode": null
     },
     {
       "slot_start": "2026-01-16T08:30:00+00:00",
@@ -58,7 +61,8 @@
       "hold_state": "not_held",
       "import_rate": 0.245,
       "export_rate": 0.15,
-      "event_rate": 0.4
+      "event_rate": 0.4,
+      "native_mode": null
     },
     {
       "slot_start": "2026-01-16T05:00:00+00:00",
@@ -70,7 +74,8 @@
       "hold_state": "held",
       "import_rate": 0.245,
       "export_rate": 0.15,
-      "event_rate": null
+      "event_rate": null,
+      "native_mode": null
     },
     {
       "slot_start": "2026-01-16T04:30:00+00:00",
@@ -82,7 +87,8 @@
       "hold_state": "held",
       "import_rate": 0.075,
       "export_rate": 0.15,
-      "event_rate": null
+      "event_rate": null,
+      "native_mode": null
     },
     {
       "slot_start": "2026-01-16T04:00:00+00:00",
@@ -94,7 +100,8 @@
       "hold_state": "not_held",
       "import_rate": 0.075,
       "export_rate": 0.15,
-      "event_rate": null
+      "event_rate": null,
+      "native_mode": null
     },
     {
       "slot_start": "2026-01-16T03:30:00+00:00",
@@ -106,7 +113,8 @@
       "hold_state": "not_held",
       "import_rate": 0.075,
       "export_rate": 0.15,
-      "event_rate": null
+      "event_rate": null,
+      "native_mode": null
     },
     {
       "slot_start": "2026-01-16T02:30:00+00:00",
@@ -118,7 +126,8 @@
       "hold_state": "held",
       "import_rate": 0.075,
       "export_rate": 0.15,
-      "event_rate": null
+      "event_rate": null,
+      "native_mode": null
     },
     {
       "slot_start": "2026-01-16T02:00:00+00:00",
@@ -130,7 +139,8 @@
       "hold_state": "not_held",
       "import_rate": 0.075,
       "export_rate": 0.15,
-      "event_rate": null
+      "event_rate": null,
+      "native_mode": null
     },
     {
       "slot_start": "2026-01-16T00:30:00+00:00",
@@ -142,7 +152,8 @@
       "hold_state": "not_held",
       "import_rate": 0.075,
       "export_rate": 0.15,
-      "event_rate": null
+      "event_rate": null,
+      "native_mode": null
     }
   ],
   "axle_events": [
@@ -181,6 +192,63 @@
       "to": "protect",
       "requester": "system",
       "seen": false
+    }
+  ],
+  "soc": [
+    {
+      "at": "2026-01-16T00:30:00+00:00",
+      "planned_pct": null,
+      "actual_pct": 31.0
+    },
+    {
+      "at": "2026-01-16T02:00:00+00:00",
+      "planned_pct": null,
+      "actual_pct": 30.8
+    },
+    {
+      "at": "2026-01-16T02:30:00+00:00",
+      "planned_pct": null,
+      "actual_pct": 30.6
+    },
+    {
+      "at": "2026-01-16T03:30:00+00:00",
+      "planned_pct": null,
+      "actual_pct": 30.4
+    },
+    {
+      "at": "2026-01-16T04:00:00+00:00",
+      "planned_pct": null,
+      "actual_pct": 30.2
+    },
+    {
+      "at": "2026-01-16T04:30:00+00:00",
+      "planned_pct": null,
+      "actual_pct": 30.0
+    },
+    {
+      "at": "2026-01-16T05:00:00+00:00",
+      "planned_pct": null,
+      "actual_pct": 29.8
+    },
+    {
+      "at": "2026-01-16T08:30:00+00:00",
+      "planned_pct": null,
+      "actual_pct": 29.6
+    },
+    {
+      "at": "2026-01-16T09:00:00+00:00",
+      "planned_pct": null,
+      "actual_pct": 29.4
+    },
+    {
+      "at": "2026-01-16T11:00:00+00:00",
+      "planned_pct": null,
+      "actual_pct": 29.2
+    },
+    {
+      "at": "2026-01-16T11:30:00+00:00",
+      "planned_pct": null,
+      "actual_pct": 29.0
     }
   ]
 }

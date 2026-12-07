@@ -64,6 +64,12 @@ dialog { max-width: min(36rem, 95vw); background: var(--surface); color: var(--t
 .soc-point { fill: var(--accent); }
 .soc-min { stroke: var(--muted); stroke-dasharray: 3 3; }
 .soc-target { stroke: var(--accent); stroke-dasharray: 6 3; }
+.soc-trace { fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.soc-planned .soc-trace { stroke: var(--accent); stroke-dasharray: 5 4; }
+.soc-planned .soc-trace.is-lone { stroke-dasharray: none; }
+.soc-actual .soc-trace { stroke: var(--text); }
+.soc-planned .soc-dot { fill: var(--accent); }
+.soc-actual .soc-dot { fill: var(--text); }
 .series.solar_raw_kwh { stroke: #ca8a04; stroke-dasharray: 5 3; }
 .series-key.solar_raw_kwh { fill: #ca8a04; }
 .series.solar_measured_kwh { stroke: #ca8a04; }
@@ -427,6 +433,13 @@ dialog { max-width: min(36rem, 95vw); background: var(--surface); color: var(--t
     color: var(--muted);
     font-size: .8rem;
     margin: .2rem 0 .35rem;
+}
+.activity-soc { margin: .85rem 0; }
+.activity-soc svg {
+    display: block;
+    width: 100%;
+    height: 4.5rem;
+    border-block: 1px solid var(--border);
 }
 .activity-counts, .activity-cards, .activity-hour ul { list-style: none; padding: 0; }
 .activity-counts { display: grid; gap: .3rem; margin: .75rem 0 0; }

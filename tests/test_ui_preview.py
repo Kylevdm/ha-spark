@@ -310,9 +310,11 @@ def test_fixture_keys_match_real_routes(
             if name == "activity":
                 for key in ("day", "sources"):
                     assert fixture[key].keys() == real[key].keys(), route
-                for key in ("slots", "axle_events"):
+                for key in ("slots", "axle_events", "soc"):
                     if fixture[key] and real[key]:
                         assert fixture[key][0].keys() == real[key][0].keys(), route
+                for point in fixture["soc"]:
+                    assert point.keys() == {"at", "planned_pct", "actual_pct"}, route
             if name == "plan":
                 assert fixture["timeline"].keys() == real["timeline"].keys()
                 assert fixture["timeline"]["why"].keys() == real["timeline"]["why"].keys()
