@@ -1233,14 +1233,22 @@ def build_app(
 
     @app.get("/api/plan")
     async def get_plan(request: Request) -> dict[str, Any]:
-        """The latest plan as the same sensor payload the daemon would push."""
+        """The latest plan as the same sensor payload the daemon would push.
+
+        The current SoC observation gates the payload exactly as it gates
+        /api/status: a plan computed while trusted is masked at serialisation
+        when the observation has since failed, never by changing the stored
+        plan or run, and an observation that is ok again unmasks it.
+        """
         st = _state_of(request)
         result: dict[str, Any] = {"plan": None, "generated_at": None}
         if st.plan is not None:
             result = {
                 "plan": [
                     {"entity_id": eid, "state": value, "attributes": attrs}
-                    for eid, value, attrs in plan_to_payload(st.plan, st.settings)
+                    for eid, value, attrs in plan_to_payload(
+                        st.plan, st.settings, soc_observation_ok=st.soc_observation_ok,
+                    )
                 ],
                 "generated_at": _iso(st.plan_at),
             }
@@ -1250,8 +1258,16 @@ def build_app(
             else:
                 loaded = load_authority(st.settings)
                 mode = authority_view(loaded.state, known=loaded.status == "known")["mode"]
+            # The projection is the display twin of the observation behind the
+            # flag; its failure wording is the one source /api/status shows.
+            projection = st.soc_projection
             result["timeline"] = (
-                timeline_payload(st.plan_run, mode, datetime.now(UTC))
+                timeline_payload(
+                    st.plan_run, mode, datetime.now(UTC),
+                    soc_observation_ok=st.soc_observation_ok,
+                    observed=(SocMeasurement(projection.status, projection.observed_at)
+                              if projection is not None else None),
+                )
                 if st.plan is not None else None
             )
         return result

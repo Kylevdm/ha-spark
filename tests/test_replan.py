@@ -371,3 +371,58 @@ def test_replan_reason_never_copies_reply_text(tmp_path: Path) -> None:
     assert body["outcome"] == "not_applied"
     assert body["reason"] == _REPLAN_NOT_APPLIED_REASON
     assert "SECRET" not in str(body["reason"])
+
+
+@respx.mock
+async def test_replan_mode_moving_during_the_run_leaves_the_lines_to_decide(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A mode read after the run can call a verified write "nothing was written".
+
+    The site mode moves to Observe while the replan run is in flight (an owner
+    request, or the integration on a native site): the run's own mode is then
+    not safely known, so the reply carries no mode and the lines decide — a
+    verified line is never reported as computed only.
+    """
+    from ha_spark.energy import scheduler
+
+    settings = Settings(
+        ha_url="http://ha.test", ha_token="SECRET", db_path=str(tmp_path / "t.db"),
+        agent_surface="on",
+    )
+    seed_settings(tmp_path, settings=settings)
+    seed_authority(settings, "optimise")
+    respx.get(url__regex=r"http://ha.test/api/.*").mock(return_value=Response(200, json=[]))
+    respx.post(url__regex=r"http://ha.test/api/.*").mock(return_value=Response(200, json=[]))
+    async with running_daemon(settings, tmp_path, monkeypatch) as (state, calls, device, _):
+        # Clear the held state so this replan reaches the device and verifies.
+        monitor = scheduler.SocMonitor.load(settings)
+        monitor.fallback_active = False
+        monitor.recovery_blocked = False
+        device.apply.return_value = [
+            ActionLine("[APPLIED] charge window", ActionOutcome.VERIFIED)
+        ]
+        # The startup tick ran unwrapped; the next run (this replan) flips the
+        # committed mode to Observe before it returns to the tick.
+        original = scheduler.run_once
+
+        async def flip_mode_during_run(s, **kwargs):
+            result = await original(s, **kwargs)
+            store = state.executor.authority
+            store.save(store.state.model_copy(update={"committed_mode": "observe"}))
+            return result
+
+        monkeypatch.setattr(scheduler, "run_once", flip_mode_during_run)
+        app = build_app(state, ingress_peer="proxy")
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, client=("proxy", 1)),
+            base_url="http://local",
+        ) as client:
+            response = await await_result(client.post("/api/replan", json={}, headers={
+                "X-Remote-User-Id": "owner", "X-HA-Spark-Request": "replan",
+            }), "mode-moved replan route reply")
+        assert response.status_code == 200
+        body = response.json()
+        assert body["outcome"] == "applied"
+        assert body["reason"] is None
+        device.apply.assert_awaited()

@@ -345,6 +345,43 @@ def test_applied_is_false_when_authority_is_unknown(tmp_path: Path) -> None:
     assert payload["plan"]["applied"] is False
 
 
+def test_applied_is_false_when_the_authority_save_failed(tmp_path: Path) -> None:
+    # The mode is still the one on disk, but a failed save means the gate
+    # refuses every write: never shown as applied (AppState.agent_mode treats
+    # a failed save as unknown authority).
+    state = charged_state(tmp_path)
+    state.executor = authority_executor({**OBSERVE_VIEW, "mode": "optimise",
+                                       "save_failed": True})
+    payload = get_status(state)
+    assert payload["mode"]["operating_mode"] == "optimise"
+    assert payload["mode"]["authority"]["save_failed"] is True
+    assert payload["plan"]["applied"] is False
+
+
+@pytest.mark.parametrize("owner", ["pending_integration", "pending_addon"])
+def test_applied_is_false_while_the_ownership_handshake_is_pending(
+    tmp_path: Path, owner: str,
+) -> None:
+    # The handshake is not settled, so nothing can be applied whatever the
+    # stored mode says; the same predicate agent_mode uses.
+    state = charged_state(tmp_path)
+    link = native_link(state.settings)
+    state.integration_link = replace(link, v4=replace(link.v4, owner=owner))
+    payload = get_status(state)
+    assert payload["link"]["authority_owner"] == owner
+    assert payload["plan"]["applied"] is False
+
+
+def test_applied_is_false_for_an_unknown_link_owner(tmp_path: Path) -> None:
+    # An owner word outside the settled pair is never read as applied.
+    state = charged_state(tmp_path)
+    link = native_link(state.settings)
+    state.integration_link = replace(link, v4=replace(link.v4, owner="unknown"))
+    payload = get_status(state)
+    assert payload["link"]["authority_owner"] == "unknown"
+    assert payload["plan"]["applied"] is False
+
+
 def test_fallback_causes_are_copied_as_codes(tmp_path: Path) -> None:
     state = charged_state(tmp_path)
     view = {**authority_view(None, known=False), "mode": "optimise",
@@ -388,10 +425,16 @@ def test_status_fixtures_are_self_consistent(scenario: str) -> None:
         assert soc["pct"] is None
         assert link["native_soc_pct"] is None
     if plan is not None:
-        # Nothing is applied only under unknown authority or a link out of touch.
-        expected_applied = status["mode"]["operating_mode"] in ("observe", "protect", "optimise") \
+        # Nothing is applied under unknown authority, a failed authority save, an
+        # unsettled ownership handshake or a link out of touch; the payload rule.
+        authority = status["mode"]["authority"]
+        expected_applied = (
+            status["mode"]["operating_mode"] in ("observe", "protect", "optimise")
+            and authority.get("save_failed") is not True
+            and link["authority_owner"] in ("addon", "integration")
             and not (link["authority_owner"] == "integration"
                      and link["state"] != "connected")
+        )
         assert plan["applied"] is expected_applied
         if plan["fallback"] is not None and "soc_integrity" in plan["fallback"]["causes"]:
             # A SoC-integrity fallback goes with an untrusted reading.

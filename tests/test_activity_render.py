@@ -28,7 +28,9 @@ def assert_plan_asks(scope, payload):
             recorded = slot["native_mode"]
         mode = {"authority_unknown": "mode not recorded"}.get(recorded, recorded.capitalize())
         assert mode in words
-        assert ("Nothing was written" in words) == (mode == "Observe")
+        # The mode is known only at the half-hour's start, so the row claims
+        # only that start, never the whole half-hour.
+        assert ("Nothing was written while in Observe" in words) == (mode == "Observe")
         assert ("Hold not recorded" in words) == (slot["hold_state"] == "unknown")
         assert ("Charge rate not recorded" in words) == (slot["ask"] == "charge_unrecorded")
         if slot["ask"] == "charge_unrecorded":

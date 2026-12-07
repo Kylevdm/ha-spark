@@ -69,7 +69,7 @@ for (const canary of ['private_canary', 'constructor', '__proto__']) {
         ['Other window 23:45–19-07-2026 00:15', 'Accepted 22:00', '£0.40/kWh',
          'Other stop reason']);
 }
-assert.equal(T.nothingWritten, 'Nothing was written');
+assert.equal(T.nothingWritten, 'Nothing was written while in Observe');
 """)
 
 

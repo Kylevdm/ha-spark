@@ -2563,6 +2563,20 @@ async def _run_paired(
                 except Exception:
                     log.warning("Dispatch draw replan check failed")
             if replan:
+                # #639: the mode this run executes under, captured before the run
+                # starts and never inferred from line text. A failed or unknown
+                # read leaves no mode, which the replan route treats as not
+                # Observe, so the lines decide.
+                run_mode: str | None = None
+                if pending is not None:
+                    try:
+                        mode_view = channel.authority_status()
+                        run_mode = (mode_view.get("mode")
+                                    if isinstance(mode_view, dict) else None)
+                    except Exception:  # noqa: BLE001 - a missing mode never fails the tick
+                        log.warning("Replan operating-mode read failed")
+                    if run_mode not in ("observe", "protect", "optimise"):
+                        run_mode = None
                 try:
                     # Recovery never compares against a baseline: the resident
                     # program is the fallback, not any earlier plan.
@@ -2666,19 +2680,19 @@ async def _run_paired(
                         # a trusted measurement (#117 recomputes on recovery).
                         target_w = None
                     if pending is not None:
-                        # #639: the mode this run executed under, read in the same
-                        # tick and never inferred from line text. A failed or
-                        # unknown read leaves no mode, which the replan route
-                        # treats as not Observe, so the lines decide.
-                        run_mode: str | None
+                        # The mode may have moved while the run was in flight (an
+                        # owner request, or the integration on a native site): the
+                        # run's own mode is then not safely known, so the reply
+                        # carries no mode and the lines decide — a verified or
+                        # sent line is never called "nothing was written".
                         try:
                             mode_view = channel.authority_status()
-                            run_mode = (mode_view.get("mode")
-                                        if isinstance(mode_view, dict) else None)
+                            settled = (mode_view.get("mode")
+                                       if isinstance(mode_view, dict) else None)
                         except Exception:  # noqa: BLE001 - a missing mode never fails the tick
                             log.warning("Replan operating-mode read failed")
-                            run_mode = None
-                        if run_mode not in ("observe", "protect", "optimise"):
+                            settled = None
+                        if settled != run_mode:
                             run_mode = None
                         pending.future.set_result(Reply(
                             text=result.text,
