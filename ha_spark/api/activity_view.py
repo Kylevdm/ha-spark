@@ -1,5 +1,9 @@
 """Read-only Activity projection from recorded plan asks, Axle and Activity events.
 
+``slots`` includes the recorded native mode label, when available. ``soc``
+compares overnight plan and trusted actual percentages from the same slot rows,
+oldest first, with nulls for gaps. Learning evidence stays in storage.
+
 ``events`` contains:
 - {at, kind: "mode_change", from, to, requester: cli|ingress|system|unknown, seen: bool}
   Native changes have an unknown requester and are labelled "seen at" the receipt time.
@@ -15,6 +19,7 @@ No session id, sequence, user id, notification title or body.
 from __future__ import annotations
 
 import asyncio
+import math
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Literal
@@ -30,6 +35,7 @@ from ha_spark.energy.readiness_ledger import ReadinessLedger, SlotRecord
 from ha_spark.logging import get_logger
 
 log = get_logger(__name__)
+_NATIVE_MODES = frozenset(("observe", "protect", "optimise", "unknown"))
 _MODES = frozenset(("observe", "protect", "optimise", "authority_unknown"))
 
 
@@ -93,6 +99,8 @@ def slot_payload(row: SlotRecord, tz: ZoneInfo) -> dict[str, JsonValue]:
     return {
         "slot_start": _aware(row.slot_start).astimezone(tz).isoformat(),
         "operating_mode": row.operating_mode if row.operating_mode in _MODES else "other",
+        "native_mode": (row.native_mode if row.native_mode in _NATIVE_MODES
+                        or row.native_mode is None else "unknown"),
         "ask": ask,
         "charge_window_fraction": row.charge_window_fraction,
         "charge_current_a": row.charge_current_a,
@@ -127,6 +135,16 @@ def slot_rows(
     return [slot_payload(row, tz) for row in ordered]
 
 
+def soc_payload(row: SlotRecord, tz: ZoneInfo) -> dict[str, JsonValue]:
+    actual = (100 * row.start_energy_kwh / row.capacity_kwh
+              if row.start_energy_kwh is not None and row.capacity_kwh > 0 else None)
+    return {
+        "at": _aware(row.slot_start).astimezone(tz).isoformat(),
+        "planned_pct": row.overnight_soc_pct,
+        "actual_pct": actual if actual is not None and math.isfinite(actual) else None,
+    }
+
+
 def axle_rows(rows: list[AxleEvent], tz: ZoneInfo) -> list[JsonValue]:
     ordered = sorted(rows, key=lambda row: row.start.astimezone(UTC), reverse=True)
     return [axle_payload(row, tz) for row in ordered]
@@ -135,7 +153,7 @@ def axle_rows(rows: list[AxleEvent], tz: ZoneInfo) -> list[JsonValue]:
 def activity_payload(
     day: date, start: datetime, end: datetime, now: datetime, tz: ZoneInfo,
     slots: list[JsonValue] | None, first: datetime | None, axle: list[JsonValue] | None,
-    events: list[JsonValue] | None,
+    events: list[JsonValue] | None, *, soc: list[JsonValue] | None = None,
 ) -> dict[str, JsonValue]:
     """Assemble the day and independent source states; None means unavailable."""
     local_start, local_end = start.astimezone(tz), end.astimezone(tz)
@@ -154,12 +172,13 @@ def activity_payload(
             "activity": "ok" if events is not None else "unavailable",
         },
         "slots": slots or [], "axle_events": axle or [], "events": events or [],
+        "soc": soc or [],
     }
 
 
 async def read_slots(
     path: str, start: datetime, end: datetime, tz: ZoneInfo,
-) -> tuple[list[JsonValue] | None, datetime | None]:
+) -> tuple[list[JsonValue] | None, datetime | None, list[JsonValue]]:
     try:
         if await asyncio.to_thread(table_present, path, "readiness_slots"):
             ledger = ReadinessLedger(path)
@@ -168,11 +187,12 @@ async def read_slots(
             return (
                 slot_rows(rows, start, end, tz),
                 _aware(first) if first is not None else None,
+                [soc_payload(row, tz) for row in sorted(rows, key=lambda r: _aware(r.slot_start))],
             )
     except Exception:  # noqa: BLE001 - corrupt/unreadable evidence degrades this source only
         pass
     log.warning("Readiness slots read failed")
-    return None, None
+    return None, None, []
 
 
 async def read_axle(
@@ -225,8 +245,8 @@ async def read_events(
 async def read_activity(
     path: str, day: date, start: datetime, end: datetime, now: datetime, tz: ZoneInfo,
 ) -> dict[str, JsonValue]:
-    (slots, first), axle, events = await asyncio.gather(
+    (slots, first, soc), axle, events = await asyncio.gather(
         read_slots(path, start, min(end, now), tz), read_axle(path, start, end, tz),
         read_events(path, start, end, tz),
     )
-    return activity_payload(day, start, end, now, tz, slots, first, axle, events)
+    return activity_payload(day, start, end, now, tz, slots, first, axle, events, soc=soc)

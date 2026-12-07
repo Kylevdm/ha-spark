@@ -200,9 +200,30 @@ def test_render(
                 "G = Gap", "F = Statistics fill", "D = Distributed across missed boundaries",
                 "H = Lower resolution (hourly)", "U = Unpriced half-hour",
             ))
+        if scenario in {"soc-full", "soc-untrusted"} and screen in {"plan", "activity"}:
+            chart = page.locator(".soc-recorded" if screen == "plan" else ".activity-soc svg")
+            expected_runs = 1 if scenario == "soc-full" else 3
+            planned = chart.locator(".soc-planned .soc-trace")
+            actual = chart.locator(".soc-actual .soc-trace")
+            assert planned.count() == actual.count() == expected_runs
+            dash = "line => getComputedStyle(line).strokeDasharray"
+            assert planned.first.evaluate(dash) != "none"
+            assert actual.first.evaluate(dash) == "none"
+            key = page.locator(".soc-key" if screen == "plan" else ".activity-soc figcaption")
+            assert all(label in key.inner_text() for label in ("Overnight plan", "Actual"))
+            assert page.evaluate("document.documentElement.scrollWidth") == width
+            if screen == "plan" and width == 390:
+                page.locator(".chart-scroll").evaluate(
+                    "el => { el.scrollLeft = el.querySelector('.now-marker').x1.baseVal.value "
+                    "- el.clientWidth + 25; }",
+                )
         shot = SHOTS / scenario / f"{screen}-{width}.png"
         shot.parent.mkdir(parents=True, exist_ok=True)
         page.screenshot(path=shot, full_page=True)
+        if scenario == "soc-full" and width == 390 and screen in {"plan", "activity"}:
+            page.emulate_media(color_scheme="dark")
+            page.screenshot(path=shot.with_name(f"{screen}-{width}-dark.png"), full_page=True)
+            page.emulate_media(color_scheme="light")
         if screen == "plan":
             page.get_by_role("button", name="Ledger", exact=True).click()
             ledger = page.locator(".why-ledger")
@@ -223,6 +244,49 @@ def test_render(
     finally:
         context.close()
         assert not errors, "\n".join(errors)
+
+
+@pytest.mark.parametrize("preview_origin", ["soc-full"], indirect=True)
+@pytest.mark.parametrize("failure", ["activity", "history"])
+def test_plan_recorded_soc_and_other_sources_fail_independently(browser, preview_origin, failure):
+    _, origin = preview_origin
+    page = browser.new_page(viewport={"width": 390, "height": 844}, service_workers="block")
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.on("console", lambda msg: errors.append(msg.text)
+            if msg.type == "error" and not msg.text.startswith(
+                "Failed to load resource: the server responded with a status of 500",
+            ) else None)
+    requests = []
+
+    def stub(route):
+        if not route.request.url.startswith(f"{origin}/"):
+            route.abort()
+            return
+        path = urlsplit(route.request.url).path
+        if path == f"/api/{failure}":
+            requests.append(path)
+            route.fulfill(status=500, json={"error": "unavailable"})
+        else:
+            route.continue_()
+
+    try:
+        page.route("**/*", stub)
+        page.clock.set_fixed_time(FIXED_TIME)
+        page.goto(f"{origin}/#/plan", wait_until="networkidle")
+        assert requests == [f"/api/{failure}"]
+        assert page.locator(".carbon-legend").is_visible()
+        if failure == "activity":
+            assert page.get_by_text("Measured solar so far:", exact=False).is_visible()
+            assert page.get_by_text("Overnight plan and actual SoC unavailable.").is_visible()
+            assert page.locator(".soc-recorded").count() == 0
+        else:
+            assert page.get_by_text("History unavailable. Reload to try again.").is_visible()
+            assert page.locator(".soc-key").is_visible()
+            assert page.locator(".soc-recorded .soc-trace").count() == 2
+    finally:
+        page.close()
+    assert not errors, errors
 
 
 @pytest.mark.parametrize("preview_origin", ["base"], indirect=True)

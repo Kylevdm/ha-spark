@@ -24,8 +24,8 @@ TZ = ZoneInfo(TIMEZONE)
 TODAY = FIXED_TIME.astimezone(TZ).date()
 START, END = day_bounds(TODAY, TIMEZONE)
 SLOT_KEYS = {
-    "slot_start", "operating_mode", "ask", "charge_window_fraction", "charge_current_a",
-    "export_kw", "hold_state", "import_rate", "export_rate", "event_rate",
+    "slot_start", "operating_mode", "native_mode", "ask", "charge_window_fraction",
+    "charge_current_a", "export_kw", "hold_state", "import_rate", "export_rate", "event_rate",
 }
 AXLE_KEYS = {"direction", "start", "end", "accepted_at", "committed_kwh", "rate_gbp_kwh",
              "cancelled_at", "stop_reason"}
@@ -163,7 +163,7 @@ async def test_activity_route_respects_each_source_and_never_writes(tmp_path, st
     assert response.headers["Cache-Control"] == "no-store"
     assert inventory(tmp_path, path) == before
     view = response.json()
-    assert set(view) == {"day", "sources", "slots", "axle_events", "events"}
+    assert set(view) == {"day", "sources", "slots", "axle_events", "events", "soc"}
     assert view["day"] == {
         "date": TODAY.isoformat(), "older": "2026-01-15" if slots_ok else None, "newer": None,
         "start": START.astimezone(TZ).isoformat(), "end": END.astimezone(TZ).isoformat(),
@@ -173,6 +173,9 @@ async def test_activity_route_respects_each_source_and_never_writes(tmp_path, st
                                "activity": "unavailable"}
     assert view["events"] == []
     assert len(view["slots"]) == (2 if slots_ok else 0)
+    assert view["soc"] == ([{
+        "at": at.isoformat(), "planned_pct": None, "actual_pct": 30.0,
+    } for at in (START, START + timedelta(hours=1))] if slots_ok else [])
     assert len(view["axle_events"]) == (1 if axle_ok else 0)
     if slots_ok:
         assert [row["slot_start"] for row in view["slots"]] == [
@@ -192,6 +195,38 @@ async def test_activity_route_respects_each_source_and_never_writes(tmp_path, st
     )
     assert sorted(record.getMessage() for record in caplog.records
                   if record.name == "ha_spark.api.activity_view") == sorted(expected_warnings)
+
+
+async def test_soc_uses_only_overnight_and_trusted_energy_at_each_instant(state, caplog):
+    day = date(2025, 10, 26)
+    start, _ = day_bounds(day, TIMEZONE)
+    ledger = ReadinessLedger(state.settings.db_path)
+    evidence = {
+        "planned_soc_pct": 89.123, "planned_soc_issued_at": datetime.fromisoformat("2001-01-01"),
+        "soc_status": "status_canary", "soc_value_pct": 87.123, "forecast_load_kwh": 11.123,
+        "forecast_solar_kwh": 12.123, "planned_purchase_kwh": 13.123,
+    }
+    for minute, energy, capacity, planned, native in (
+        (150, 1e308, 1, 32, "protect"), (120, None, 10, 31, "mode_canary"),
+        (90, 3, 10, 30, "observe"), (60, 3, 0, None, None),
+    ):
+        await ledger.record(slot(start + timedelta(minutes=minute), start_energy_kwh=energy,
+                                 capacity_kwh=capacity, overnight_soc_pct=planned,
+                                 native_mode=native, **evidence))
+    with client_for(state) as client:
+        response = client.get(f"/api/activity?day={day}")
+    view = response.json()
+    assert view["soc"] == [
+        {"at": "2025-10-26T01:00:00+01:00", "planned_pct": None, "actual_pct": None},
+        {"at": "2025-10-26T01:30:00+01:00", "planned_pct": 30, "actual_pct": 30},
+        {"at": "2025-10-26T01:00:00+00:00", "planned_pct": 31, "actual_pct": None},
+        {"at": "2025-10-26T01:30:00+00:00", "planned_pct": 32, "actual_pct": None},
+    ]
+    assert [r["native_mode"] for r in view["slots"]] == ["protect", "unknown", "observe", None]
+    assert all(set(r) == SLOT_KEYS for r in view["slots"])
+    for private in (*evidence, "capacity_kwh", "start_energy_kwh", "1e+308", "mode_canary",
+                    "2001-01-01", *(str(v) for v in evidence.values())):
+        assert private not in response.text + caplog.text
 
 
 async def test_activity_mode_rows_at_day_bounds_and_repeated_hour(state, tmp_path):

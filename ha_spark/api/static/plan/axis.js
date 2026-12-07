@@ -78,7 +78,7 @@ function WhyMarkers({markers, grid, start, end}) {
     });
 }
 
-export function Axis({timeline, selectedLine, history, carbon, markers, anchorView, dates}) {
+export function Axis({timeline, selectedLine, history, carbon, markers, anchorView, dates, recorded}) {
     const [selected, setSelected] = useState(null);
     const scroll = useRef(null);
     const slots = timeline.slots;
@@ -130,7 +130,8 @@ export function Axis({timeline, selectedLine, history, carbon, markers, anchorVi
                     x=${Math.max(xMs(horizon), x(selectedLine.start))} y="35"
                     width=${Math.max(0, Math.min(right, x(selectedLine.end))
                         - Math.max(xMs(horizon), x(selectedLine.start)))} height="640"/>` : null}
-                <${SocLane} timeline=${timeline} x=${x} left=${xMs(horizon)} right=${right} dates=${dates}/>
+                <${SocLane} timeline=${timeline} x=${x} left=${xMs(horizon)} right=${right}
+                    dates=${dates} recorded=${recorded} clock=${clock}/>
                 <${SolarLane} timeline=${timeline} history=${history} x=${x}
                     slotWidth=${slotWidth} left=${left} right=${right}/>
                 <g aria-label="Grid carbon intensity by half-hour">

@@ -21,6 +21,7 @@ def run_node(script):
     prelude = (
         "import assert from 'node:assert/strict';\n"
         f"const activity = await import({json.dumps(MODULE.as_uri())});\n"
+        f"const soc = await import({json.dumps((MODULE.parent / 'plan/soc.js').as_uri())});\n"
     )
     subprocess.run([NODE, "--input-type=module", "-e", prelude + script], check=True, timeout=30,
                    env={**os.environ, "TZ": "America/New_York"})
@@ -195,4 +196,72 @@ assert.equal(autumn.length, 50);
 assert.deepEqual(autumn[2], {tone: 'is-charge', observe: true, marker: false});
 assert.deepEqual(autumn[4], {tone: 'is-hold', observe: false, marker: true});
 assert.deepEqual(autumn[5], {tone: 'is-empty', observe: false, marker: false});
+""")
+
+
+def test_row_mode_is_recorded_only_and_fades_native_observe():
+    payload = json.dumps(fixture_payload("native", "activity"))
+    run_node(f"const payload = {payload};" + """
+const {rowMode, dayCells, modeWords} = activity;
+for (const mode of ['observe', 'protect', 'optimise']) {
+    assert.equal(rowMode({operating_mode: 'authority_unknown', native_mode: mode}), mode);
+    assert.equal(rowMode({operating_mode: 'protect', native_mode: mode}), 'protect');
+}
+for (const mode of ['unknown', null, 'other']) {
+    assert.equal(modeWords(rowMode({operating_mode: 'authority_unknown', native_mode: mode})),
+                 'mode not recorded');
+}
+assert.equal(dayCells(payload).filter(cell => cell.observe).length,
+             payload.slots.filter(slot => slot.native_mode === 'observe').length);
+""")
+
+
+def test_soc_pairing_repeated_hour_and_lone_dot():
+    payload = json.loads((Path(__file__).parent / "fixtures/soc-clocks/activity.json").read_text())
+    run_node(f"const payload = {json.dumps(payload)};" + """
+const {recordedSoc} = soc;
+const start = Date.parse(payload.day.start);
+const end = Date.parse(payload.day.end);
+const fallback = recordedSoc(payload, start, end);
+assert.equal(fallback.status, 'ok');
+assert.equal(fallback.segments.length, 2);
+assert.equal(fallback.segments[0][2].at, '2025-10-26T01:00:00+01:00');
+assert.equal(fallback.segments[1][0].at, '2025-10-26T01:30:00+00:00');
+assert.equal(activity.socStrip(payload).cells, 50);
+assert.equal(activity.socStrip({...payload, day: {
+    start: '2026-03-29T00:00:00+00:00', end: '2026-03-30T00:00:00+01:00',
+}}).cells, 46);
+const lone = {...payload, soc: [
+    {...payload.soc[0], actual_pct: '30'}, {...payload.soc[1], planned_pct: Infinity},
+    payload.soc[2], {...payload.soc[3], actual_pct: NaN}, payload.soc[4],
+]};
+const strip = activity.socStrip(lone);
+assert.equal(strip.last.at, '2025-10-26T01:00:00+01:00');
+assert.deepEqual(strip.traces.map(t => t.paths.map(p => p.lone)), [[true], [true]]);
+assert.match(strip.traces[0].paths[0].d, /^M2.5 (.*) L2.5 \\1$/);
+const complete = {...payload, soc: [...payload.soc].reverse().map(p => ({...p, actual_pct: 30}))};
+const joined = recordedSoc(complete, start, end);
+assert.equal(joined.segments.length, 1);
+assert.equal(joined.segments[0][4].epoch - joined.segments[0][2].epoch, 3600000);
+""")
+
+
+def test_today_soc_day_sources_and_loading_are_independent():
+    payload = json.dumps(fixture_payload("soc-full", "activity"))
+    run_node(f"const payload = {payload};" + """
+const {todaySoc} = soc;
+const timeline = {today_start: '2026-01-16T01:00:00+01:00',
+                  horizon_start: '2026-01-16T12:00:00+00:00', now: '2026-01-16T11:00:00+00:00'};
+assert.equal(todaySoc(null, false, timeline), null);
+assert.equal(todaySoc(null, true, timeline).status, 'unavailable');
+assert.equal(todaySoc(payload, false, {...timeline, today_start: timeline.now}), null);
+assert.equal(todaySoc({...payload, sources: {}}, false, timeline).status, 'unavailable');
+assert.equal(todaySoc({...payload, soc: []}, false, timeline).status, 'not recorded');
+const recorded = todaySoc(payload, false, timeline);
+assert.equal(recorded.status, 'ok');
+assert.equal(recorded.segments.length, 1);
+assert.equal(recorded.segments[0].length, 23);
+assert.equal(recorded.segments[0].at(-1).at, timeline.now);
+assert.equal(activity.socStrip(payload).last.at, '2026-01-16T11:30:00+00:00');
+assert.equal(activity.socStrip(payload).gap, 10);
 """)
