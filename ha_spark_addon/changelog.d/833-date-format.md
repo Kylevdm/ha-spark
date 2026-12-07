@@ -1,1 +1,0 @@
-- Added an owner-selectable Date format in ingress Settings, applied across all screens (#833).

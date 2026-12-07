@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.48.0
+
+- **Replan says what happened (#639).** The Plan screen's Replan button now shows a result card: applied and read back, computed only (in Observe, so nothing was written), combined with a request already queued, still pending (reload the plan rather than pressing again), or not applied, with the reason in words. The card stays until you dismiss it or replan again. What a replan may write hasn't changed.
+- **Choose how dates are shown (#833).** A new **Date format** in Settings applies to every screen. The default is `16-01-2026`.
+- **Saving a display setting keeps the current plan (#833).** Saving the carbon region used to drop the plan, which paused battery holds until the next half-hour on sites where the add-on controls the inverter. Saving the carbon region, or the new date format and activity retention, now leaves the plan and holds alone.
+- **Plainer wording and a phone menu (#852).** The operating mode, mode changes and fallback charging reasons are in plain words on every screen, and phones get a menu across the top. The Plan chart drops its empty V2L lane, and the Statistics chart explains its data markers.
+- **Why this plan (#853).** The Plan screen explains why the plan was chosen, including limits, reserves and when the battery is forecast to reach minimum SoC. It labels costs as a forecast, and hides SoC-derived figures while the reading isn't trusted. The CLI, chat and read-only API use the same new wording.
+- **A new Home screen (#854).** The app now opens on Home: what ha-spark is doing now and next, the battery's SoC or why it isn't trusted, the integration link on integration-owned sites, and any read-only device with its reason. It refreshes every minute while the tab is visible, greys the plan when nothing is being applied, and never shows a failed status read as current.
+- **Timeline and Ledger views (#855).** Under Why this plan, Timeline links numbered chart markers to their reasons, with times on the household clock. Ledger shows which limits the plan used and why; on phones its chart opens at the current half-hour.
+- **A readable Mode screen (#856).** Operating mode, transitions, holds and fallback charging are explained in plain words. You can end an export supervision with a button and a confirmation, without typing its id.
+- **Battery savings on Home (#857).** See Battery savings and coverage for this week, this month and since the energy ledger began, with estimated Axle earnings and what free sessions were worth. Figures update each half-hour, or sooner after a statistics repair.
+- **A new Activity screen (#858).** See by day what the plan asked for each half-hour, and Axle events. Asks are the plan's intent, not proof of a device write, and any records that can't be read say so.
+- **Activity lists mode changes (#859).** It shows who asked for each change; on integration-owned sites, it shows when the add-on saw it. Recorded events are kept indefinitely unless you set `activity_retention`, for example `90d`.
+- **Activity lists exports, commands and notifications (#860).** It shows export windows, command results and when notifications were sent. Notification titles and messages are not stored.
+- **Compare the overnight plan with what the battery did (#861).** Plan and Activity show the overnight plan's SoC against trusted readings, starting the midnight after you update. Half-hours without both are left blank. On integration-owned sites, Activity's half-hours also show the operating mode when it was recorded.
+- **Upgrading:** update the add-on and the companion integration in either order. Apart from its version number, the integration hasn't changed.
+
 ## 0.47.1
 
 - **The first settings save after upgrading no longer copies the retired agent token into the settings rollback copy (#843).** A pre-0.47 pair still holding `agent_api_token` or `agent_exposure` used to be hard-linked into `ha_spark_config.json.prev` and `ha_spark_secrets.json.prev` unchanged. The rollback copies are now written without those keys, keeping every other setting, secret and the previous revision, so crash recovery from them still works.
