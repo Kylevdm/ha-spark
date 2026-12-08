@@ -197,3 +197,111 @@ dialog { max-width: min(36rem, 95vw); background: var(--surface); color: var(--t
 .why-reasons summary::marker { color: var(--accent); }
 .why-reasons > div { padding: 0 1rem .85rem; overflow-wrap: anywhere; }
 .why-reasons li + li { margin-top: .35rem; }
+
+/* #855 throwaway: Answer, Timeline and Ledger views behind one toggle. */
+.why-heading-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: .5rem 1rem;
+    margin-bottom: .45rem;
+}
+.why-heading-row h2 { margin: 0; }
+.why-toggle { display: flex; gap: .25rem; }
+.why-toggle button {
+    margin: 0;
+    padding: .35rem .7rem;
+    color: var(--text);
+    background: var(--background);
+    border: 1px solid var(--border);
+    border-radius: .35rem;
+}
+.why-toggle button[aria-pressed="true"] {
+    border-color: var(--accent);
+    background: var(--surface);
+    font-weight: 700;
+}
+.why-view { margin-top: .75rem; }
+.why-chart { width: 100%; overflow: hidden; }
+.why-chart svg {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    font: 12px system-ui, sans-serif;
+}
+.chart-axis, .chart-label { fill: var(--muted); font-size: 10px; }
+.chart-grid { stroke: var(--border); stroke-width: 1; }
+.soc-floor { stroke: var(--muted); stroke-dasharray: 3 3; }
+.why-chart-marker { cursor: pointer; }
+.why-marker-line { stroke: var(--accent); stroke-width: 1; stroke-dasharray: 2 3; opacity: .55; }
+.why-marker-badge { fill: var(--surface); stroke: var(--accent); stroke-width: 1.5; }
+.why-marker-number { fill: var(--text); font-size: 10px; font-weight: 700; }
+.why-chart-marker.is-selected .why-marker-badge { fill: var(--accent); }
+.why-chart-marker.is-selected .why-marker-number { fill: var(--surface); }
+.why-marker-list {
+    display: grid;
+    gap: .35rem;
+    margin: .75rem 0 0;
+    padding: 0;
+    list-style: none;
+}
+.why-marker-list button {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: .35rem .6rem;
+    width: 100%;
+    margin: 0;
+    text-align: start;
+    color: var(--text);
+    background: var(--background);
+    border: 1px solid var(--border);
+    border-radius: .4rem;
+}
+.why-marker-list button[aria-pressed="true"] {
+    border-color: var(--accent);
+    box-shadow: inset .2rem 0 0 var(--accent);
+}
+.why-marker-num {
+    display: inline-grid;
+    place-items: center;
+    min-width: 1.35rem;
+    height: 1.35rem;
+    border-radius: 999px;
+    border: 1px solid var(--accent);
+    background: var(--surface);
+    font-size: .8rem;
+    font-weight: 700;
+}
+.why-marker-list button[aria-pressed="true"] .why-marker-num {
+    color: var(--surface);
+    background: var(--accent);
+}
+.why-marker-label { font-size: .85rem; font-weight: 600; }
+.why-marker-time { color: var(--muted); font-size: .8rem; }
+.why-marker-sentence { flex: 1 1 100%; }
+.why-ledger { display: grid; gap: 1rem; }
+.why-ledger-chart { min-width: 0; }
+.why-ledger-rows { display: grid; gap: 0; margin: 0; border-top: 1px solid var(--border); }
+.why-ledger-row {
+    display: grid;
+    gap: .15rem;
+    padding: .6rem 0;
+    border-bottom: 1px solid var(--border);
+}
+.why-ledger-row dt { color: var(--muted); font-size: .85rem; font-weight: 600; }
+.why-ledger-row dd { margin: 0; overflow-wrap: anywhere; }
+@media (min-width: 64rem) {
+    .why-ledger {
+        grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+        align-items: start;
+    }
+    .why-ledger-rows { border-top: 0; }
+}
+.chart-marker { cursor: pointer; }
+.chart-marker-line { stroke: var(--accent); stroke-dasharray: 2 3; opacity: .5; }
+.chart-marker-badge { fill: var(--surface); stroke: var(--accent); stroke-width: 1.5; }
+.chart-marker-number { fill: var(--text); font-size: 10px; font-weight: 700; }
+.chart-marker.is-selected .chart-marker-badge { fill: var(--accent); }
+.chart-marker.is-selected .chart-marker-number { fill: var(--surface); }

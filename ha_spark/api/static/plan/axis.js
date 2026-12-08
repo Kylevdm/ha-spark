@@ -38,7 +38,8 @@ export function SlotGridLines({grid, labels, top, bottom, labelY}) {
     });
 }
 
-export function Axis({timeline, selectedLine, history, carbon}) {
+export function Axis({timeline, selectedLine, history, carbon, annotations = [],
+    selectedAnnotation = null, selectAnnotation = null}) {
     const [selected, setSelected] = useState(null);
     const slots = timeline.slots;
     if (!slots?.length) return null;
@@ -53,6 +54,7 @@ export function Axis({timeline, selectedLine, history, carbon}) {
         .map(slot => [Date.parse(slot.start), slot.start]));
     const rows = new Map((carbon?.rows ?? []).map(row => [Date.parse(row.start), row]));
     const endsAt = carbon?.ends_at ? Date.parse(carbon.ends_at) : null;
+    const currentHalfHour = Math.floor(Date.parse(timeline.now) / duration) * duration;
     const detail = selected == null ? null : slots[selected];
     const soc = detail ? timeline.soc?.find(point =>
         Date.parse(point.at) === Date.parse(detail.start))?.soc_pct : null;
@@ -90,6 +92,21 @@ export function Axis({timeline, selectedLine, history, carbon}) {
                 </g>
                 <${ActionLanes} timeline=${timeline} x=${x} slotWidth=${slotWidth}
                     left=${left} right=${right}/>
+                ${annotations.map((annotation, index) => {
+                    const at = Date.parse(annotation.at);
+                    if (at < start || at > end) return null;
+                    const mx = xMs(at);
+                    return html`<g key=${`${annotation.at}-${index}`}
+                        class=${`chart-marker${selectedAnnotation === index ? " is-selected" : ""}`}
+                        onClick=${selectAnnotation ? () => selectAnnotation(index) : null}>
+                        <line class="chart-marker-line" x1=${mx} x2=${mx} y1="35" y2="675"/>
+                        <circle class="chart-marker-badge" cx=${mx} cy="26" r="8"/>
+                        <text class="chart-marker-number" x=${mx} y="29"
+                            text-anchor="middle">${index + 1}</text>
+                    </g>`;
+                })}
+                <line class="current-slot-anchor" x1=${xMs(currentHalfHour)}
+                    x2=${xMs(currentHalfHour)} y1="0" y2="0"/>
                 <line class="now-marker" x1=${x(timeline.now)} x2=${x(timeline.now)} y1="24" y2="675"/>
                 <text class="now-label" x=${x(timeline.now)} y="18">now</text>
                 ${slots.map((slot, i) => html`<rect key=${slot.start}

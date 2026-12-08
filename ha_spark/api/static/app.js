@@ -4,7 +4,7 @@ import {HeaderStatus} from "./header.js";
 import {mountMode} from "./mode.js";
 import {Controls, OutcomeCard} from "./plan/controls.js";
 import {PlanParts} from "./plan/registry.js";
-import {PlanForecast, WhyAnswer, WhyReasons} from "./plan/why.js";
+import {PlanForecast, WhyViews} from "./plan/why.js";
 import {SettingsScreen} from "./settings.js";
 import {Statistics} from "./statistics.js";
 
@@ -29,6 +29,11 @@ function Plan({health}) {
     // #639: the replan outcome lives here, not in Controls, so the plan
     // reload after a replan (which unmounts Controls) never loses it.
     const [outcome, setOutcome] = useState(null);
+    // #855 throwaway: the view and its selected marker are local, so toggling
+    // views never refetches the plan. Answer stays the default.
+    const [whyView, setWhyView] = useState("answer");
+    const [selectedAnnotation, setSelectedAnnotation] = useState(0);
+    const proto = new URLSearchParams(location.search).get("proto") === "B" ? "B" : "A";
     const repair = health.configuration?.status === "configuration_repair";
     useEffect(() => {
         if (repair || health.daemon !== "running") return;
@@ -75,11 +80,17 @@ function Plan({health}) {
         <h1>Plan</h1>
         <${Controls} health=${health} reload=${() => setReloadCount(reloadCount + 1)}
             outcome=${outcome} onOutcome=${setOutcome}/>
-        <${WhyAnswer} headline=${headline} why=${why}/>
+        <${WhyViews} headline=${headline} why=${why} timeline=${timeline}
+            view=${whyView} setView=${setWhyView}
+            selected=${selectedAnnotation} select=${setSelectedAnnotation}
+            variant=${proto}/>
         <p>Computed at <time datetime=${payload.generated_at}>${payload.generated_at}</time></p>
-        <${PlanParts} health=${health} timeline=${timeline}/>
+        <${PlanParts} health=${health} timeline=${timeline}
+            annotations=${proto === "B" && whyView === "timeline" ? why.annotations : []}
+            selectedAnnotation=${selectedAnnotation}
+            selectAnnotation=${setSelectedAnnotation}
+            scrollToNow=${proto === "B" && whyView === "timeline"}/>
         <${PlanForecast} costs=${costs} why=${why}/>
-        <${WhyReasons} why=${why}/>
     </section>`;
 }
 
