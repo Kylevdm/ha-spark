@@ -97,7 +97,13 @@ from ha_spark.energy.activity import ActivityRecorder
 from ha_spark.energy.axle_events import AxleEvent, window_evidence
 from ha_spark.energy.carbon import carbon_payload
 from ha_spark.energy.db_path import table_present
-from ha_spark.energy.energy_ledger import EnergyLedger, LedgerSlot
+from ha_spark.energy.derived_base_load import ComponentSpec
+from ha_spark.energy.energy_ledger import (
+    EnergyLedger,
+    LedgerSlot,
+    _configured_components,
+    missing_ledger_components,
+)
 from ha_spark.energy.forecast import load_timezone
 from ha_spark.energy.ledger_repair import claim_repair, last_repair, run_ledger_repair
 from ha_spark.energy.models import ChargePlan, ExportIntent
@@ -194,7 +200,9 @@ _REPAIR_ROUTES = frozenset({
 })
 
 
-_SavingsCacheKey = tuple[datetime, tuple[datetime, datetime | None] | None, str, str]
+_SavingsCacheKey = tuple[
+    datetime, tuple[datetime, datetime | None] | None, str, str, dict[str, ComponentSpec],
+]
 
 
 class AppState:
@@ -744,7 +752,8 @@ def build_app(
                 repair = await last_repair(settings.db_path)
                 # Invalidate on both claim and completion, even within one half-hour.
                 repair_key = (repair.started_at, repair.finished_at) if repair is not None else None
-                key = (slot_start(now), repair_key, settings.db_path, settings.timezone)
+                key = (slot_start(now), repair_key, settings.db_path, settings.timezone,
+                       _configured_components(settings))
 
                 def cached_response() -> Response | None:
                     cached = st.savings_cache
@@ -782,7 +791,10 @@ def build_app(
                             ranges.append(await asyncio.to_thread(
                                 savings_range, period, rows, start, end, tz, events, event_rows,
                             ))
-                        response = JSONResponse({"ranges": ranges, "ledger": "ok"}, headers=headers)
+                        response = JSONResponse({
+                            "ranges": ranges, "ledger": "ok",
+                            "missing_components": await missing_ledger_components(settings, now),
+                        }, headers=headers)
                         st.savings_cache = key, bytes(response.body)
                         return response
             except Exception:  # noqa: BLE001 - fail closed without exposing stored evidence
@@ -790,6 +802,7 @@ def build_app(
             log.warning("Savings read failed")
             return JSONResponse({
                 "ranges": [empty_range(period) for period in PERIODS], "ledger": "unavailable",
+                "missing_components": [],
             }, headers=headers)
 
         @app.get("/api/mode")

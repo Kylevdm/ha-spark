@@ -34,5 +34,6 @@
       "coverage_pct": 96.8
     }
   ],
-  "ledger": "ok"
+  "ledger": "ok",
+  "missing_components": []
 }

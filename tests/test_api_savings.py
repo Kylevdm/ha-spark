@@ -3,11 +3,13 @@
 import asyncio
 import sqlite3
 from contextlib import closing
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 from unittest.mock import patch
 
 import httpx
 import pytest
+import respx
 from fastapi.testclient import TestClient
 
 from ha_spark.api import server
@@ -15,7 +17,8 @@ from ha_spark.api.server import AppState, build_app
 from ha_spark.energy.axle_events import AxleEvent, AxleEventStore
 from ha_spark.energy.energy_ledger import ComponentFlow, EnergyLedger
 from ha_spark.energy.ledger_repair import _finish_repair, claim_repair
-from ha_spark.energy.readiness_measurements import HALF_HOUR
+from ha_spark.energy.slot_measurements import HALF_HOUR, day_bounds
+from ha_spark.health import Status, check_ledger_components
 from tests.test_owner_mode import settings_at
 from tests.test_savings_view import priced_passes as priced_passes
 from tests.test_stats_cost import happy_hour, row
@@ -50,12 +53,13 @@ def make_ledger(path):
         db.execute("CREATE TABLE energy_ledger_slots (slot_start TEXT PRIMARY KEY, payload TEXT)")
 
 
-def check_shape(response, ledger):
+def check_shape(response, ledger, *, missing=()):
     assert response.status_code == 200
     assert response.headers["Cache-Control"] == "no-store"
     result = response.json()
-    assert result.keys() == {"ledger", "ranges"}
+    assert result.keys() == {"ledger", "ranges", "missing_components"}
     assert result["ledger"] == ledger
+    assert result["missing_components"] == list(missing)
     assert [entry["range"] for entry in result["ranges"]] == ["week", "month", "all"]
     for entry in result["ranges"]:
         assert entry.keys() == NULLS.keys() | {"range"}
@@ -251,12 +255,13 @@ def test_savings_unavailable_is_not_cached(state):
         check_shape(client.get("/api/savings"), "ok")
 
 
-@pytest.mark.parametrize("setting", ["db_path", "timezone"])
+@pytest.mark.parametrize("setting", ["db_path", "timezone", "derive_solar_generation_entity"])
 def test_savings_cache_invalidated_by_settings(state, tmp_path, first_slot_reads, setting):
     make_ledger(state.settings.db_path)
     other_db = str(tmp_path / "other.sqlite")
     make_ledger(other_db)
-    value = other_db if setting == "db_path" else "UTC"
+    value = {"db_path": other_db, "timezone": "UTC",
+             "derive_solar_generation_entity": "sensor.replacement"}[setting]
     with client_for(state) as client:
         check_shape(client.get("/api/savings"), "ok")
         state.settings = state.settings.model_copy(update={setting: value})
@@ -276,3 +281,105 @@ def test_savings_failure_preserves_cached_entry_for_another_key(state, tmp_path,
         state.settings = settings
         assert check_shape(client.get("/api/savings"), "ok") == first
     assert first_slot_reads.call_count == 1
+
+
+def store_slots(path, rows):
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executemany("INSERT OR REPLACE INTO energy_ledger_slots VALUES (?, ?)",
+                       [(r.slot_start.isoformat(), r.model_dump_json()) for r in rows])
+
+
+def ledger_bytes(path):
+    return path.read_bytes() if path.exists() else None
+
+
+@pytest.mark.parametrize(("day", "count"), [
+    (date(2026, 1, 20), 48), (date(2026, 3, 29), 46), (date(2026, 10, 25), 50),
+])
+async def test_missing_sensor_on_a_complete_local_day(state, monkeypatch, day, count):
+    entities = {"derive_solar_generation_entity": "sensor.solar_canary",
+                "v2l_power_entity": "sensor.v2l_canary"}
+    state.settings = state.settings.model_copy(update=entities)
+    start, end = day_bounds(day, state.settings.timezone)
+    assert (end - start) // HALF_HOUR == count
+    due = end + timedelta(hours=2)
+    path = Path(state.settings.db_path)
+    make_ledger(path)
+    rows = [row(start + i * HALF_HOUR, solar=None) for i in range(count)]
+    store_slots(path, rows)
+
+    # Even a whole day of gaps is ignored before its fill has had a chance.
+    early = await check_ledger_components(state.settings, due - timedelta(seconds=1))
+    assert early.status is Status.OK
+    monkeypatch.setitem(globals(), "NOW", due)
+    original = await asyncio.to_thread(path.read_bytes)
+    with respx.mock(assert_all_called=False) as ha, client_for(state) as client:
+        response = client.get("/api/savings")
+        check_shape(response, "ok", missing=("solar_generation", "v2l"))
+        assert ha.calls.call_count == 0
+    assert await asyncio.to_thread(path.read_bytes) == original
+    for private in (*entities, *entities.values()):
+        assert private not in response.text
+
+    warning = await check_ledger_components(state.settings, due)
+    assert warning.name == "Ledger sensors"
+    assert warning.status is Status.WARN
+    for field, entity in entities.items():
+        assert f"{field} ({entity})" in warning.detail
+    assert "Statistics and savings" in warning.detail and "about 10 days" in warning.detail
+
+    # The only values in the whole day, even when zero, clear both warnings.
+    rows[-1].components["solar_generation"] = ComponentFlow(kwh=0, provenance="statistics_fill")
+    rows[-1].components["v2l"] = ComponentFlow(kwh=0, provenance="boundary")
+    store_slots(path, rows[-1:])
+    monkeypatch.setitem(globals(), "NOW", due + HALF_HOUR)
+    with client_for(state) as client:
+        check_shape(client.get("/api/savings"), "ok")
+    cleared = await check_ledger_components(state.settings, due + HALF_HOUR)
+    assert cleared.name == "Ledger sensors"
+    assert cleared.status is Status.OK
+
+
+async def test_before_fill_due_checks_day_before_yesterday(state, monkeypatch):
+    state.settings = state.settings.model_copy(
+        update={"derive_solar_generation_entity": "sensor.pv"},
+    )
+    day = date(2026, 1, 19)
+    start, end = day_bounds(day, state.settings.timezone)
+    _, yesterday_end = day_bounds(day + timedelta(days=1), state.settings.timezone)
+    now = yesterday_end + timedelta(hours=1)
+    monkeypatch.setitem(globals(), "NOW", now)
+    path = state.settings.db_path
+    make_ledger(path)
+    # Yesterday has a value; the day before (the day being checked) does not.
+    rows = [row(start + i * HALF_HOUR, solar=None) for i in range(48)]
+    store_slots(path, [*rows, row(end, solar=0)])
+    with client_for(state) as client:
+        check_shape(client.get("/api/savings"), "ok", missing=("solar_generation",))
+    warning = await check_ledger_components(state.settings, now)
+    assert warning.status is Status.WARN
+    assert "derive_solar_generation_entity (sensor.pv)" in warning.detail
+
+
+@pytest.mark.parametrize("coverage", ["no_file", "no_table", "empty", "partial", "unreadable"])
+async def test_no_missing_sensor_warning_without_a_readable_full_day(state, coverage):
+    settings = state.settings.model_copy(update={"derive_solar_generation_entity": "sensor.pv"})
+    path = Path(settings.db_path)
+    start, end = day_bounds(date(2026, 1, 20), settings.timezone)
+    if coverage == "no_table":
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("CREATE TABLE unrelated (value INT)")
+    elif coverage != "no_file":
+        make_ledger(path)
+    if coverage == "partial":
+        # A row immediately outside the day cannot make up for a gap inside it.
+        store_slots(path, [row(start + i * HALF_HOUR, solar=None) for i in range(1, 49)])
+    if coverage == "unreadable":
+        store_slots(path, [row(start + i * HALF_HOUR, solar=None) for i in range(48)])
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("UPDATE energy_ledger_slots SET payload = ? WHERE slot_start = ?",
+                       ("invalid row", start.isoformat()))
+    before = await asyncio.to_thread(ledger_bytes, path)
+    result = await check_ledger_components(settings, end + timedelta(hours=2))
+    assert result.status is Status.OK
+    assert await asyncio.to_thread(ledger_bytes, path) == before
