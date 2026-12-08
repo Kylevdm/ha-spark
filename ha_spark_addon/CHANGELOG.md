@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.48.1
+
+- **Home Assistant hides plan figures when the battery reading can't be trusted (#850).** The current and next actions still show, but their reasons no longer quote figures from the plan.
+- **Battery holds no longer carry your inverter's switch entity id to the web app (#863).** The Mode, Home and health screens still show each hold's cause, end and confirmation; the entity id now stays in the add-on's own store, where releasing the hold needs it.
+- **Home warns when a sensor records nothing all day (#865).** Look below Battery savings for the sensor name, or run `ha-spark health` to find its Home Assistant entity. Missing readings can leave statistics and savings incomplete, and history can be refilled for about ten days.
+- **The "Daytime charge window not cleared" repair no longer gets stuck (#866).** A brief loss of contact with the inverter no longer raises it when no daytime window was set, and a standing one goes once the slot is confirmed zero.
+- **A finished export is no longer reported as aborted (#867).** A failed routine check of the inverter was logged against the last export, even one cleared days earlier, which could mark it as aborted and send a false alert.
+
 ## 0.48.0
 
 - **Replan says what happened (#639).** The Plan screen's Replan button now shows a result card: applied and read back, computed only (in Observe, so nothing was written), combined with a request already queued, still pending (reload the plan rather than pressing again), or not applied, with the reason in words. The card stays until you dismiss it or replan again. What a replan may write hasn't changed.
