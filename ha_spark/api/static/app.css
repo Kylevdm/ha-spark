@@ -52,6 +52,45 @@ dialog { max-width: min(36rem, 95vw); background: var(--surface); color: var(--t
 .plan-warnings { padding-inline-start: 1.5rem; }
 .plan-lines button { text-align: start; color: var(--text); background: var(--surface); }
 .plan-lines button[aria-pressed="true"] { border-color: var(--accent); }
+.plan-controls { display: flex; flex-wrap: wrap; align-items: flex-start; gap: .4rem 1rem; }
+.plan-controls > button { margin: 0; }
+.plan-outcome-line { flex: 1 1 20rem; margin: .4rem 0; font-size: .95rem; }
+.plan-outcome-line strong { display: inline; }
+.plan-outcome-line.is-applied strong { color: var(--accent); }
+.plan-outcome-line.is-computed strong { color: #a16207; }
+.plan-outcome-line.is-refused strong, .plan-outcome-line.is-unavailable strong { color: #dc2626; }
+.plan-outcome-line.is-combined strong { color: #7c3aed; }
+.plan-outcome-line.is-pending strong, .plan-outcome-line.is-muted strong { color: var(--muted); }
+.plan-outcome-card {
+    flex: 1 1 100%;
+    max-width: 44rem;
+    display: grid;
+    gap: .25rem;
+    margin: .2rem 0 .8rem;
+    padding: .7rem .9rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-inline-start: .3rem solid var(--muted);
+    border-radius: .35rem;
+    font-size: .92rem;
+}
+.plan-outcome-card.is-applied { border-inline-start-color: var(--accent); }
+.plan-outcome-card.is-computed { border-inline-start-color: #ca8a04; }
+.plan-outcome-card.is-refused, .plan-outcome-card.is-unavailable { border-inline-start-color: #dc2626; }
+.plan-outcome-card.is-combined { border-inline-start-color: #a879df; }
+.plan-outcome-card.is-pending, .plan-outcome-card.is-muted { border-inline-start-color: var(--muted); }
+.plan-outcome-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; }
+.plan-outcome-dismiss {
+    margin: 0;
+    padding: .15rem .45rem;
+    font-size: .8rem;
+    color: var(--muted);
+    background: transparent;
+    border: 1px solid var(--border);
+    border-radius: .3rem;
+}
+.plan-outcome-time { color: var(--muted); font-size: .85rem; white-space: nowrap; }
+.plan-outcome-line .plan-outcome-time { margin-inline-start: .35rem; }
 .line-span { fill: var(--accent); fill-opacity: .18; pointer-events: none; }
 .chart-scroll { overflow-x: auto; border: 1px solid var(--border); background: var(--surface); }
 .chart-scroll svg { display: block; font: 12px system-ui, sans-serif; }
@@ -105,9 +144,23 @@ dialog { max-width: min(36rem, 95vw); background: var(--surface); color: var(--t
 .stats-metrics dt { color: var(--muted); }
 .stats-series { stroke: var(--accent); }
 .stats-bar { fill: var(--accent); }
-@media (max-width: 40rem) {
+@media (max-width: 48rem) {
+    /* Below 48rem the side rail becomes a compact top menu strip. */
+    .shell { display: block; }
+    nav {
+        width: auto;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0 .15rem;
+        padding: .35rem .6rem;
+        border-bottom: 1px solid var(--border);
+    }
+    nav strong { padding: .45rem .3rem; }
+    nav a { padding: .45rem .4rem; }
     nav a[href="#/statistics"] { overflow-wrap: anywhere; }
-    nav { width: 5rem; padding: .5rem; }
-    nav strong { font-size: .8rem; }
-    header, main { padding: 1rem; }
+    nav a[aria-current="page"] { border-inline-start: 0; border-bottom: .2rem solid var(--accent); }
+    header, main { padding: .75rem; }
+    .plan-controls { gap: .5rem; }
+    .plan-outcome-line, .plan-outcome-card { flex-basis: 100%; max-width: none; }
 }

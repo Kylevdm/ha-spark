@@ -25,7 +25,10 @@ function Plan({health}) {
     const [payload, setPayload] = useState(null);
     const [failed, setFailed] = useState(false);
     const [reloadCount, setReloadCount] = useState(0);
+    // The outcome lives here so the plan reload can unmount Controls without losing it.
+    const [outcome, setOutcome] = useState(null);
     const repair = health.configuration?.status === "configuration_repair";
+    const reload = () => setReloadCount(count => count + 1);
     useEffect(() => {
         if (repair || health.daemon !== "running") return;
         let active = true;
@@ -50,19 +53,22 @@ function Plan({health}) {
     }
     if (health.daemon !== "running") {
         return html`<section><h1>Plan</h1><p>daemon not running</p>
-            <${Controls} health=${health} reload=${() => setReloadCount(reloadCount + 1)}/>
+            <${Controls} health=${health} reload=${reload} outcome=${outcome}
+                onOutcome=${setOutcome}/>
         </section>`;
     }
     if (failed) return html`<section><h1>Plan</h1><p>Plan unavailable. Reload to try again.</p></section>`;
     if (!payload) return html`<section><h1>Plan</h1><p>Loading plan…</p></section>`;
     const timeline = payload.timeline;
     if (!timeline) return html`<section><h1>Plan</h1><p>no plan yet</p>
-        <${Controls} health=${health} reload=${() => setReloadCount(reloadCount + 1)}/>
+        <${Controls} health=${health} reload=${reload} outcome=${outcome}
+            onOutcome=${setOutcome}/>
         <${PlanParts} health=${health} timeline=${null}/></section>`;
     const {headline, costs} = timeline;
     return html`<section>
         <h1>Plan</h1>
-        <${Controls} health=${health} reload=${() => setReloadCount(reloadCount + 1)}/>
+        <${Controls} health=${health} reload=${reload} outcome=${outcome}
+            onOutcome=${setOutcome}/>
         <p>Computed at <time datetime=${payload.generated_at}>${payload.generated_at}</time></p>
         <p>Model: ${timeline.model} · Strategy: ${timeline.strategy}</p>
         <dl class="plan-headline">
