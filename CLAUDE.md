@@ -226,6 +226,10 @@ as Optimise with side effects suppressed (`[SIMULATE]`).
 
 ## Agent skills
 
+### Documentation standards
+
+Before writing or editing docs, read the Documentation section of `AGENTS.md`.
+
 ### Issue tracker
 
 GitHub Issues on `Kylevdm/ha-spark`, via the `gh` CLI. External PRs **are** a
