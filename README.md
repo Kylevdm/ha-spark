@@ -55,7 +55,7 @@ One inverter, one battery bank and one grid connection is the supported setup.
 
 Only you can change the mode, from the app's Mode screen or with `ha-spark mode`.
 Settings, API clients and the language model can't. The
-[user manual](ha_spark_addon/DOCS.md#operating-mode-page) covers exactly what each
+[user manual](ha_spark_addon/DOCS.md#operating-mode) covers exactly what each
 mode may write.
 
 ## Axle export events
@@ -190,7 +190,7 @@ made each decision, without configuring an optimization framework.
 4. Set your entities and tariff: `ha-spark onboard` in the add-on container proposes
    them from your Home Assistant registry. Then open the web app for your first plan.
 
-The [user manual](ha_spark_addon/DOCS.md#onboarding) has the full steps. Before you
+The [user manual](ha_spark_addon/DOCS.md#first-plan) has the full steps. Before you
 leave Observe, turn off any automation that writes the same inverter controls.
 
 ## Road to v1.0.0
