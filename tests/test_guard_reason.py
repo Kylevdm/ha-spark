@@ -63,6 +63,7 @@ def post(state: AppState, discovery, payload: dict[str, object]) -> dict[str, ob
 
 def test_limiting_block_appends_the_guard_reason(state, discovery):
     state.set_plan(charge_plan())
+    state.soc_observation_ok = True
     payload = body()
     payload["supply_guard"] = guard_block(payload, 3.0)
     plan = post(state, discovery, payload)["plan"]
@@ -76,6 +77,7 @@ def test_limiting_block_appends_the_guard_reason(state, discovery):
 def test_allowance_never_reaches_a_plan_number(state, discovery, allowance_kw):
     plan_object = charge_plan()
     state.set_plan(plan_object)
+    state.soc_observation_ok = True
     payload = body()
     payload["supply_guard"] = guard_block(payload, allowance_kw)
     first = post(state, discovery, payload)["plan"]
@@ -93,6 +95,7 @@ def test_allowance_never_reaches_a_plan_number(state, discovery, allowance_kw):
 ])
 def test_invalid_or_not_limiting_block_gives_no_reason(state, discovery, block):
     state.set_plan(charge_plan())
+    state.soc_observation_ok = True
     payload = body()
     payload["supply_guard"] = block
     plan = post(state, discovery, payload)["plan"]

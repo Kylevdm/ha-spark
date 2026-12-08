@@ -504,8 +504,11 @@ These are the initial entity ids; you can rename them in Home Assistant.
 
 Plan status describes the plan's intended action, not device read-back. Its
 attributes give the reason, model, strategy, SoC status and reason, and export
-SoC need with its time when present. Operating mode has transition target,
-last changed time and save-failed attributes. Mode, fallback and holds belong
+SoC need with its time when present. When SoC is not trusted, **Plan status**
+and **Next planned change** keep their actions and times but show a fixed
+message instead of their plan reasons. The export SoC need and its time are
+hidden; the SoC status and its diagnostic reason are still shown. Operating
+mode has transition target, last changed time and save-failed attributes. Mode, fallback and holds belong
 to the site's authority owner's store; these read-only entities cannot change
 them.
 

@@ -237,6 +237,7 @@ async def test_golden_envelope_and_no_mutation(state, discovery, monkeypatch, ve
     name = f"plan_summary_v{version}.json" if version != 3 else "plan_summary.json"
     golden = json.loads((FIXTURES / name).read_text())
     assert response.json() == golden
+    assert json.dumps(golden["plan"], separators=(",", ":")).encode() in response.content
     assert CANARY not in response.text
     contract = json.loads((FIXTURES / "contract.json").read_text())
     assert golden["api_version"] == version
@@ -371,14 +372,57 @@ def test_number_blocks_nulls_and_current_soc(state, discovery, configured, sampl
         state.plan = _plan()
         state.plan_at = datetime(2026, 10, 24, 11, 30, tzinfo=UTC)
         state.soc_observation_ok = True
-        assert poll()["plan"]["soc_trusted"] is True
+        trusted_plan = poll()["plan"]
+        assert trusted_plan["soc_trusted"] is True
+        assert trusted_plan["charge_needed_kwh"] == 9.6
         state.soc_observation_ok = False
         body = poll()
         assert body["plan"]["soc_trusted"] is False
-        assert body["plan"]["charge_needed_kwh"] == 9.6
+        assert body["plan"]["charge_needed_kwh"] is None
         assert body["plan"]["planned_cost_gbp"] is None
         assert body["plan"]["baseline_cost_gbp"] is None
         assert "sensor.private" not in json.dumps(body)
+
+
+@pytest.mark.parametrize("failed_check", ["plan", "latest_observation"])
+async def test_summary_masks_soc_figures(state, discovery, monkeypatch, failed_check):
+    from dataclasses import replace
+
+    from ha_spark.energy.plan_view import _SOC_MASKED
+    from ha_spark.energy.soc_integrity import SocStatus
+    from tests.test_api import _plan
+    from tests.test_plan_status import at
+
+    monkeypatch.setattr(server, "_heartbeat_now", lambda: at(12))
+    plan = _plan(planned_cost=1.23, baseline_cost=3.46,
+                 export_soc_needed_pct=79.0, export_soc_needed_at=at(14))
+    state.plan = plan
+    state.plan_at = at(11)
+    state.soc_observation_ok = True
+    headers = {"Authorization": f"Bearer {discovery.auth_token}"}
+    trusted = await request(state, discovery, headers=headers)
+    assert trusted.status_code == 200
+    expected = trusted.json()["plan"]
+    if failed_check == "plan":
+        state.plan = replace(plan, soc=replace(plan.soc, status=SocStatus.STALE))
+        expected["status"].update(soc_status="stale", soc_reason=state.plan.soc.reason)
+    else:
+        state.soc_observation_ok = False
+
+    response = await request(state, discovery, headers=headers)
+    assert response.status_code == 200
+    assert response.json()["plan"] == expected | {
+        "soc_trusted": False,
+        "charge_needed_kwh": None,
+        "target_soc_pct": None,
+        "deficit_kwh": None,
+        "planned_cost_gbp": None,
+        "baseline_cost_gbp": None,
+        "status": expected["status"] | {
+            "reason": _SOC_MASKED, "export_soc_needed_pct": None, "export_soc_needed_at": None,
+        },
+        "next_change": expected["next_change"] | {"reason": _SOC_MASKED},
+    }
 
 
 @pytest.mark.parametrize("field", [
@@ -393,6 +437,7 @@ async def test_non_finite_plan_number_is_null_and_heartbeat_counts(state, discov
 
     state.plan = replace(_plan(planned_cost=1.0, baseline_cost=2.0), **{field: bad})
     state.plan_at = datetime(2026, 10, 24, 11, 30, tzinfo=UTC)
+    state.soc_observation_ok = True
     response = await request(state, discovery,
                              headers={"Authorization": f"Bearer {discovery.auth_token}"})
     assert response.status_code == 200
@@ -449,6 +494,7 @@ def test_status_uses_store_hold_in_observe_without_mutation(
     store.save_holds((record("ev"),))
     state.plan = _plan()
     state.plan_at = at(11)
+    state.soc_observation_ok = True
     before = store.store_path.read_bytes()
     with TestClient(build_app(state, ingress_peer="testclient", integration=discovery)) as client:
         response = client.post("/integration/heartbeat", content=SNAPSHOT_BODY,
@@ -497,9 +543,14 @@ def test_status_text_is_bounded_and_export_soc_is_paired(state, discovery, monke
             )[:200]
         if soc_status == "implausible":
             assert status["soc_reason"] == "safe" + "x" * 196
+        assert status["export_soc_needed_pct"] is None
+        assert status["export_soc_needed_at"] is None
+        assert CANARY not in json.dumps(status)
+        state.plan = plan
+        state.soc_observation_ok = True
+        status = poll()
         assert status["export_soc_needed_pct"] == 79
         assert status["export_soc_needed_at"] == at(14).isoformat()
-        assert CANARY not in json.dumps(status)
         for pct, end in ((None, at(14)), (78.6, None)):
             state.plan = replace(state.plan, export_soc_needed_pct=pct, export_soc_needed_at=end)
             status = poll()
@@ -525,7 +576,8 @@ async def test_unloadable_timezone_and_unprintable_soc_reason_degrade(state, dis
     assert response.json()["plan"]["status"]["soc_reason"] == "implausible"
 
 
-async def test_odd_plan_content_degrades_and_still_parses(state, discovery):
+@pytest.mark.parametrize("observation_ok", [True, False])
+async def test_odd_plan_content_degrades_and_still_parses(state, discovery, observation_ok):
     """Unrenderable SoC reason, unrepresentable export times and a naive export-SoC
     time each degrade, and the heartbeat stays 200 (the harness parses a null action)."""
     from dataclasses import replace
@@ -549,6 +601,7 @@ async def test_odd_plan_content_degrades_and_still_parses(state, discovery):
         export_soc_needed_at=datetime(2026, 10, 24, 14),
         charge_intent=replace(plan.charge_intent, soc=soc, export=export),
     )
+    state.soc_observation_ok = observation_ok
     state.plan_at = datetime(2026, 10, 24, 11, 30, tzinfo=UTC)
     response = await request(state, discovery,
                              headers={"Authorization": f"Bearer {discovery.auth_token}"})
@@ -612,7 +665,7 @@ async def test_unrepresentable_instants_degrade_and_the_summary_still_parses(
         built_at=datetime(2026, 10, 24, 12, tzinfo=UTC),
         loop_tick=datetime(2026, 10, 24, 11, 59, 30, tzinfo=UTC), plan=plan,
         plan_at=datetime(2026, 10, 24, 11, 30, tzinfo=UTC), settings=state.settings,
-        authority=AuthorityInputs(store.state, True, False),
+        soc_observation_ok=True, authority=AuthorityInputs(store.state, True, False),
     )
     assert body["authority"]["last_changed_at"] is None
     assert body["authority"]["holds"]["dispatch"] == {"active": True, "trusted_end": None}

@@ -127,6 +127,49 @@ async def test_sensor_value_rules(
             assert value not in {"unknown", "unavailable"}
 
 
+async def test_masked_summary_keeps_actions_and_hides_soc_figures(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker,
+) -> None:
+    body = summary()
+    plan = body["plan"]
+    plan["status"].update({
+        "export_soc_needed_pct": 79.0, "export_soc_needed_at": "2026-10-24T14:00:00+00:00",
+    })
+    aioclient_mock.post(URL, json=body)
+    entry = await setup(hass)
+    status = hass.states.get("sensor.ha_spark_plan_status")
+    assert status is not None and status.attributes["export_soc_needed_pct"] == 79.0
+
+    masked = "SoC is not trusted, so the plan's figures are hidden."
+    plan.update(
+        soc_trusted=False, charge_needed_kwh=None, target_soc_pct=None, deficit_kwh=None,
+        planned_cost_gbp=None, baseline_cost_gbp=None,
+    )
+    plan["status"].update(
+        reason=masked, export_soc_needed_pct=None, export_soc_needed_at=None,
+        soc_status="stale", soc_reason="SoC report is stale",
+    )
+    plan["next_change"]["reason"] = masked
+    aioclient_mock.clear_requests()
+    aioclient_mock.post(URL, json=body)
+    await entry.runtime_data.async_refresh()
+
+    for suffix in (
+        "charge_needed_kwh", "target_soc", "deficit_kwh", "planned_cost", "baseline_cost",
+    ):
+        assert state_value(hass, f"sensor.ha_spark_{suffix}") == "unavailable"
+    status = hass.states.get("sensor.ha_spark_plan_status")
+    assert status is not None and status.state == "idle"
+    assert status.attributes["reason"] == masked
+    assert status.attributes["soc_reason"] == "SoC report is stale"
+    assert "export_soc_needed_pct" not in status.attributes
+    assert "export_soc_needed_at" not in status.attributes
+    next_change = hass.states.get("sensor.ha_spark_next_planned_change")
+    assert next_change is not None and next_change.state == "2026-10-24T22:30:00+00:00"
+    assert next_change.attributes["action"] == "charge"
+    assert next_change.attributes["reason"] == masked
+
+
 async def test_last_run_restores_while_down(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker,
 ) -> None:
