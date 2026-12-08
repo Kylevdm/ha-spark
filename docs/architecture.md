@@ -11,7 +11,7 @@ This page covers how the parts fit together. [`CONTEXT.md`](../CONTEXT.md) defin
 ## The parts
 
 ```mermaid
-flowchart LR
+flowchart TB
     owner([Owner])
     clients([API clients])
 
