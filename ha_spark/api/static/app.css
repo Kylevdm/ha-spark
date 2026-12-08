@@ -314,9 +314,12 @@ dialog { max-width: min(36rem, 95vw); background: var(--surface); color: var(--t
     .plan-with-ledger > .why-ledger { grid-column: 2; }
 }
 
-/* #854: Home, the status ledger. #857 adds the savings column beside this
-   section above 64rem; until then Home is one column at every width. */
+/* #854: Home, the status ledger. #857 adds the savings section beside the
+   status column above 64rem (CSS only, same markup order); below that the
+   two stack. */
 .home h1 { margin-top: 0; }
+.home-columns { display: grid; gap: 1rem; align-items: start; }
+.home-status { min-width: 0; }
 .home-ledger {
     margin: 0;
     padding: 0 1rem;
@@ -361,4 +364,61 @@ dialog { max-width: min(36rem, 95vw); background: var(--surface); color: var(--t
 .home-update button { margin: 0; }
 @media (width >= 30rem) {
     .home-row { grid-template-columns: 7.5rem minmax(0, 1fr); gap: 1rem; }
+}
+/* #857: Battery savings and free-session value. */
+.home-savings {
+    min-width: 0;
+    padding: 1rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: .5rem;
+    overflow-wrap: anywhere;
+}
+.home-savings h2 { margin: 0; font-size: 1.125rem; }
+.home-savings h3 { margin: 0; font-size: 1rem; }
+.home-note { margin: .35rem 0 0; color: var(--muted); font-size: .9rem; }
+.home-savings-table { width: 100%; margin-top: .7rem; border-collapse: collapse; }
+.home-savings-table th, .home-savings-table td {
+    padding: .5rem .75rem .5rem 0;
+    border-top: 1px solid var(--border);
+    text-align: start;
+    vertical-align: top;
+}
+.home-savings-table th:last-child, .home-savings-table td:last-child {
+    padding-inline-end: 0;
+}
+.home-savings-table thead th {
+    border-top: 0;
+    color: var(--muted);
+    font-size: .85rem;
+}
+.home-savings-table th[scope="row"] { font-weight: 600; }
+.home-money { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.home-coverage { color: var(--muted); font-size: .9rem; white-space: nowrap; }
+.home-axle { margin: .7rem 0 0; padding-inline-start: 1.1rem; }
+.home-free { margin: .7rem 0 0; }
+.home-savings-blocks { margin-top: .35rem; }
+.home-range { padding-top: .7rem; margin-top: .7rem; border-top: 1px solid var(--border); }
+.home-range-headline {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: .25rem .6rem;
+    margin: .3rem 0 0;
+}
+.home-range-headline .home-money { font-size: 1.6rem; }
+.home-range p { margin: .3rem 0 0; }
+.home-visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
+}
+@media (width > 64rem) {
+    .home-columns { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
 }

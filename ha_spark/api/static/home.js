@@ -43,7 +43,145 @@ export const HOME_TEXT = {
     socHiddenUntilConnected:
         "The battery reading is shown only while the integration link is connected.",
     statusUnavailable: "Status unavailable. Reload to try again.",
+    savingsUnavailable: "Battery savings unavailable.",
+    noAxle: "No Axle earnings.",
+    axleUnavailable: "Axle earnings unavailable.",
+    coverageUnavailable: "Coverage unavailable",
+    freePartlyCounted: "Partly counted in Battery savings; never added to them.",
 };
+
+// api/savings range codes.
+const SAVINGS_RANGES = {
+    week: "This week",
+    month: "This month",
+    all: "Since the ledger began",
+    other: "Another period",
+};
+
+const SAVINGS_RANGES_IN_SENTENCE = {
+    week: "this week",
+    month: "this month",
+    all: "since the ledger began",
+    other: "for another period",
+};
+
+export function savingsRangeWords(code) {
+    return tableWords(SAVINGS_RANGES, code);
+}
+
+export function savingsRangeInSentence(code) {
+    return tableWords(SAVINGS_RANGES_IN_SENTENCE, code);
+}
+
+// Throwaway #857 variant switch: A (compact table, default) or B (one cost
+// block per range). Never merged.
+export function protoVariant() {
+    return new URLSearchParams(location.search).get("proto") === "B" ? "B" : "A";
+}
+
+const moneyFormat = new Intl.NumberFormat("en-GB", {
+    style: "currency", currency: "GBP",
+});
+const ledgerDateFormat = new Intl.DateTimeFormat("en-GB", {
+    day: "numeric", month: "long", year: "numeric",
+});
+
+function money(value) {
+    return value == null ? "unavailable" : moneyFormat.format(value);
+}
+
+function coverageWords(value) {
+    if (value == null) return HOME_TEXT.coverageUnavailable;
+    const shown = Math.round(value * 10) / 10;
+    return `${Number.isInteger(shown) ? shown : shown.toFixed(1)}% covered`;
+}
+
+function axleSentence(range) {
+    if (range.axle_earnings == null) return HOME_TEXT.axleUnavailable;
+    return range.axle_earnings > 0
+        ? `Including ${money(range.axle_earnings)} estimated Axle earnings.`
+        : HOME_TEXT.noAxle;
+}
+
+function freeSessionLine(ranges) {
+    const known = ranges.filter(range => range.free_session_value != null);
+    const parts = known.map(range => `${money(range.free_session_value)} `
+        + savingsRangeInSentence(range.range));
+    const worth = parts.length === 0
+        ? "Free sessions: value unavailable."
+        : `Free sessions: worth ${parts.length === 1 ? parts[0]
+            : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`}, at your normal rate.`;
+    const missing = ranges
+        .filter(range => range.free_session_value == null)
+        .map(range => `${savingsRangeWords(range.range)}: value unavailable.`);
+    return `${worth}${missing.length === 0 ? "" : ` ${missing.join(" ")}`}`
+        + ` ${HOME_TEXT.freePartlyCounted}`;
+}
+
+function costLine(range) {
+    return `Paid ${money(range.actual_cost)}; without the battery `
+        + `${money(range.no_battery_cost)}.`;
+}
+
+function ledgerNote(ranges) {
+    const all = ranges.find(range => range.range === "all");
+    if (all?.start == null) {
+        return "Since the ledger began starts when the energy ledger began, not on install day.";
+    }
+    return `Since the ledger began starts on ${ledgerDateFormat.format(new Date(all.start))}, `
+        + "when the energy ledger began — not install day.";
+}
+
+function SavingsRangeTable({ranges}) {
+    return html`<table class="home-savings-table">
+        <caption class="home-visually-hidden">Battery savings by period</caption>
+        <thead><tr>
+            <th scope="col">Period</th>
+            <th scope="col">Battery savings</th>
+            <th scope="col">Coverage</th>
+        </tr></thead>
+        <tbody>${ranges.map(range => html`<tr key=${range.range}>
+            <th scope="row">${savingsRangeWords(range.range)}</th>
+            <td class="home-money">${money(range.battery_savings)}</td>
+            <td class="home-coverage">${coverageWords(range.coverage_pct)}</td>
+        </tr>`)}</tbody>
+    </table>`;
+}
+
+function SavingsRangeBlocks({ranges}) {
+    return html`<div class="home-savings-blocks">${ranges.map(range => html`
+        <article class="home-range" key=${range.range}>
+            <h3>${savingsRangeWords(range.range)}</h3>
+            <p class="home-range-headline">
+                <span class="home-money">${money(range.battery_savings)}</span>
+                <span class="home-coverage">${coverageWords(range.coverage_pct)}</span>
+            </p>
+            <p class="home-range-cost">${costLine(range)}</p>
+            <p class="home-range-axle">${axleSentence(range)}</p>
+        </article>`)}</div>`;
+}
+
+function Savings({savings, variant = "A"}) {
+    if (savings == null || savings.ledger !== "ok") {
+        return html`<section class="home-savings" aria-labelledby="home-savings-heading">
+            <h2 id="home-savings-heading">Battery savings</h2>
+            <p>${HOME_TEXT.savingsUnavailable}</p>
+        </section>`;
+    }
+    const ranges = savings.ranges ?? [];
+    return html`<section class="home-savings" aria-labelledby="home-savings-heading">
+        <h2 id="home-savings-heading">Battery savings</h2>
+        <p class="home-note">Credit the battery and ha-spark together.</p>
+        ${variant === "B"
+            ? html`<${SavingsRangeBlocks} ranges=${ranges}/>`
+            : html`<${SavingsRangeTable} ranges=${ranges}/>`}
+        ${variant === "B" ? null : html`<ul class="home-axle">${ranges.map(range => html`
+            <li key=${range.range}>${savingsRangeWords(range.range)}: ${axleSentence(range)}</li>`)}
+        </ul>`}
+        <p class="home-free">${freeSessionLine(ranges)}</p>
+        <p class="home-note">${ledgerNote(ranges)}</p>
+    </section>`;
+}
 
 export function deviceReasonWords(reason) {
     return tableWords(DEVICE_REASONS, reason);
@@ -227,9 +365,10 @@ function SiteRows({status}) {
     return html`<dl class="home-ledger home-site" aria-label="This site">${rows}</dl>`;
 }
 
-export function Home({health, refresh}) {
+export function Home({health, refresh, variant = protoVariant()}) {
     const repair = health.configuration?.status === "configuration_repair";
     const [status, setStatus] = useState(null);
+    const [savings, setSavings] = useState(null);
     const [loadedAt, setLoadedAt] = useState(null);
     const [failed, setFailed] = useState(false);
     const [reloadCount, setReloadCount] = useState(0);
@@ -238,7 +377,7 @@ export function Home({health, refresh}) {
         if (repair || health.daemon !== "running") return;
         let active = true;
         setFailed(false);
-        async function load() {
+        async function loadStatus() {
             try {
                 const response = await fetch("api/status", {cache: "no-store"});
                 if (!response.ok) throw new Error("status unavailable");
@@ -252,10 +391,24 @@ export function Home({health, refresh}) {
                 if (active) setFailed(true);
             }
         }
-        void load();
+        // Savings are fetched on mounting Home and by the Refresh button (this
+        // effect reruns), never by the 60 s timer. A failed savings read only
+        // makes the savings section unavailable; the status column still works.
+        async function loadSavings() {
+            try {
+                const response = await fetch("api/savings", {cache: "no-store"});
+                if (!response.ok) throw new Error("savings unavailable");
+                const result = await response.json();
+                if (active) setSavings(result);
+            } catch {
+                if (active) setSavings({ledger: "unavailable"});
+            }
+        }
+        void loadStatus();
+        void loadSavings();
         const stopRefresh = startVisibleRefresh({
             onTick: () => {
-                void load();
+                void loadStatus();
                 void refresh();
             },
         });
@@ -265,8 +418,8 @@ export function Home({health, refresh}) {
         };
     }, [repair, health.daemon, health.plan_at, reloadCount]);
 
-    // One reload action for the Refresh button; #857 extends it with the
-    // savings fetch.
+    // Refresh reloads status (through reloadCount), health and savings; the
+    // 60 s timer above reloads only status and health.
     const reload = () => {
         setReloadCount(count => count + 1);
         void refresh();
@@ -293,22 +446,28 @@ export function Home({health, refresh}) {
     const plan = status.plan;
     // Missing or non-boolean `applied` is never read as applied.
     const greyed = plan != null && plan.applied !== true;
-    // #857 adds the savings section here; until then Home is the status
-    // column alone at every width.
+    // #857: status | savings. Above 64rem the two columns sit side by side (CSS
+    // only, same markup order); below that they stack.
     return html`<section class="home" aria-label="Home status">
         <h1>Home</h1>
-        ${greyed ? html`<p class="home-notice" role="status">${HOME_TEXT.nothingApplied}</p>`
-            : null}
-        ${plan == null ? html`<dl class="home-ledger home-plan" aria-label="Now and next">
-            <${Row} label="Now">${HOME_TEXT.noPlan}<//>
-            <${Row} label="Next">${HOME_TEXT.nextWillAppear}<//>
-        </dl>` : html`<${PlanRows} plan=${plan} now=${loadedAt ?? new Date()}
-            greyed=${greyed}/>`}
-        <${SiteRows} status=${status}/>
-        <p class="home-update">
-            ${loadedAt == null ? null
-                : html`<span>Updated at ${clock(loadedAt.toISOString())}.</span>`}
-            <button type="button" onClick=${reload}>Refresh</button>
-        </p>
+        <div class="home-columns">
+            <div class="home-status">
+                ${greyed ? html`<p class="home-notice" role="status">
+                    ${HOME_TEXT.nothingApplied}</p>` : null}
+                ${plan == null ? html`<dl class="home-ledger home-plan"
+                    aria-label="Now and next">
+                    <${Row} label="Now">${HOME_TEXT.noPlan}<//>
+                    <${Row} label="Next">${HOME_TEXT.nextWillAppear}<//>
+                </dl>` : html`<${PlanRows} plan=${plan} now=${loadedAt ?? new Date()}
+                    greyed=${greyed}/>`}
+                <${SiteRows} status=${status}/>
+                <p class="home-update">
+                    ${loadedAt == null ? null
+                        : html`<span>Updated at ${clock(loadedAt.toISOString())}.</span>`}
+                    <button type="button" onClick=${reload}>Refresh</button>
+                </p>
+            </div>
+            <${Savings} savings=${savings} variant=${variant}/>
+        </div>
     </section>`;
 }

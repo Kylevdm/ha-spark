@@ -28,6 +28,8 @@ def scenarios() -> tuple[str, ...]:
 _GET_FIXTURES = {
     "/api/health": "health",
     "/api/status": "status",
+    # #857: throwaway; the savings route is served from fixtures only in the prototype.
+    "/api/savings": "savings",
     "/api/plan": "plan",
     "/api/mode": "mode",
     "/api/carbon": "carbon",
