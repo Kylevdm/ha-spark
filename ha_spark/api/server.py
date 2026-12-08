@@ -97,7 +97,13 @@ from ha_spark.energy.activity import ActivityRecorder
 from ha_spark.energy.axle_events import AxleEvent, window_evidence
 from ha_spark.energy.carbon import carbon_payload
 from ha_spark.energy.db_path import table_present
-from ha_spark.energy.energy_ledger import EnergyLedger, LedgerSlot
+from ha_spark.energy.derived_base_load import ComponentSpec
+from ha_spark.energy.energy_ledger import (
+    EnergyLedger,
+    LedgerSlot,
+    _configured_components,
+    missing_ledger_components,
+)
 from ha_spark.energy.forecast import load_timezone
 from ha_spark.energy.ledger_repair import claim_repair, last_repair, run_ledger_repair
 from ha_spark.energy.models import ChargePlan, ExportIntent
@@ -194,7 +200,9 @@ _REPAIR_ROUTES = frozenset({
 })
 
 
-_SavingsCacheKey = tuple[datetime, tuple[datetime, datetime | None] | None, str, str]
+_SavingsCacheKey = tuple[
+    datetime, tuple[datetime, datetime | None] | None, str, str, dict[str, ComponentSpec],
+]
 
 
 class AppState:
@@ -537,13 +545,35 @@ def _state_of(request: Request) -> AppState:
     return state
 
 
+def _ingress_hold(hold: dict[str, Any]) -> dict[str, Any]:
+    """The hold facts the Mode screen reads; never a device entity id (#863)."""
+    return {field: hold.get(field) for field in ("cause", "trusted_end", "confirmed", "device_id")}
+
+
+def _ingress_authority_view(view: dict[str, Any]) -> dict[str, Any]:
+    """Copy an authority view for an HTTP response, holds without entity ids (#863).
+
+    Releasing a hold still needs its stored ``power_switch``, so internal
+    readers keep the full view; only ingress payloads are projected, copied,
+    never mutated. A hold state that is not a list stays exactly as it was:
+    the Mode screen says "Hold state is unknown" for it, never "no holds".
+    """
+    holds = view.get("holds")
+    if isinstance(holds, list):
+        return {**view, "holds": [
+            _ingress_hold(hold) if isinstance(hold, dict) else hold for hold in holds
+        ]}
+    return dict(view)
+
+
 def _authority_status_view(st: AppState) -> dict[str, Any]:
-    """The authority facts /api/health and /api/status share; read-only."""
+    """The authority facts /api/health and /api/status share; read-only, ingress-shaped."""
     if st.executor is not None:
-        return st.executor.authority_status()
+        return _ingress_authority_view(st.executor.authority_status())
     repair = st.settings_service.repair
     loaded = load_authority(st.settings if repair is None else st.settings_service.bootstrap)
-    return authority_view(loaded.state, known=loaded.status == "known")
+    return _ingress_authority_view(
+        authority_view(loaded.state, known=loaded.status == "known"))
 
 
 def _register_agent_reads(app: FastAPI, state: AppState) -> None:
@@ -722,7 +752,8 @@ def build_app(
                 repair = await last_repair(settings.db_path)
                 # Invalidate on both claim and completion, even within one half-hour.
                 repair_key = (repair.started_at, repair.finished_at) if repair is not None else None
-                key = (slot_start(now), repair_key, settings.db_path, settings.timezone)
+                key = (slot_start(now), repair_key, settings.db_path, settings.timezone,
+                       _configured_components(settings))
 
                 def cached_response() -> Response | None:
                     cached = st.savings_cache
@@ -760,7 +791,10 @@ def build_app(
                             ranges.append(await asyncio.to_thread(
                                 savings_range, period, rows, start, end, tz, events, event_rows,
                             ))
-                        response = JSONResponse({"ranges": ranges, "ledger": "ok"}, headers=headers)
+                        response = JSONResponse({
+                            "ranges": ranges, "ledger": "ok",
+                            "missing_components": await missing_ledger_components(settings, now),
+                        }, headers=headers)
                         st.savings_cache = key, bytes(response.body)
                         return response
             except Exception:  # noqa: BLE001 - fail closed without exposing stored evidence
@@ -768,6 +802,7 @@ def build_app(
             log.warning("Savings read failed")
             return JSONResponse({
                 "ranges": [empty_range(period) for period in PERIODS], "ledger": "unavailable",
+                "missing_components": [],
             }, headers=headers)
 
         @app.get("/api/mode")
@@ -778,14 +813,16 @@ def build_app(
             if st.settings_service.repair is not None:
                 # The stored authority, read only; no settings to check entry against.
                 return JSONResponse(
-                    st.executor.authority_status(), headers={"Cache-Control": "no-store"},
+                    _ingress_authority_view(st.executor.authority_status()),
+                    headers={"Cache-Control": "no-store"},
                 )
             if st.native_status() is not None:
-                return JSONResponse(st.executor.authority_status(),
-                                    headers={"Cache-Control": "no-store"})
+                return JSONResponse(
+                    _ingress_authority_view(st.executor.authority_status()),
+                    headers={"Cache-Control": "no-store"})
             preconditions = await entry_preconditions(st.settings)
             # Snapshot after the diagnostic reads; preconditions never grant authority.
-            view = dict(st.executor.authority_status())
+            view = _ingress_authority_view(st.executor.authority_status())
             view["preconditions"] = preconditions
             return JSONResponse(view, headers={"Cache-Control": "no-store"})
 
@@ -828,7 +865,7 @@ def build_app(
                     {"error": reply.error, "detail": reply.text, "reasons": reply.reasons},
                     status_code=status,
                 )
-            return JSONResponse(reply.authority or {})
+            return JSONResponse(_ingress_authority_view(reply.authority or {}))
 
         async def _submit_export(request: Request, body: object) -> JSONResponse:
             user = _owner_request(request, "export")
@@ -859,7 +896,7 @@ def build_app(
                     {"error": reply.error, "detail": reply.text, "reasons": reply.reasons},
                     status_code=status,
                 )
-            return JSONResponse(reply.authority or {})
+            return JSONResponse(_ingress_authority_view(reply.authority or {}))
 
         @app.post("/api/export/supervise")
         async def post_export_supervise(request: Request) -> JSONResponse:

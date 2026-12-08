@@ -848,6 +848,28 @@ async def sweep_closed_days(settings: Settings, now: datetime) -> None:
         log.warning("Energy ledger sweep failed")
 
 
+async def missing_ledger_components(settings: Settings, now: datetime) -> list[str]:
+    """Report configured components with no value on the latest fully covered, settled day."""
+    try:
+        configured = _configured_components(settings)
+        if not configured:
+            return []
+        yesterday = now.astimezone(load_timezone(settings.timezone)).date() - timedelta(days=1)
+        start, end = day_bounds(yesterday, settings.timezone)
+        if now < end + SETTLE_DELAY + RETRY_DELAY:
+            start, end = day_bounds(yesterday - timedelta(days=1), settings.timezone)
+        # slots() checks for the file and table and only opens an existing store read-only.
+        rows = await EnergyLedger(settings.db_path).slots(start, end)
+        expected = {start + i * HALF_HOUR for i in range((end - start) // HALF_HOUR)}
+        if not expected or {row.slot_start for row in rows} != expected:
+            return []
+        measured = {name for row in rows for name, flow in row.components.items()
+                    if flow.kwh is not None}
+        return [name for name in configured if name not in measured]
+    except Exception:  # An unreadable ledger is not evidence of a missing sensor.
+        return []
+
+
 async def fill_closed_days(settings: Settings, now: datetime) -> None:
     """Reconcile settled days within recorder retention, as background work only."""
     try:

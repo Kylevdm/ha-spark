@@ -48,26 +48,9 @@
     "holds": [
       {
         "cause": "dispatch",
-        "started_at": "2026-01-16T12:00:00Z",
         "trusted_end": "2026-01-16T13:00:00Z",
-        "device": {
-          "driver": "solis",
-          "power_switch": "switch.example_mode_canary",
-          "hub": "example_hub_canary",
-          "slave": 41
-        },
-        "requested": "off",
         "confirmed": true,
-        "owned": true,
-        "pending_release": false,
-        "clear_count": 0,
-        "last_clear_report_at": null,
-        "evidence_stale_since": null,
-        "degraded_notified": false,
-        "remap_notified": false,
-        "release_refused_since": null,
-        "release_refused_reason": null,
-        "release_refused_notified": false
+        "device_id": null
       }
     ],
     "fallback": {

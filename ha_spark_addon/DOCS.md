@@ -504,8 +504,11 @@ These are the initial entity ids; you can rename them in Home Assistant.
 
 Plan status describes the plan's intended action, not device read-back. Its
 attributes give the reason, model, strategy, SoC status and reason, and export
-SoC need with its time when present. Operating mode has transition target,
-last changed time and save-failed attributes. Mode, fallback and holds belong
+SoC need with its time when present. When SoC is not trusted, **Plan status**
+and **Next planned change** keep their actions and times but show a fixed
+message instead of their plan reasons. The export SoC need and its time are
+hidden; the SoC status and its diagnostic reason are still shown. Operating
+mode has transition target, last changed time and save-failed attributes. Mode, fallback and holds belong
 to the site's authority owner's store; these read-only entities cannot change
 them.
 
@@ -570,6 +573,12 @@ energy ledger began, which is not install day. Each has its coverage and any
 estimated Axle earnings, which are included. The **Free sessions** line values
 free import at your normal rate. It is partly counted in Battery savings, so
 never add the two.
+
+Below the savings table, Home names any configured sensor that recorded no
+value for the latest complete household day whose fill has had time to run
+(usually yesterday). A recorded zero counts. `ha-spark health` names the
+setting and Home Assistant entity too: statistics and savings may be incomplete,
+and history can be refilled for about ten days.
 
 Status refreshes every minute while the tab is visible. If it can't be read,
 Home says so instead of showing old values. **Refresh** reloads everything,
@@ -2093,7 +2102,8 @@ standalone/dev mode (`ha_url` + `ha_token`) the listener binds only to
 - `GET /api/status`: Home's Now and Next, SoC, integration link and mode, with
   SoC-derived figures withheld while SoC isn't trusted
 - `GET /api/savings`: Battery savings, coverage, Axle earnings and free-session
-  value for this week, this month and since the energy ledger began
+  value for this week, this month and since the energy ledger began, plus
+  `missing_components` (component codes only, no entity IDs)
 - `GET /api/activity[?day=YYYY-MM-DD]`: one household day's Activity (today by
   default), with each source's availability; a future or malformed day is a 400
 - `GET /api/carbon`: the cached NESO regional carbon rows for the selected region
