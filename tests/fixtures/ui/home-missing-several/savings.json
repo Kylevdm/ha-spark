@@ -1,0 +1,39 @@
+{
+  "ranges": [
+    {
+      "range": "week",
+      "start": "2026-01-12T00:00:00+00:00",
+      "end": "2026-01-16T12:00:00+00:00",
+      "battery_savings": null,
+      "actual_cost": null,
+      "no_battery_cost": null,
+      "axle_earnings": 0,
+      "free_session_value": null,
+      "coverage_pct": 0
+    },
+    {
+      "range": "month",
+      "start": "2026-01-01T00:00:00+00:00",
+      "end": "2026-01-16T12:00:00+00:00",
+      "battery_savings": 15.42,
+      "actual_cost": 80.86,
+      "no_battery_cost": 96.28,
+      "axle_earnings": 2.89,
+      "free_session_value": 2.37,
+      "coverage_pct": 71
+    },
+    {
+      "range": "all",
+      "start": "2025-03-14T11:30:00+00:00",
+      "end": "2026-01-16T12:00:00+00:00",
+      "battery_savings": 169.54,
+      "actual_cost": 3278.96,
+      "no_battery_cost": 3448.5,
+      "axle_earnings": 31.88,
+      "free_session_value": 15.02,
+      "coverage_pct": 95.3
+    }
+  ],
+  "ledger": "ok",
+  "missing_components": ["grid_import", "solar_generation", "v2l"]
+}

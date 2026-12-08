@@ -53,6 +53,17 @@ export const SAVINGS_TEXT = {
     figureUnavailable: "unavailable",
     coverageUnavailable: "Coverage unavailable",
     covered: pct => `${pct}% covered`,
+    missingLine: names => `${names} recorded nothing all day, so Battery savings may be incomplete.`,
+    components: {
+        grid_import: "Grid import",
+        grid_export: "Grid export",
+        solar_generation: "Solar",
+        battery_charge: "Battery charging",
+        battery_discharge: "Battery discharging",
+        ev_charge: "EV charging",
+        v2l: "Vehicle-to-load",
+        other: "Another sensor",
+    },
     noAxle: "No Axle earnings.",
     axleUnavailable: "Axle earnings unavailable.",
     axleIncluded: value => `Including ${value} estimated Axle earnings.`,
@@ -114,6 +125,9 @@ export function ledgerNote(ranges, {format, now} = {}) {
 
 function Savings({savings, dates}) {
     const ranges = savings?.ledger === "ok" ? savings.ranges : null;
+    const missing = (savings?.missing_components ?? []).map(
+        code => tableWords(SAVINGS_TEXT.components, code),
+    );
     return html`<section class="home-savings" aria-labelledby="home-savings-heading">
         <h2 id="home-savings-heading">${SAVINGS_TEXT.heading}</h2>
         ${ranges == null ? html`<p>${savings == null ? SAVINGS_TEXT.loading
@@ -132,6 +146,9 @@ function Savings({savings, dates}) {
                     <td class="home-coverage">${coverageWords(range.coverage_pct)}</td>
                 </tr>`)}</tbody>
             </table>
+            ${missing.length > 0 && html`<p class="home-savings-note">
+                ${SAVINGS_TEXT.missingLine(periodList.format(missing))}
+            </p>`}
             <ul class="home-axle">${ranges.map(range => html`<li key=${range.range}>
                 ${SAVINGS_TEXT.axleLine(savingsRangeWords(range.range), axleSentence(range))}
             </li>`)}</ul>

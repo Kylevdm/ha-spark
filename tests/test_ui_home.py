@@ -17,7 +17,14 @@ pw = pytest.importorskip("playwright.sync_api")
 
 MASKED = "SoC is not trusted, so the plan's figures are hidden."
 NOTHING_APPLIED = "The last plan is shown, but nothing is being applied right now."
-SAVINGS_SCENARIOS = ("savings-partial", "savings-negative", "savings-new", "savings-unavailable")
+MISSING_SENSOR_NAMES = {
+    "home-missing-one": "Solar",
+    "home-missing-several": "Grid import, Solar and Vehicle-to-load",
+}
+SAVINGS_SCENARIOS = (
+    "savings-partial", "savings-negative", "savings-new", "savings-unavailable",
+    *MISSING_SENSOR_NAMES,
+)
 HOME_SCENARIOS = (
     "base", "native", "home-unreachable", "home-untrusted", "home-fallback",
     "home-unknown", "home-noplan", *SAVINGS_SCENARIOS,
@@ -256,6 +263,18 @@ def test_savings_table_and_layout(browser, preview_origin, width):
         assert "This week: No Axle earnings." in text
         assert text.count("Partly counted in Battery savings; never added to them.") == 1
         assert "not install day." in text
+        missing_line = savings.locator("table + .home-savings-note")
+        if scenario in MISSING_SENSOR_NAMES:
+            assert missing_line.is_visible()
+            assert missing_line.inner_text().strip() == (
+                f"{MISSING_SENSOR_NAMES[scenario]} recorded nothing all day, "
+                "so Battery savings may be incomplete."
+            )
+            home_text = page.locator("main").inner_text()
+            assert "sensor." not in home_text
+            assert "derive_" not in home_text and "v2l_power_entity" not in home_text
+        else:
+            assert "recorded nothing all day" not in text
         if scenario == "savings-partial":
             assert "62.5% covered" in text
             assert "This month: Axle earnings unavailable." in text

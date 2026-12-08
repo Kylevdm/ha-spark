@@ -43,6 +43,7 @@ from ha_spark.devices.inverters.solis_clock import (
     describe_error,
 )
 from ha_spark.energy.axle import AxleApiError, read_axle_event
+from ha_spark.energy.energy_ledger import missing_ledger_components
 from ha_spark.energy.evidence_freshness import EvidenceFreshness
 from ha_spark.energy.forecast import intervals_from_hourly_stats, load_timezone
 from ha_spark.energy.ledger import ForecastLedger
@@ -400,6 +401,28 @@ def check_entity_config(settings: Settings) -> CheckResult:
         "Entity config",
         Status.WARN,
         f"unset: {', '.join(unset)} — run `ha-spark onboard` or set a preset",
+    )
+
+
+async def check_ledger_components(settings: Settings, now: datetime) -> CheckResult:
+    fields = {
+        "grid_import": "derive_grid_import_entity",
+        "grid_export": "derive_grid_export_entity",
+        "solar_generation": "derive_solar_generation_entity",
+        "battery_charge": "derive_battery_charge_entity",
+        "battery_discharge": "derive_battery_discharge_entity",
+        "ev_charge": "derive_ev_charge_entity",
+        "v2l": "v2l_power_entity",
+    }
+    missing = await missing_ledger_components(settings, now)
+    if not missing:
+        return CheckResult("Ledger sensors", Status.OK, "no missing ledger sensors detected")
+    names = ", ".join(f"{field} ({getattr(settings, field)})"
+                      for field in (fields[component] for component in missing))
+    return CheckResult(
+        "Ledger sensors", Status.WARN,
+        f"{names} recorded nothing for a whole day. "
+        "Statistics and savings may be incomplete. History can be refilled for about 10 days.",
     )
 
 
@@ -1231,8 +1254,9 @@ async def run_health(settings: Settings) -> list[CheckResult]:
             evidence = [CheckResult(
                 "Evidence freshness", Status.WARN, f"could not read ({type(exc).__name__})"
             )]
+    ledger_sensors = await check_ledger_components(settings, datetime.now(UTC))
     return [*results, *native_rows, *check_discharge_ceiling(settings, loaded),
-            check_entity_config(settings),
+            check_entity_config(settings), ledger_sensors,
             *check_hold_release(settings), *evidence]
 
 

@@ -571,6 +571,12 @@ estimated Axle earnings, which are included. The **Free sessions** line values
 free import at your normal rate. It is partly counted in Battery savings, so
 never add the two.
 
+Below the savings table, Home names any configured sensor that recorded no
+value for the latest complete household day whose fill has had time to run
+(usually yesterday). A recorded zero counts. `ha-spark health` names the
+setting and Home Assistant entity too: statistics and savings may be incomplete,
+and history can be refilled for about ten days.
+
 Status refreshes every minute while the tab is visible. If it can't be read,
 Home says so instead of showing old values. **Refresh** reloads everything,
 including the savings.
@@ -2093,7 +2099,8 @@ standalone/dev mode (`ha_url` + `ha_token`) the listener binds only to
 - `GET /api/status`: Home's Now and Next, SoC, integration link and mode, with
   SoC-derived figures withheld while SoC isn't trusted
 - `GET /api/savings`: Battery savings, coverage, Axle earnings and free-session
-  value for this week, this month and since the energy ledger began
+  value for this week, this month and since the energy ledger began, plus
+  `missing_components` (component codes only, no entity IDs)
 - `GET /api/activity[?day=YYYY-MM-DD]`: one household day's Activity (today by
   default), with each source's availability; a future or malformed day is a 400
 - `GET /api/carbon`: the cached NESO regional carbon rows for the selected region
