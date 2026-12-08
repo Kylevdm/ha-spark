@@ -76,7 +76,7 @@ The MCP SDK v2 maintenance release (#642) is not an rc1 prerequisite.
 |---|---|
 | `0.46.5` (shipped 2026-12-03) | `/openapi.json` authentication fix (#830) |
 | `0.47.0` (shipped 2026-12-03) | Read-only API: per-client tokens, snapshot reads and Tailscale transport docs (#635) |
-| `0.48.0` | UI information: what it is doing, why and what it saved (#833) |
+| `0.48.0` (shipped 2026-12-07) | UI information: what it is doing, why and what it saved (#833) |
 | `0.49.0` | Settings and manual control (#833) |
 | `0.50.0` | Chat: Ollama and offline, default `read`, gated replan requests (#621) |
 
