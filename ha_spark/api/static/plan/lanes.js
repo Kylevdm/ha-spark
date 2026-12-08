@@ -1,6 +1,7 @@
 import {html} from "../vendor/htm-3.1.1-preact-standalone.module.js";
 
-const actions = ["charge", "hold", "export", "skip", "v2l"];
+// Keep this list equal to plan_view.Action; a lane with no possible value is noise.
+const actions = ["charge", "hold", "export", "skip"];
 
 // Step geometry only. Gaps break paths; horizon slot 0 starts at "now".
 export function steps(slots, field, x, slotWidth, y, now) {

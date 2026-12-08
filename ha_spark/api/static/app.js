@@ -9,6 +9,110 @@ import {Statistics} from "./statistics.js";
 
 const screens = ["plan", "mode", "statistics", "settings"];
 
+// Throwaway prototype switch for #852: A (default) or B from ?proto=.
+const PROTO = (() => {
+    try {
+        return new URLSearchParams(location.search).get("proto") === "B" ? "B" : "A";
+    } catch {
+        return "A";
+    }
+})();
+
+// Fixed code-to-word tables. An unknown code gets the fixed other entry and is
+// never echoed; nothing here is built from payload text.
+export const MODES = {
+    observe: {word: "Observe", detail: "plans are shown but nothing is written"},
+    protect: {word: "Protect", detail: "the battery is kept from feeding the car"},
+    optimise: {word: "Optimise", detail: "the full plan runs"},
+    authority_unknown: {word: "Authority unknown", detail: "nothing is written"},
+};
+const UNKNOWN_MODE = {word: "Authority unknown", detail: "nothing is written"};
+
+export const FALLBACK_CAUSES = {
+    soc_integrity: "the battery level could not be trusted when fallback started",
+    addon_liveness: "the add-on lost contact with the integration",
+};
+export const FALLBACK_OTHER = "fallback active (other cause)";
+
+const SAVE_FAILED = "The authority store failed to save — writes are blocked.";
+const REPAIR = "Configuration repair — protection and optimisation are suspended.";
+const DAEMON_STOPPED = "The plan daemon is not running.";
+
+export function modeWord(code) {
+    return (MODES[code] ?? UNKNOWN_MODE).word;
+}
+
+function modeSentence(code) {
+    const mode = MODES[code] ?? UNKNOWN_MODE;
+    return `Operating mode: ${mode.word} — ${mode.detail}.`;
+}
+
+export function fallbackCauseWords(cause) {
+    return FALLBACK_CAUSES[cause] ?? FALLBACK_OTHER;
+}
+
+export function fallbackSentence(fallback) {
+    if (fallback?.active !== true) return "Fallback charging is not active.";
+    const causes = (Array.isArray(fallback.causes) ? fallback.causes : []).map(fallbackCauseWords);
+    if (causes.length === 0) return "Fallback charging is active, but no cause was recorded.";
+    return `Fallback charging is active — ${causes.join("; ")}.`;
+}
+
+function transitionSentence(health) {
+    const authority = health.authority ?? {};
+    const target = authority.transition?.target ?? authority.transition_target;
+    if (target == null) return null;
+    return `Changing to ${modeWord(target)} — in progress; the mode stays `
+        + `${modeWord(health.operating_mode)} until it finishes.`;
+}
+
+function repairActive(health) {
+    return health.configuration?.status === "configuration_repair";
+}
+
+function fallbackActive(health) {
+    return health.authority?.fallback?.active === true;
+}
+
+function SentenceHeader({health}) {
+    const authority = health.authority ?? {};
+    const transition = transitionSentence(health);
+    return html`<div class="header-lines">
+        <p>${modeSentence(health.operating_mode)}</p>
+        ${transition == null ? null : html`<p>${transition}</p>`}
+        <p>${fallbackSentence(authority.fallback)}</p>
+        ${authority.save_failed ? html`<p>${SAVE_FAILED}</p>` : null}
+        ${repairActive(health) ? html`<p>${REPAIR}</p>` : null}
+        ${health.daemon === "unavailable" ? html`<p>${DAEMON_STOPPED}</p>` : null}
+    </div>`;
+}
+
+function QuietHeader({health}) {
+    const authority = health.authority ?? {};
+    const notices = [];
+    if (fallbackActive(health)) notices.push(fallbackSentence(authority.fallback));
+    const transition = transitionSentence(health);
+    if (transition != null) notices.push(transition);
+    if (authority.save_failed) notices.push(SAVE_FAILED);
+    if (repairActive(health)) notices.push(REPAIR);
+    if (health.daemon === "unavailable") notices.push(DAEMON_STOPPED);
+    if (health.operating_mode === "authority_unknown") {
+        notices.push("Authority unknown — nothing is written.");
+    }
+    return html`<div class="header-quiet">
+        <p class="header-bar"><strong>${modeWord(health.operating_mode)}</strong>
+            · ${fallbackActive(health) ? "fallback on" : "fallback off"}</p>
+        ${notices.length === 0 ? null : html`<div class="header-notice">
+            ${notices.map((notice, i) => html`<p key=${i}>${notice}</p>`)}
+        </div>`}
+    </div>`;
+}
+
+function HeaderBody({health}) {
+    return PROTO === "B" ? html`<${QuietHeader} health=${health}/>`
+        : html`<${SentenceHeader} health=${health}/>`;
+}
+
 function screenFromHash() {
     const screen = location.hash.slice(2);
     return location.hash === `#/${screen}` && screens.includes(screen) ? screen : "plan";
@@ -64,7 +168,6 @@ function Plan({health}) {
         <h1>Plan</h1>
         <${Controls} health=${health} reload=${() => setReloadCount(reloadCount + 1)}/>
         <p>Computed at <time datetime=${payload.generated_at}>${payload.generated_at}</time></p>
-        <p>Model: ${timeline.model} · Strategy: ${timeline.strategy}</p>
         <dl class="plan-headline">
             <div><dt>Battery SoC</dt><dd>${number(headline.soc_now, 0)} %</dd></div>
             <div><dt>Target SoC</dt><dd>${number(headline.target_soc, 0)} %</dd></div>
@@ -106,7 +209,6 @@ function App() {
         void refresh();
         return () => removeEventListener("hashchange", navigate);
     }, []);
-    const authority = health?.authority;
     return html`<div class="shell">
         <nav aria-label="Main navigation">
             <strong>ha-spark</strong>
@@ -118,15 +220,9 @@ function App() {
         <div class="workspace">
             <header aria-live="polite">
                 ${failed ? html`<p>Could not load current authority. Refresh before requesting a change.
-                    <button onClick=${refresh}>Refresh status</button></p>` : health ? html`
-                    <p>Operating mode: <strong>${health.operating_mode}</strong></p>
-                    <p>Authority: ${health.operating_mode === "authority_unknown" ? "unknown" : "known"}
-                        ${authority.save_failed ? " — save_failed; writes are blocked" : ""}</p>
-                    <p>Fallback: ${JSON.stringify(authority.fallback)}</p>
-                    ${health.configuration?.status === "configuration_repair"
-                        ? html`<p>Stored authority suspended — configuration repair</p>` : null}
-                    ${health.daemon === "unavailable" ? html`<p>daemon not running</p>` : null}
-                ` : html`<p>Loading status…</p>`}
+                    <button onClick=${refresh}>Refresh status</button></p>`
+                    : health ? html`<${HeaderBody} health=${health}/>`
+                        : html`<p>Loading status…</p>`}
             </header>
             <main>${!failed && health ? screen === "mode"
                 ? html`<${Mode} health=${health} refresh=${refresh}/>`

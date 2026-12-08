@@ -19,6 +19,11 @@ const provenance = {
     distributed: "Distributed across missed boundaries", hourly_backfill: "Lower resolution (hourly)",
     absent: "Gap",
 };
+const slotMarksWords = {
+    gap: "Gap", statistics_fill: "Fill", distributed: "Spread",
+    hourly: "Hourly", unpriced: "Unpriced",
+};
+const dayMarksWords = {partial: "Partial", unpriced: "Unpriced"};
 const sessions = {free_electricity: "Free Electricity", happy_hour: "Happy Hour"};
 const halfHour = 30 * 60000;
 
@@ -89,15 +94,30 @@ function costEntries(bucket) {
 
 function slotMarks(bucket) {
     const kinds = new Set(Object.values(bucket.flows ?? {}).map(flow => flow.provenance));
-    return [bucket.covered_slots === 0 && "G", kinds.has("statistics_fill") && "F",
-        kinds.has("distributed") && "D", bucket.lower_resolution && "H",
-        bucket.actual_cost == null && "U"].filter(Boolean);
+    return [bucket.covered_slots === 0 && slotMarksWords.gap,
+        kinds.has("statistics_fill") && slotMarksWords.statistics_fill,
+        kinds.has("distributed") && slotMarksWords.distributed,
+        bucket.lower_resolution && slotMarksWords.hourly,
+        bucket.actual_cost == null && slotMarksWords.unpriced].filter(Boolean);
 }
 
 // A calendar bucket with an uncovered completed slot: a gap or a rejected interval.
 function dayMarks(bucket) {
     // Unpriced covers a fully unpriced day and one with any unpriced slot.
-    return [bucket.partial && "P", bucket.cost_coverage < 1 && "U"].filter(Boolean);
+    return [bucket.partial && dayMarksWords.partial,
+        bucket.cost_coverage < 1 && dayMarksWords.unpriced].filter(Boolean);
+}
+
+function ProvenanceKey({day}) {
+    const entries = day
+        ? [["Gap", "no measured half-hours"], ["Fill", "statistics fill"],
+            ["Spread", "split across missed boundaries"], ["Hourly", "hourly reading only"],
+            ["Unpriced", "no price for the half-hour"]]
+        : [["Partial", "part of the day has no data"],
+            ["Unpriced", "one or more half-hours had no price"]];
+    return html`<ul class="stats-provenance-key" aria-label="Chart key">
+        ${entries.map(([word, meaning]) => html`<li key=${word}><b>${word}</b> ${meaning}</li>`)}
+    </ul>`;
 }
 
 // The per-day row the Week/Month/Year views answer "how much did we use" with.
@@ -158,7 +178,8 @@ function HistoryChart({payload, field, selected, select}) {
                     : resolution === "day" ? dayMarks(bucket) : [];
                 const description = [label, value == null ? "Gap" : formatValue(field, value),
                     ...(day ? [session(bucket)]
-                        : usageRow(bucket, start.slice(0, 10) === today))].filter(Boolean).join(" · ");
+                        : usageRow(bucket, start.slice(0, 10) === today)),
+                    ...marks].filter(Boolean).join(" · ");
                 return html`<g key=${start}>
                     ${!day && value != null ? html`<rect class="stats-bar"
                         x=${at + slotWidth * .18} width=${slotWidth * .64}
@@ -166,9 +187,12 @@ function HistoryChart({payload, field, selected, select}) {
                         : null}
                     ${!day && i % Math.max(1, Math.ceil(78 / slotWidth)) === 0
                         ? html`<text class="axis-label" x=${at} y="180">${label}</text>` : null}
-                    ${marks.map((mark, j) => html`<text class="axis-label"
-                        x=${at + 5 + (day ? 0 : j * 10)}
-                        y=${166 + (day ? "GFDHU".indexOf(mark) * 12 : 0)}>${mark}</text>`)}
+                    ${marks.map((mark, j) => day
+                        ? html`<text class="stats-mark"
+                            transform=${`rotate(-90 ${at + 9 + j * 10} 170)`}
+                            x=${at + 9 + j * 10} y="170">${mark}</text>`
+                        : html`<text class="stats-mark"
+                            x=${at + 5} y=${166 + j * 11}>${mark}</text>`)}
                     <rect class=${selected === i ? "slot-hit selected" : "slot-hit"}
                         x=${at} y="24" width=${slotWidth} height=${day ? 198 : 136}
                         tabindex="0" role="button" aria-label=${description} aria-pressed=${selected === i}
@@ -350,9 +374,8 @@ function Results({payload, changeRange}) {
             ${Object.entries(series).map(([key, label]) => html`<option key=${key} value=${key}>${label}</option>`)}
         </select></label>
         <p>Select a ${day ? "half-hour" : "bar"} for its numbers. A dash means unavailable, not zero.</p>
-        ${day ? html`<p>G: gap · F: statistics fill · D: distributed · H: lower resolution (hourly) · U: unpriced</p>`
-            : resolution === "day" ? html`<p>P: partial day · U: unpriced (fully or partly) ·
-                Today's bar shows usage so far</p>` : null}
+        ${day || resolution === "day" ? html`<${ProvenanceKey} day=${day}/>` : null}
+        ${resolution === "day" ? html`<p>Today's bar shows usage so far.</p>` : null}
         <${HistoryChart} payload=${payload} field=${field} selected=${selected} select=${select}/>
         ${bucket ? html`<section aria-live="polite">
             <h3>${day || resolution === "hour" ? clock(bucket.start)
