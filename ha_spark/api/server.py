@@ -537,13 +537,35 @@ def _state_of(request: Request) -> AppState:
     return state
 
 
+def _ingress_hold(hold: dict[str, Any]) -> dict[str, Any]:
+    """The hold facts the Mode screen reads; never a device entity id (#863)."""
+    return {field: hold.get(field) for field in ("cause", "trusted_end", "confirmed", "device_id")}
+
+
+def _ingress_authority_view(view: dict[str, Any]) -> dict[str, Any]:
+    """Copy an authority view for an HTTP response, holds without entity ids (#863).
+
+    Releasing a hold still needs its stored ``power_switch``, so internal
+    readers keep the full view; only ingress payloads are projected, copied,
+    never mutated. A hold state that is not a list stays exactly as it was:
+    the Mode screen says "Hold state is unknown" for it, never "no holds".
+    """
+    holds = view.get("holds")
+    if isinstance(holds, list):
+        return {**view, "holds": [
+            _ingress_hold(hold) if isinstance(hold, dict) else hold for hold in holds
+        ]}
+    return dict(view)
+
+
 def _authority_status_view(st: AppState) -> dict[str, Any]:
-    """The authority facts /api/health and /api/status share; read-only."""
+    """The authority facts /api/health and /api/status share; read-only, ingress-shaped."""
     if st.executor is not None:
-        return st.executor.authority_status()
+        return _ingress_authority_view(st.executor.authority_status())
     repair = st.settings_service.repair
     loaded = load_authority(st.settings if repair is None else st.settings_service.bootstrap)
-    return authority_view(loaded.state, known=loaded.status == "known")
+    return _ingress_authority_view(
+        authority_view(loaded.state, known=loaded.status == "known"))
 
 
 def _register_agent_reads(app: FastAPI, state: AppState) -> None:
@@ -778,14 +800,16 @@ def build_app(
             if st.settings_service.repair is not None:
                 # The stored authority, read only; no settings to check entry against.
                 return JSONResponse(
-                    st.executor.authority_status(), headers={"Cache-Control": "no-store"},
+                    _ingress_authority_view(st.executor.authority_status()),
+                    headers={"Cache-Control": "no-store"},
                 )
             if st.native_status() is not None:
-                return JSONResponse(st.executor.authority_status(),
-                                    headers={"Cache-Control": "no-store"})
+                return JSONResponse(
+                    _ingress_authority_view(st.executor.authority_status()),
+                    headers={"Cache-Control": "no-store"})
             preconditions = await entry_preconditions(st.settings)
             # Snapshot after the diagnostic reads; preconditions never grant authority.
-            view = dict(st.executor.authority_status())
+            view = _ingress_authority_view(st.executor.authority_status())
             view["preconditions"] = preconditions
             return JSONResponse(view, headers={"Cache-Control": "no-store"})
 
@@ -828,7 +852,7 @@ def build_app(
                     {"error": reply.error, "detail": reply.text, "reasons": reply.reasons},
                     status_code=status,
                 )
-            return JSONResponse(reply.authority or {})
+            return JSONResponse(_ingress_authority_view(reply.authority or {}))
 
         async def _submit_export(request: Request, body: object) -> JSONResponse:
             user = _owner_request(request, "export")
@@ -859,7 +883,7 @@ def build_app(
                     {"error": reply.error, "detail": reply.text, "reasons": reply.reasons},
                     status_code=status,
                 )
-            return JSONResponse(reply.authority or {})
+            return JSONResponse(_ingress_authority_view(reply.authority or {}))
 
         @app.post("/api/export/supervise")
         async def post_export_supervise(request: Request) -> JSONResponse:
