@@ -8,10 +8,24 @@ const fallbackCauses = new Map([
     ["addon_liveness", "the integration lost contact with the add-on"],
 ]);
 
+export function modeWord(mode) {
+    return modes.get(mode) ?? "Other mode";
+}
+
+export function fallbackCauseWord(cause) {
+    return fallbackCauses.get(cause) ?? "other cause";
+}
+
+export function fallbackCauseSentence(cause) {
+    if (cause === "soc_integrity") return "The battery level could not be trusted.";
+    if (cause === "addon_liveness") return "The integration lost contact with ha-spark.";
+    return "Fallback charging is active for another reason.";
+}
+
 export function fallbackSentence(fallback) {
     if (fallback?.active !== true) return null;
     const causes = Array.isArray(fallback.causes) ? fallback.causes : [];
-    const words = [...new Set(causes.map(cause => fallbackCauses.get(cause) ?? "other cause"))];
+    const words = [...new Set(causes.map(fallbackCauseWord))];
     return words.length ? `Fallback charging is active: ${words.join("; ")}.`
         : "Fallback charging is active, but no cause was recorded.";
 }

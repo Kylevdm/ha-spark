@@ -1,0 +1,70 @@
+{
+  "mode": "protect",
+  "epoch": 57,
+  "transition": null,
+  "transition_target": null,
+  "transition_state": null,
+  "failing_actions": [
+    "release_hold"
+  ],
+  "holds": [
+    {
+      "cause": "ev",
+      "started_at": "2026-01-16T09:00:00+00:00",
+      "trusted_end": "2026-01-16T18:30:00+00:00",
+      "device": {
+        "driver": "solis",
+        "power_switch": "inverter_a",
+        "hub": "hub_a",
+        "slave": 1
+      },
+      "requested": "off",
+      "confirmed": true,
+      "owned": true,
+      "pending_release": false,
+      "clear_count": 2,
+      "last_clear_report_at": "2026-01-16T10:30:00+00:00",
+      "evidence_stale_since": null,
+      "degraded_notified": false,
+      "remap_notified": false,
+      "release_refused_since": null,
+      "release_refused_reason": null,
+      "release_refused_notified": false
+    }
+  ],
+  "fallback": {
+    "active": true,
+    "causes": [
+      "soc_integrity"
+    ]
+  },
+  "last_changed_at": "2026-01-16T11:15:00+00:00",
+  "requester_kind": "ingress",
+  "save_failed": false,
+  "preconditions": {
+    "observe": {
+      "passed": true,
+      "reasons": []
+    },
+    "protect": {
+      "passed": false,
+      "reasons": [
+        "Protect requires exactly one inverter",
+        "ev_status_entity must be configured for protection evidence",
+        "battery_power_entity must be configured for protection evidence"
+      ]
+    },
+    "optimise": {
+      "passed": false,
+      "reasons": [
+        "Protect requires exactly one inverter",
+        "ev_status_entity must be configured for protection evidence",
+        "battery_power_entity must be configured for protection evidence",
+        "no validated fallback charging schedule for this inverter configuration"
+      ]
+    }
+  },
+  "authority_owner": "addon",
+  "planned_export": null,
+  "supervisions": []
+}

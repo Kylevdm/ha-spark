@@ -1,0 +1,58 @@
+{
+  "status": "ok",
+  "plan_at": "2026-01-16T12:00:00+00:00",
+  "daemon": "running",
+  "integration_link": {
+    "solar_source": "entities",
+    "devices": null,
+    "authority_owner": "addon",
+    "evidence": null,
+    "flexibility_events": null,
+    "topology_source": "legacy",
+    "topology_revision": null,
+    "topology_reason": null,
+    "major_loads_reason": null,
+    "supply_guard_reason": null,
+    "state": "never_connected",
+    "site_id": null,
+    "integration_release_version": null,
+    "api_version": null,
+    "sent_at": null,
+    "snapshot_age_s": null,
+    "refused_site_id": null,
+    "native_soc_status": "unavailable",
+    "native_soc_pct": null,
+    "native_soc_age_s": null
+  },
+  "operating_mode": "protect",
+  "authority": {
+    "mode": "protect",
+    "epoch": 58,
+    "transition": {
+      "target": "optimise",
+      "started_at": "2026-01-16T11:58:00+00:00",
+      "steps": [
+        "cancel_export",
+        "write_fallback",
+        "fresh_plan"
+      ],
+      "failing_actions": [
+        "cancel_export"
+      ]
+    },
+    "transition_target": "optimise",
+    "transition_state": "pending",
+    "failing_actions": [
+      "cancel_export"
+    ],
+    "holds": [],
+    "fallback": {
+      "active": false,
+      "causes": []
+    },
+    "last_changed_at": "2026-01-16T11:15:00+00:00",
+    "requester_kind": "ingress",
+    "save_failed": false,
+    "authority_owner": "addon"
+  }
+}

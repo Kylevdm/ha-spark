@@ -1,7 +1,7 @@
-import {html, render, useState, useEffect, useRef, useCallback}
+import {html, render, useState, useEffect, useCallback}
     from "./vendor/htm-3.1.1-preact-standalone.module.js";
 import {HeaderStatus} from "./header.js";
-import {mountMode} from "./mode.js";
+import {ModeScreen} from "./mode.js";
 import {Controls, OutcomeCard} from "./plan/controls.js";
 import {PlanParts} from "./plan/registry.js";
 import {PlanForecast, WhyAnswer, WhyReasons} from "./plan/why.js";
@@ -16,10 +16,7 @@ function screenFromHash() {
 }
 
 function Mode({health, refresh}) {
-    const root = useRef(null);
-    const repair = health.configuration?.status;
-    useEffect(() => mountMode(root.current, health, refresh), [health.daemon, repair]);
-    return html`<div ref=${root}></div>`;
+    return html`<${ModeScreen} health=${health} refresh=${refresh}/>`;
 }
 
 function Plan({health}) {
