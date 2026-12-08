@@ -578,17 +578,16 @@ async def test_health_preserves_authority_details_without_secrets(settings, ha):
     assert attrs["transition_target"] == "optimise"
     assert attrs["transition_state"] == "pending"
     assert attrs["failing_actions"] == ["charge window"]
-    assert attrs["holds"][0]["cause"] == "ev"
-    assert attrs["holds"][0]["confirmed"] is False
-    assert attrs["holds"][0]["owned"] is True
-    assert attrs["holds"][0]["pending_release"] is False
-    assert attrs["holds"][0]["trusted_end"] is None
+    assert attrs["holds"][0] == {"cause": "ev", "confirmed": False,
+                                 "trusted_end": None, "device_id": None}
     assert attrs["fallback"] == {"active": True, "causes": ["SoC integrity"]}
     assert attrs["epoch"] == 9
     assert attrs["requester_kind"] == "cli"
     assert attrs["last_changed_at"]
     assert attrs["save_failed"] is True
     assert str(store.store_path) not in json.dumps(payload)
+    # The stored switch entity id stays off the wire with the record (#863).
+    assert "select.power" not in json.dumps(payload)
 
 
 

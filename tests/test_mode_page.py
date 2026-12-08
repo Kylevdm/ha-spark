@@ -1,6 +1,6 @@
 """Ingress mode diagnostics, assets and mutation hardening."""
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from importlib.resources import files
 from unittest.mock import AsyncMock
@@ -10,18 +10,32 @@ import respx
 from fastapi.testclient import TestClient
 from httpx import Response
 
+from ha_spark.api.contract import AuthorityInputs
 from ha_spark.api.server import AppState, build_app
 from ha_spark.api.snapshot_v4 import Authority, Export
 from ha_spark.api.static_assets import MANIFEST, asset_names, manifest_text
-from ha_spark.authority import authority_view
+from ha_spark.authority import HoldDevice, HoldRecord, authority_view
 from ha_spark.daemon_channel import DaemonChannel, Reply
 from ha_spark.devices.execution import execution_context
 from ha_spark.transitions import PreconditionReport
-from tests.api_helpers import outside_ingress_client
+from tests.api_helpers import outside_ingress_client, owner_client
 from tests.authority_helpers import seed_authority, seed_settings
 from tests.native_helpers import NOW, native_link
 from tests.test_daemon_executor import running_daemon
 from tests.test_owner_mode import settings_at
+
+PLANTED_SWITCH = "switch.planted_hold_canary"
+INGRESS_HOLD = {"cause": "dispatch", "trusted_end": "2026-01-16T13:00:00Z",
+                "confirmed": False, "device_id": None}
+
+
+def planted_hold(*, cause: str = "dispatch") -> HoldRecord:
+    """A stored hold whose device carries a planted entity id (#863)."""
+    started = datetime(2026, 1, 16, 12, tzinfo=UTC)
+    trusted_end = started + timedelta(hours=1) if cause == "dispatch" else None
+    return HoldRecord(cause=cause, started_at=started, trusted_end=trusted_end,
+                      device=HoldDevice(driver="solis", power_switch=PLANTED_SWITCH,
+                                        hub="hub_planted_canary", slave=247))
 
 ASSET_PATHS = [
     "/", "/static/index.html", "/static/app.js", "/static/mode.js", "/static/app.css",
@@ -172,7 +186,8 @@ def test_mode_status_includes_authority_and_preconditions(tmp_path, mode, target
     view = authority_view(store.state, known=mode != "authority_unknown")
     view.update(transition={"target": target, "failing_actions": ["action failed"]}
                 if target else None,
-                failing_actions=["action failed"] if target else [], holds=[{"cause": "ev"}],
+                failing_actions=["action failed"] if target else [],
+                holds=[planted_hold().model_dump(mode="json")],
                 fallback={"active": True, "causes": ["soc_integrity"]})
     executor = AsyncMock()
     executor.authority_status = lambda: view.copy()
@@ -185,12 +200,108 @@ def test_mode_status_includes_authority_and_preconditions(tmp_path, mode, target
     assert response.status_code == 200
     data = response.json()
     for key, value in view.items():
-        assert data[key] == value
+        if key == "holds":
+            # Ingress payloads carry the hold facts only, never the entity id (#863).
+            assert data["holds"] == [INGRESS_HOLD]
+            assert PLANTED_SWITCH not in response.text
+        else:
+            assert data[key] == value
     assert "supervisions" not in data
     assert data["preconditions"]["observe"] == {"passed": True, "reasons": []}
     assert not data["preconditions"]["protect"]["passed"]
     assert len(data["preconditions"]["optimise"]["reasons"]) >= 2
     assert store.store_path.read_bytes() == before
+
+
+@respx.mock
+def test_ingress_authority_routes_never_serve_a_hold_entity_id(tmp_path):
+    """A planted stored-hold switch id never reaches an ingress payload (#863).
+
+    The daemon-supplied view carries the full ``HoldRecord``; the mode, health
+    and status routes must all project it the same way.
+    """
+    settings = settings_at(tmp_path)
+    store = seed_authority(settings, "optimise")
+    assert store.state is not None
+    view = authority_view(store.state, known=True)
+    view["holds"] = [planted_hold().model_dump(mode="json")]
+    executor = AsyncMock(spec=DaemonChannel)
+    executor.authority_status = lambda: dict(view)
+    executor.authority_inputs = lambda: AuthorityInputs(store.state, True, False)
+    state = AppState(settings, tmp_path / "options.json", executor=executor)
+    respx.get(url__regex=r"http://ha.test/.*").mock(return_value=Response(404))
+    with owner_client(state) as client:
+        mode = client.get("/api/mode")
+        health = client.get("/api/health")
+        status = client.get("/api/status")
+    assert mode.status_code == health.status_code == status.status_code == 200
+    for response in (mode, health, status):
+        assert PLANTED_SWITCH not in response.text
+        assert "hub_planted_canary" not in response.text
+    holds = [INGRESS_HOLD]
+    # The three routes serve the same hold fields, cause, end and confirmation intact.
+    assert mode.json()["holds"] == holds
+    assert health.json()["authority"]["holds"] == holds
+    assert status.json()["mode"]["authority"]["holds"] == holds
+
+
+def test_ingress_mode_post_replies_never_serve_a_hold_entity_id(tmp_path):
+    """Owner request replies carry the same projected holds (#863)."""
+    settings = settings_at(tmp_path)
+    store = seed_authority(settings, "optimise")
+    assert store.state is not None
+    view = authority_view(store.state, known=True)
+    view["holds"] = [planted_hold(cause="ev").model_dump(mode="json")]
+    executor = AsyncMock(spec=DaemonChannel)
+    executor.submit_mode.return_value = Reply(authority=dict(view))
+    executor.submit_end_supervision.return_value = Reply(authority=dict(view))
+    state = AppState(settings, tmp_path / "options.json", executor=executor)
+    with owner_client(state) as client:
+        mode = client.post("/api/mode", json={"target": "observe", "expected_epoch": 1},
+                           headers={"X-HA-Spark-Request": "mode"})
+        export = client.post("/api/export/end", json={"supervision_id": "supervision_a"},
+                             headers={"X-HA-Spark-Request": "export"})
+    assert mode.status_code == export.status_code == 200
+    for response in (mode, export):
+        assert PLANTED_SWITCH not in response.text
+        assert response.json()["holds"] == [
+            {**INGRESS_HOLD, "cause": "ev", "trusted_end": None}]
+
+
+def test_ingress_stored_holds_serve_no_entity_id_without_a_daemon(tmp_path):
+    """The stored-file fallback serves the same projection (#863)."""
+    settings = settings_at(tmp_path)
+    store = seed_authority(settings, "protect")
+    store.save_holds((planted_hold(),))
+    assert len(store.state.holds) == 1
+    state = AppState(settings, tmp_path / "options.json")
+    with owner_client(state) as client:
+        health = client.get("/api/health")
+        status = client.get("/api/status")
+    assert health.status_code == status.status_code == 200
+    for response in (health, status):
+        assert PLANTED_SWITCH not in response.text
+    assert health.json()["authority"]["holds"] == [INGRESS_HOLD]
+    assert status.json()["mode"]["authority"]["holds"] == [INGRESS_HOLD]
+
+
+def test_ingress_mode_repair_view_serves_stored_holds_without_entity_ids(tmp_path):
+    """The mode route's stored-file fallback (repair) projects holds too (#863)."""
+    settings = settings_at(tmp_path)
+    store = seed_authority(settings, "optimise")
+    store.save_holds((planted_hold(),))
+    service = seed_settings(tmp_path, settings=settings)
+    state = AppState(settings, tmp_path / "options.json", executor=DaemonChannel(settings),
+                     settings_service=service)
+    state.settings_service.repair = ["invalid configuration"]
+    state.executor.settings_service = service
+    with owner_client(state) as client:
+        response = client.get("/api/mode")
+    assert response.status_code == 200
+    assert PLANTED_SWITCH not in response.text
+    data = response.json()
+    assert data["suspended"] == "configuration_repair"
+    assert data["holds"] == [INGRESS_HOLD]
 
 
 @pytest.mark.parametrize(
