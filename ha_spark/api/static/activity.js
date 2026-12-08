@@ -15,6 +15,11 @@ const ASK_TONES = {charge: "is-charge", charge_unrecorded: "is-charge-unrecorded
     export: "is-export", hold: "is-hold", none: "is-none", other: "is-empty"};
 const HALF_HOUR_MS = 30 * 60 * 1000;
 const tableWords = (table, code) => Object.hasOwn(table, code) ? table[code] : table.other;
+const finite = value => typeof value === "number" && Number.isFinite(value);
+const format = value => Math.round(value * 100) / 100;
+
+// Throwaway #861 prototype switch: A draws the two lines, B draws the difference.
+const PROTOTYPE = new URLSearchParams(location.search).get("proto") === "B" ? "B" : "A";
 
 export const ACTIVITY_TEXT = {
     title: "Activity",
@@ -43,6 +48,19 @@ export const ACTIVITY_TEXT = {
         + "Faded slivers were in Observe. A dot marks an Axle event’s start.",
     midnight: "00:00",
     dayEnd: "24:00",
+    socLabel: "Planned and actual SoC for each half-hour",
+    socUnavailable: "Planned and actual SoC: unavailable.",
+    socNotRecorded: "Planned and actual SoC: not recorded.",
+    socLineKey: "Planned is dashed, actual is solid. A half-hour with either value missing "
+        + "has no mark.",
+    socBarKey: "Each bar is actual minus planned, up or down from the zero line. A half-hour "
+        + "with either value missing has no bar; a true zero is a hairline mark.",
+    planned: "Planned",
+    actual: "Actual",
+    at: "at",
+    largestGap: "largest gap",
+    points: "points",
+    scale: "Scale",
     window: "window",
     accepted: "Accepted",
     cancelled: "Cancelled",
@@ -57,7 +75,17 @@ export const ACTIVITY_TEXT = {
 const T = ACTIVITY_TEXT;
 
 export function modeWords(code) {
-    return code === "authority_unknown" || code == null ? T.modeNotRecorded : modeWord(code);
+    return ["observe", "protect", "optimise"].includes(code)
+        ? modeWord(code) : T.modeNotRecorded;
+}
+
+// A native row records no operating mode, so its own recorded mode stands in for it.
+// Never today's mode: a past row is only what was written down for it.
+export function rowMode(slot) {
+    const native = slot?.native_mode;
+    return slot?.operating_mode === "authority_unknown"
+        && ["observe", "protect", "optimise"].includes(native)
+        ? native : slot?.operating_mode;
 }
 
 export function requesterWords(code) {
@@ -118,8 +146,142 @@ export function dayCells({day, slots, axle_events}) {
     return Array.from({length: (Date.parse(day.end) - start) / HALF_HOUR_MS}, (_, i) => {
         const slot = byIndex.get(i);
         return {tone: tableWords(ASK_TONES, slot?.ask), marker: markers.has(i),
-            observe: slot?.operating_mode === "observe"};
+            observe: rowMode(slot) === "observe"};
     });
+}
+
+// #861: one entry per half-hour of the day, indexed by epoch so a 25-hour day gets
+// its own two 01:00 half-hours and the strip lines up with the ribbon above it.
+function socStripCells({day, soc}) {
+    const start = Date.parse(day.start);
+    const cells = Math.max(1, Math.round((Date.parse(day.end) - start) / HALF_HOUR_MS));
+    const byIndex = new Map();
+    for (const row of soc ?? []) {
+        const index = Math.round((Date.parse(row?.at) - start) / HALF_HOUR_MS);
+        if (!Number.isFinite(index) || index < 0 || index >= cells) continue;
+        const planned = finite(row?.planned_pct) ? row.planned_pct : null;
+        const actual = finite(row?.actual_pct) ? row.actual_pct : null;
+        byIndex.set(index, {index, at: row.at, planned, actual,
+            paired: planned != null && actual != null});
+    }
+    const rows = [...byIndex.values()].sort((left, right) => left.index - right.index);
+    return {cells, paired: rows.filter(row => row.paired)};
+}
+
+// Join only rows of exactly adjacent half-hours; a repeated local hour is two epochs.
+function socRuns(paired) {
+    const runs = [];
+    for (const row of paired) {
+        const last = runs.at(-1)?.at(-1);
+        if (last && Date.parse(row.at) - Date.parse(last.at) === HALF_HOUR_MS) runs.at(-1).push(row);
+        else runs.push([row]);
+    }
+    return runs;
+}
+
+function socState({sources, soc}) {
+    if (sources?.readiness_slots !== "ok") return "unavailable";
+    return (soc ?? []).some(row => finite(row?.planned_pct) && finite(row?.actual_pct))
+        ? "recorded" : "not-recorded";
+}
+
+const stripX = index => index + 0.5;
+const stripY = value => 90 - value * 0.8;
+const ZERO_Y = 50;
+const DIFF_HALF = 40;
+
+function stripTitle(row) {
+    return `${clock(row.at)} · ${T.planned} ${row.planned.toFixed(1)}% · ${T.actual} `
+        + `${row.actual.toFixed(1)}%`;
+}
+
+function stripPoint(row, series) {
+    const value = series === "planned" ? row.planned : row.actual;
+    return html`<path key=${`${series}${row.index}`}
+        class=${`soc-strip-point ${series}`}
+        d=${`M${format(stripX(row.index))},${format(stripY(value))} l0.01,0`}
+        vector-effect="non-scaling-stroke"><title>${stripTitle(row)}</title></path>`;
+}
+
+function socScale(paired) {
+    const largest = paired.reduce((best, row) =>
+        Math.max(best, Math.abs(row.actual - row.planned)), 0);
+    return Math.max(10, Math.ceil(largest));
+}
+
+// One row of numbers: the latest pair, and the day's largest difference.
+function socLatest(last) {
+    return `${T.planned} ${last.planned.toFixed(0)}% · ${T.actual} ${last.actual.toFixed(0)}% `
+        + `${T.at} ${clock(last.at)}`;
+}
+
+function socWorst(worst) {
+    return `${T.largestGap} ${Math.abs(worst.actual - worst.planned).toFixed(1)} `
+        + `${T.at} ${clock(worst.at)}`;
+}
+
+function SocStrip({payload}) {
+    const state = socState(payload);
+    if (state !== "recorded") {
+        return html`<div class="activity-soc">
+            <p class="activity-soc-numbers" role="status">${state === "unavailable"
+                ? T.socUnavailable : T.socNotRecorded}</p>
+        </div>`;
+    }
+    const {cells, paired} = socStripCells(payload);
+    const runs = socRuns(paired);
+    const last = paired.at(-1);
+    const worst = paired.reduce((best, row) =>
+        (Math.abs(row.actual - row.planned) > Math.abs(best.actual - best.planned)
+            ? row : best));
+    const scale = socScale(paired);
+    const label = PROTOTYPE === "B"
+        ? `${T.socLabel}, actual above or below the plan` : T.socLabel;
+    return html`<figure class="activity-soc">
+        <svg class="activity-soc-chart" viewBox=${`0 0 ${cells} 100`}
+            preserveAspectRatio="none" role="img" aria-label=${label}>
+            ${PROTOTYPE === "B" ? html`
+                <line class="soc-strip-zero" x1="0" x2=${cells} y1=${ZERO_Y} y2=${ZERO_Y}
+                    vector-effect="non-scaling-stroke"/>
+                ${paired.map(row => {
+                    const difference = row.actual - row.planned;
+                    if (difference === 0) {
+                        return html`<rect key=${row.index} class="soc-strip-zero-mark"
+                            x=${format(row.index + 0.15)} y=${ZERO_Y - 1}
+                            width="0.7" height="2"><title>${stripTitle(row)}</title></rect>`;
+                    }
+                    const height = Math.abs(difference) / scale * DIFF_HALF;
+                    return html`<rect key=${row.index} class="soc-strip-bar"
+                        x=${format(row.index + 0.1)}
+                        y=${format(difference > 0 ? ZERO_Y - height : ZERO_Y)}
+                        width="0.8" height=${format(height)}>
+                        <title>${stripTitle(row)}</title></rect>`;
+                })}` : html`
+                <line class="soc-strip-rule" x1="0" x2=${cells} y1="10" y2="10"
+                    vector-effect="non-scaling-stroke"/>
+                <line class="soc-strip-rule" x1="0" x2=${cells} y1="90" y2="90"
+                    vector-effect="non-scaling-stroke"/>
+                ${["planned", "actual"].map(series => runs
+                    .filter(run => run.length > 1)
+                    .map((run, index) => html`<path key=${`${series}${index}`}
+                        class=${`soc-strip-line ${series}`}
+                        vector-effect="non-scaling-stroke"
+                        d=${run.map((row, i) => `${i === 0 ? "M" : "L"}`
+                            + `${format(stripX(row.index))},${format(stripY(row[series]))}`)
+                            .join(" ")}/>`))}
+                ${paired.map(row => stripPoint(row, "planned"))}`}
+            ${PROTOTYPE === "B" ? null : paired.map(row => stripPoint(row, "actual"))}
+        </svg>
+        <div class="activity-soc-axis" aria-hidden="true"><span>${T.midnight}</span>
+            <span>${T.dayEnd}</span></div>
+        <figcaption class="activity-soc-numbers">
+            <span class="activity-soc-latest">${socLatest(last)}</span>
+            <span class="activity-soc-worst">${socWorst(worst)}</span>
+            <span class="activity-soc-key">${PROTOTYPE === "B" ? T.socBarKey : T.socLineKey}</span>
+            <span class="activity-soc-scale">${T.scale} ${PROTOTYPE === "B"
+                ? `±${scale} ${T.points}` : "0–100%"}.</span>
+        </figcaption>
+    </figure>`;
 }
 
 function Ribbon({payload}) {
@@ -141,6 +303,7 @@ function Glance({payload, dates}) {
     return html`<section class="activity-glance" aria-labelledby="activity-glance">
         <h2 id="activity-glance">${T.glance}</h2>
         <${Ribbon} payload=${payload}/>
+        <${SocStrip} payload=${payload}/>
         <ul class="activity-counts">${countItems(payload).map(([label, value, tone]) => html`
             <li key=${label}>${tone && html`<span class=${`activity-swatch ${tone}`}
                 aria-hidden="true"></span>`}${label}: <strong>${value}</strong></li>`)}
@@ -163,11 +326,12 @@ function Glance({payload, dates}) {
 }
 
 function PlanAsk({slot}) {
+    const mode = rowMode(slot);
     return html`<li class="activity-row" data-kind="plan">
         <time datetime=${slot.slot_start}>${clock(slot.slot_start)}</time>
         <div><strong>${T.askLabel}</strong>
             <div>${askParts(slot).join(" · ")}</div>
-            <div>${modeWords(slot.operating_mode)}${slot.operating_mode === "observe"
+            <div>${modeWords(mode)}${mode === "observe"
                 ? ` · ${T.nothingWritten}` : null}</div>
         </div>
     </li>`;

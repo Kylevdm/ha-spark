@@ -4,6 +4,9 @@ import {TodaySpan} from "./today.js";
 import {LinesList} from "./lines.js";
 import {CarbonStrip} from "./carbon.js";
 
+// Throwaway #861 prototype switch: A draws both series, B draws the difference.
+const PROTO = new URLSearchParams(location.search).get("proto") === "B" ? "B" : "A";
+
 // Fetch display data once, then share it between the chart and its text keys.
 export function PlanParts({health, timeline, markers, anchorView, chartAside, config, onConfig,
     configFailed, dates}) {
@@ -11,6 +14,8 @@ export function PlanParts({health, timeline, markers, anchorView, chartAside, co
     const [history, setHistory] = useState(null);
     const [historyFailed, setHistoryFailed] = useState(false);
     const [carbon, setCarbon] = useState(null);
+    const [activity, setActivity] = useState(null);
+    const [activityFailed, setActivityFailed] = useState(false);
     const available = health.daemon === "running"
         && health.configuration?.status !== "configuration_repair";
     const hasToday = !timeline
@@ -36,6 +41,26 @@ export function PlanParts({health, timeline, markers, anchorView, chartAside, co
         void load();
         return () => { active = false; };
     }, [available, hasToday, to, timeline?.now]);
+    // #861: the recorded planned/actual SoC of today. An independent read: a
+    // failure here never touches the history or carbon series.
+    useEffect(() => {
+        setActivity(null);
+        setActivityFailed(false);
+        if (!available || !hasToday || !timeline) return;
+        let active = true;
+        async function load() {
+            try {
+                const response = await fetch("api/activity", {cache: "no-store"});
+                if (!response.ok) throw new Error();
+                const value = await response.json();
+                if (active) setActivity(value);
+            } catch {
+                if (active) setActivityFailed(true);
+            }
+        }
+        void load();
+        return () => { active = false; };
+    }, [available, hasToday, to, timeline?.now]);
     useEffect(() => {
         setCarbon(null);
         if (!available || !config || !timeline) return;
@@ -56,9 +81,12 @@ export function PlanParts({health, timeline, markers, anchorView, chartAside, co
     return html`
         ${timeline ? html`<${Axis} timeline=${timeline} selectedLine=${selectedLine}
             history=${hasToday ? history : null} carbon=${carbon} markers=${markers}
-            anchorView=${anchorView} dates=${dates}/>` : null}
+            anchorView=${anchorView} dates=${dates} activity=${activity}
+            activityFailed=${activityFailed} proto=${PROTO}/>` : null}
         ${chartAside}
-        <${TodaySpan} payload=${history} failed=${historyFailed} hasToday=${hasToday}/>
+        <${TodaySpan} payload=${history} failed=${historyFailed} hasToday=${hasToday}
+            activity=${activity} activityFailed=${activityFailed} timeline=${timeline}
+            proto=${PROTO}/>
         <${CarbonStrip} health=${health} carbon=${carbon} config=${config} onConfig=${onConfig}
             configFailed=${configFailed}/>
         ${timeline ? html`<${LinesList} timeline=${timeline}

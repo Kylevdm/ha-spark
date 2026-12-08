@@ -1,0 +1,834 @@
+{
+  "plan": [],
+  "generated_at": "2025-10-26T12:00:00+00:00",
+  "timeline": {
+    "model": "slots",
+    "operating_mode": "observe",
+    "strategy": "deficit",
+    "headline": {
+      "soc_now": 30,
+      "target_soc": 33.0469,
+      "required_kwh": 3.507,
+      "min_soc": 20.0,
+      "capacity_kwh": 26.88
+    },
+    "costs": {
+      "planned": 2.1414,
+      "baseline": 3.7579,
+      "export_revenue": null
+    },
+    "why": {
+      "summary": "The forecast shows a shortfall before the charge window.",
+      "soc_trusted": true,
+      "soc_reason": null,
+      "limits_source": "legacy",
+      "effective_limits": {
+        "charge_kw": 3.1875,
+        "discharge_kw": 3.2,
+        "import_kw": 18.0,
+        "site_export_kw": 3.68
+      },
+      "inverter_allocations": [],
+      "limits_preview": null,
+      "export_soc_needed_pct": null,
+      "export_soc_needed_at": null,
+      "export_skips": [],
+      "pre_window_drain_kwh": 7.86875,
+      "dispatch_ev_kwh": 6,
+      "shortfall_before_window_kwh": 5.18075,
+      "shortfall_after_window_kwh": null,
+      "run_out_before_window_at": "2025-10-26T18:38:20.214592+00:00",
+      "run_out_after_window_at": "2025-10-27T12:00:00+00:00",
+      "forecast_note": "These figures are forecasts for the plan horizon, not measured costs.",
+      "forecast_sentence": "Forecast for this plan: \u00a32.14 (\u00a33.76 without battery).",
+      "reasons": [
+        {
+          "code": "effective_limits",
+          "sentence": "Effective limits: Legacy settings; charge 3.19 kW DC; discharge 3.20 kW; import 18.00 kW; site export 3.68 kW."
+        },
+        {
+          "code": "charge_target",
+          "sentence": "Charge the house battery with 3.51 kWh to reach 33% SoC."
+        },
+        {
+          "code": "pre_window_drain_kwh",
+          "sentence": "Expected drain before charging: 7.87 kWh; net usable energy at the window start: -5.18 kWh."
+        },
+        {
+          "code": "shortfall_before_window",
+          "sentence": "The battery is forecast to reach minimum SoC at 18:38 before the charge window. Forecast shortfall before the charge window: 5.18 kWh."
+        },
+        {
+          "code": "shortfall_after_window",
+          "sentence": "The battery is forecast to reach minimum SoC at 12:00 after the charge window."
+        },
+        {
+          "code": "dispatch_ev_kwh",
+          "sentence": "EV dispatch energy: 6.00 kWh planned by Octopus."
+        }
+      ],
+      "annotations": [
+        {
+          "at": "2025-10-26T18:38:20.214592+00:00",
+          "code": "shortfall_before_window",
+          "sentence": "The battery is forecast to reach minimum SoC at 18:38 before the charge window. Forecast shortfall before the charge window: 5.18 kWh."
+        },
+        {
+          "at": "2025-10-26T23:30:00+00:00",
+          "code": "charge_target",
+          "sentence": "Charge the house battery with 3.51 kWh to reach 33% SoC."
+        },
+        {
+          "at": "2025-10-26T23:30:00+00:00",
+          "code": "pre_window_drain_kwh",
+          "sentence": "Expected drain before charging: 7.87 kWh; net usable energy at the window start: -5.18 kWh."
+        },
+        {
+          "at": "2025-10-27T12:00:00+00:00",
+          "code": "shortfall_after_window",
+          "sentence": "The battery is forecast to reach minimum SoC at 12:00 after the charge window."
+        }
+      ]
+    },
+    "lines": [
+      {
+        "kind": "reserve",
+        "start": "2025-10-26T12:00:00+00:00",
+        "end": "2025-10-26T23:30:00+00:00",
+        "text": "Reserving 7.87 kWh to cover forecast house load until the 23:30 charge window. A 5.18 kWh shortfall will be imported before the charge window.",
+        "kwh": 7.8687
+      },
+      {
+        "kind": "reserve",
+        "start": "2025-10-26T12:00:00+00:00",
+        "end": "2025-10-27T12:00:00+00:00",
+        "text": "Reserving 3.51 kWh to cover forecast house load through the planning horizon because no later cheap slot appears in the horizon.",
+        "kwh": 3.507
+      },
+      {
+        "kind": "hold",
+        "start": "2025-10-26T16:00:00+00:00",
+        "end": "2025-10-26T17:30:00+00:00",
+        "text": "Hold the house battery during a smart-charge dispatch.",
+        "kwh": null
+      },
+      {
+        "kind": "charge",
+        "start": "2025-10-26T23:30:00+00:00",
+        "end": "2025-10-27T05:30:00+00:00",
+        "text": "Charge the house battery with 3.51 kWh to reach 33% SoC.",
+        "kwh": 3.507
+      }
+    ],
+    "horizon_start": "2025-10-26T12:00:00+00:00",
+    "today_start": "2025-10-26T00:00:00+01:00",
+    "slot_minutes": 30,
+    "now": "2025-10-26T12:00:00+00:00",
+    "slots": [
+      {
+        "start": "2025-10-26T12:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.376,
+        "solar_kwh": 0.442,
+        "solar_raw_kwh": 0.52,
+        "actions": []
+      },
+      {
+        "start": "2025-10-26T12:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.376,
+        "solar_kwh": 0.3867,
+        "solar_raw_kwh": 0.455,
+        "actions": []
+      },
+      {
+        "start": "2025-10-26T13:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.376,
+        "solar_kwh": 0.3315,
+        "solar_raw_kwh": 0.39,
+        "actions": []
+      },
+      {
+        "start": "2025-10-26T13:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.376,
+        "solar_kwh": 0.2762,
+        "solar_raw_kwh": 0.325,
+        "actions": []
+      },
+      {
+        "start": "2025-10-26T14:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.376,
+        "solar_kwh": 0.221,
+        "solar_raw_kwh": 0.26,
+        "actions": []
+      },
+      {
+        "start": "2025-10-26T14:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.376,
+        "solar_kwh": 0.1658,
+        "solar_raw_kwh": 0.195,
+        "actions": []
+      },
+      {
+        "start": "2025-10-26T15:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.376,
+        "solar_kwh": 0.1105,
+        "solar_raw_kwh": 0.13,
+        "actions": []
+      },
+      {
+        "start": "2025-10-26T15:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.376,
+        "solar_kwh": 0.0553,
+        "solar_raw_kwh": 0.065,
+        "actions": []
+      },
+      {
+        "start": "2025-10-26T16:00:00+00:00",
+        "import_price": 0.069,
+        "export_price": 0.0,
+        "cheap_frac": 1.0,
+        "load_kwh": 0.699,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": [
+          "hold"
+        ]
+      },
+      {
+        "start": "2025-10-26T16:30:00+00:00",
+        "import_price": 0.069,
+        "export_price": 0.0,
+        "cheap_frac": 1.0,
+        "load_kwh": 0.699,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": [
+          "hold"
+        ]
+      },
+      {
+        "start": "2025-10-26T17:00:00+00:00",
+        "import_price": 0.069,
+        "export_price": 0.0,
+        "cheap_frac": 1.0,
+        "load_kwh": 0.699,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": [
+          "hold"
+        ]
+      },
+      {
+        "start": "2025-10-26T17:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.699,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2025-10-26T18:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.699,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2025-10-26T18:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.699,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2025-10-26T19:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.699,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2025-10-26T19:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.699,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2025-10-26T20:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.699,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2025-10-26T20:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.699,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2025-10-26T21:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.376,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2025-10-26T21:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.376,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2025-10-26T22:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.376,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2025-10-26T22:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.376,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2025-10-26T23:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.376,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2025-10-26T23:30:00+00:00",
+        "import_price": 0.069,
+        "export_price": 0.0,
+        "cheap_frac": 1.0,
+        "load_kwh": 0.376,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": [
+          "charge"
+        ]
+      },
+      {
+        "start": "2025-10-27T00:00:00+00:00",
+        "import_price": 0.069,
+        "export_price": 0.0,
+        "cheap_frac": 1.0,
+        "load_kwh": 0.23,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": [
+          "charge"
+        ]
+      },
+      {
+        "start": "2025-10-27T00:30:00+00:00",
+        "import_price": 0.069,
+        "export_price": 0.0,
+        "cheap_frac": 1.0,
+        "load_kwh": 0.23,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": [
+          "charge"
+        ]
+      },
+      {
+        "start": "2025-10-27T01:00:00+00:00",
+        "import_price": 0.069,
+        "export_price": 0.0,
+        "cheap_frac": 1.0,
+        "load_kwh": 0.23,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": [
+          "charge"
+        ]
+      },
+      {
+        "start": "2025-10-27T01:30:00+00:00",
+        "import_price": 0.069,
+        "export_price": 0.0,
+        "cheap_frac": 1.0,
+        "load_kwh": 0.23,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": [
+          "charge"
+        ]
+      },
+      {
+        "start": "2025-10-27T02:00:00+00:00",
+        "import_price": 0.069,
+        "export_price": 0.0,
+        "cheap_frac": 1.0,
+        "load_kwh": 0.23,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": [
+          "charge"
+        ]
+      },
+      {
+        "start": "2025-10-27T02:30:00+00:00",
+        "import_price": 0.069,
+        "export_price": 0.0,
+        "cheap_frac": 1.0,
+        "load_kwh": 0.23,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": [
+          "charge"
+        ]
+      },
+      {
+        "start": "2025-10-27T03:00:00+00:00",
+        "import_price": 0.069,
+        "export_price": 0.0,
+        "cheap_frac": 1.0,
+        "load_kwh": 0.23,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": [
+          "charge"
+        ]
+      },
+      {
+        "start": "2025-10-27T03:30:00+00:00",
+        "import_price": 0.069,
+        "export_price": 0.0,
+        "cheap_frac": 1.0,
+        "load_kwh": 0.23,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": [
+          "charge"
+        ]
+      },
+      {
+        "start": "2025-10-27T04:00:00+00:00",
+        "import_price": 0.069,
+        "export_price": 0.0,
+        "cheap_frac": 1.0,
+        "load_kwh": 0.23,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": [
+          "charge"
+        ]
+      },
+      {
+        "start": "2025-10-27T04:30:00+00:00",
+        "import_price": 0.069,
+        "export_price": 0.0,
+        "cheap_frac": 1.0,
+        "load_kwh": 0.23,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": [
+          "charge"
+        ]
+      },
+      {
+        "start": "2025-10-27T05:00:00+00:00",
+        "import_price": 0.069,
+        "export_price": 0.0,
+        "cheap_frac": 1.0,
+        "load_kwh": 0.23,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": [
+          "charge"
+        ]
+      },
+      {
+        "start": "2025-10-27T05:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.23,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2025-10-27T06:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.402,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2025-10-27T06:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.402,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2025-10-27T07:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.402,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2025-10-27T07:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.402,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2025-10-27T08:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.402,
+        "solar_kwh": 0.0,
+        "solar_raw_kwh": 0.0,
+        "actions": []
+      },
+      {
+        "start": "2025-10-27T08:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.402,
+        "solar_kwh": 0.0553,
+        "solar_raw_kwh": 0.065,
+        "actions": []
+      },
+      {
+        "start": "2025-10-27T09:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.402,
+        "solar_kwh": 0.1105,
+        "solar_raw_kwh": 0.13,
+        "actions": []
+      },
+      {
+        "start": "2025-10-27T09:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.402,
+        "solar_kwh": 0.1658,
+        "solar_raw_kwh": 0.195,
+        "actions": []
+      },
+      {
+        "start": "2025-10-27T10:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.402,
+        "solar_kwh": 0.221,
+        "solar_raw_kwh": 0.26,
+        "actions": []
+      },
+      {
+        "start": "2025-10-27T10:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.402,
+        "solar_kwh": 0.2762,
+        "solar_raw_kwh": 0.325,
+        "actions": []
+      },
+      {
+        "start": "2025-10-27T11:00:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.402,
+        "solar_kwh": 0.3315,
+        "solar_raw_kwh": 0.39,
+        "actions": []
+      },
+      {
+        "start": "2025-10-27T11:30:00+00:00",
+        "import_price": 0.3,
+        "export_price": 0.0,
+        "cheap_frac": 0.0,
+        "load_kwh": 0.402,
+        "solar_kwh": 0.3867,
+        "solar_raw_kwh": 0.455,
+        "actions": []
+      }
+    ],
+    "soc": [
+      {
+        "at": "2025-10-26T12:00:00+00:00",
+        "soc_pct": 30
+      },
+      {
+        "at": "2025-10-26T12:30:00+00:00",
+        "soc_pct": 30.0
+      },
+      {
+        "at": "2025-10-26T13:00:00+00:00",
+        "soc_pct": 30.0
+      },
+      {
+        "at": "2025-10-26T13:30:00+00:00",
+        "soc_pct": 29.8344
+      },
+      {
+        "at": "2025-10-26T14:00:00+00:00",
+        "soc_pct": 29.4634
+      },
+      {
+        "at": "2025-10-26T14:30:00+00:00",
+        "soc_pct": 28.8867
+      },
+      {
+        "at": "2025-10-26T15:00:00+00:00",
+        "soc_pct": 28.1045
+      },
+      {
+        "at": "2025-10-26T15:30:00+00:00",
+        "soc_pct": 27.1168
+      },
+      {
+        "at": "2025-10-26T16:00:00+00:00",
+        "soc_pct": 25.9235
+      },
+      {
+        "at": "2025-10-26T16:30:00+00:00",
+        "soc_pct": 25.9235
+      },
+      {
+        "at": "2025-10-26T17:00:00+00:00",
+        "soc_pct": 25.9235
+      },
+      {
+        "at": "2025-10-26T17:30:00+00:00",
+        "soc_pct": 25.9235
+      },
+      {
+        "at": "2025-10-26T18:00:00+00:00",
+        "soc_pct": 23.3231
+      },
+      {
+        "at": "2025-10-26T18:30:00+00:00",
+        "soc_pct": 20.7227
+      },
+      {
+        "at": "2025-10-26T19:00:00+00:00",
+        "soc_pct": 20.0
+      },
+      {
+        "at": "2025-10-26T19:30:00+00:00",
+        "soc_pct": 20.0
+      },
+      {
+        "at": "2025-10-26T20:00:00+00:00",
+        "soc_pct": 20.0
+      },
+      {
+        "at": "2025-10-26T20:30:00+00:00",
+        "soc_pct": 20.0
+      },
+      {
+        "at": "2025-10-26T21:00:00+00:00",
+        "soc_pct": 20.0
+      },
+      {
+        "at": "2025-10-26T21:30:00+00:00",
+        "soc_pct": 20.0
+      },
+      {
+        "at": "2025-10-26T22:00:00+00:00",
+        "soc_pct": 20.0
+      },
+      {
+        "at": "2025-10-26T22:30:00+00:00",
+        "soc_pct": 20.0
+      },
+      {
+        "at": "2025-10-26T23:00:00+00:00",
+        "soc_pct": 20.0
+      },
+      {
+        "at": "2025-10-26T23:30:00+00:00",
+        "soc_pct": 20.0
+      },
+      {
+        "at": "2025-10-27T00:00:00+00:00",
+        "soc_pct": 21.0872
+      },
+      {
+        "at": "2025-10-27T00:30:00+00:00",
+        "soc_pct": 22.1745
+      },
+      {
+        "at": "2025-10-27T01:00:00+00:00",
+        "soc_pct": 23.2617
+      },
+      {
+        "at": "2025-10-27T01:30:00+00:00",
+        "soc_pct": 24.349
+      },
+      {
+        "at": "2025-10-27T02:00:00+00:00",
+        "soc_pct": 25.4362
+      },
+      {
+        "at": "2025-10-27T02:30:00+00:00",
+        "soc_pct": 26.5234
+      },
+      {
+        "at": "2025-10-27T03:00:00+00:00",
+        "soc_pct": 27.6107
+      },
+      {
+        "at": "2025-10-27T03:30:00+00:00",
+        "soc_pct": 28.6979
+      },
+      {
+        "at": "2025-10-27T04:00:00+00:00",
+        "soc_pct": 29.7852
+      },
+      {
+        "at": "2025-10-27T04:30:00+00:00",
+        "soc_pct": 30.8724
+      },
+      {
+        "at": "2025-10-27T05:00:00+00:00",
+        "soc_pct": 31.9596
+      },
+      {
+        "at": "2025-10-27T05:30:00+00:00",
+        "soc_pct": 33.0469
+      },
+      {
+        "at": "2025-10-27T06:00:00+00:00",
+        "soc_pct": 32.1912
+      },
+      {
+        "at": "2025-10-27T06:30:00+00:00",
+        "soc_pct": 30.6957
+      },
+      {
+        "at": "2025-10-27T07:00:00+00:00",
+        "soc_pct": 29.2001
+      },
+      {
+        "at": "2025-10-27T07:30:00+00:00",
+        "soc_pct": 27.7046
+      },
+      {
+        "at": "2025-10-27T08:00:00+00:00",
+        "soc_pct": 26.2091
+      },
+      {
+        "at": "2025-10-27T08:30:00+00:00",
+        "soc_pct": 24.7135
+      },
+      {
+        "at": "2025-10-27T09:00:00+00:00",
+        "soc_pct": 23.4235
+      },
+      {
+        "at": "2025-10-27T09:30:00+00:00",
+        "soc_pct": 22.3391
+      },
+      {
+        "at": "2025-10-27T10:00:00+00:00",
+        "soc_pct": 21.4602
+      },
+      {
+        "at": "2025-10-27T10:30:00+00:00",
+        "soc_pct": 20.7868
+      },
+      {
+        "at": "2025-10-27T11:00:00+00:00",
+        "soc_pct": 20.319
+      },
+      {
+        "at": "2025-10-27T11:30:00+00:00",
+        "soc_pct": 20.0567
+      }
+    ]
+  }
+}

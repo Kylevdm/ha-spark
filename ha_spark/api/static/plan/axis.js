@@ -3,7 +3,7 @@ import {html, useState, useRef, useLayoutEffect}
 import {formatDate, relativeDateTime} from "../dates.js";
 import {ActionLanes, SolarLane} from "./lanes.js";
 import {bandClass} from "./carbon.js";
-import {SocLane} from "./soc.js";
+import {SocLane, recordedOverlay} from "./soc.js";
 
 // The API has already resolved the household clock, including repeated hours.
 const timeLabel = instant => `${instant.slice(11, 16)} ${instant.slice(19)}`;
@@ -78,7 +78,8 @@ function WhyMarkers({markers, grid, start, end}) {
     });
 }
 
-export function Axis({timeline, selectedLine, history, carbon, markers, anchorView, dates}) {
+export function Axis({timeline, selectedLine, history, carbon, activity, activityFailed, markers,
+    anchorView, dates, proto}) {
     const [selected, setSelected] = useState(null);
     const scroll = useRef(null);
     const slots = timeline.slots;
@@ -117,6 +118,8 @@ export function Axis({timeline, selectedLine, history, carbon, markers, anchorVi
     const rows = new Map((carbon?.rows ?? []).map(row => [Date.parse(row.start), row]));
     const endsAt = carbon?.ends_at ? Date.parse(carbon.ends_at) : null;
     const detail = selected == null ? null : slots[selected];
+    // The overlay goes left of the horizon, from today's start to now.
+    const recorded = recordedOverlay({activity, failed: activityFailed, timeline});
     const soc = detail ? timeline.soc?.find(point =>
         Date.parse(point.at) === Date.parse(detail.start))?.soc_pct : null;
     return html`<section aria-label="Plan timeline">
@@ -130,7 +133,8 @@ export function Axis({timeline, selectedLine, history, carbon, markers, anchorVi
                     x=${Math.max(xMs(horizon), x(selectedLine.start))} y="35"
                     width=${Math.max(0, Math.min(right, x(selectedLine.end))
                         - Math.max(xMs(horizon), x(selectedLine.start)))} height="640"/>` : null}
-                <${SocLane} timeline=${timeline} x=${x} left=${xMs(horizon)} right=${right} dates=${dates}/>
+                <${SocLane} timeline=${timeline} x=${x} left=${xMs(horizon)} right=${right}
+                    dates=${dates} recorded=${recorded} proto=${proto} clockAt=${clock}/>
                 <${SolarLane} timeline=${timeline} history=${history} x=${x}
                     slotWidth=${slotWidth} left=${left} right=${right}/>
                 <g aria-label="Grid carbon intensity by half-hour">

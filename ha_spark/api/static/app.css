@@ -64,6 +64,14 @@ dialog { max-width: min(36rem, 95vw); background: var(--surface); color: var(--t
 .soc-point { fill: var(--accent); }
 .soc-min { stroke: var(--muted); stroke-dasharray: 3 3; }
 .soc-target { stroke: var(--accent); stroke-dasharray: 6 3; }
+/* #861 prototype: planned and actual SoC over today's elapsed half-hours. */
+.series.soc-recorded-planned { stroke: var(--accent); stroke-dasharray: 6 3; }
+.series.soc-recorded-actual { stroke: var(--text); }
+.soc-recorded-band { fill: var(--accent); fill-opacity: .35; stroke: none; }
+.soc-recorded-point { stroke: none; }
+.soc-recorded-point.planned { fill: var(--accent); }
+.soc-recorded-point.actual { fill: var(--text); }
+.soc-recorded-key { color: var(--muted); font-size: .875rem; }
 .series.solar_raw_kwh { stroke: #ca8a04; stroke-dasharray: 5 3; }
 .series-key.solar_raw_kwh { fill: #ca8a04; }
 .series.solar_measured_kwh { stroke: #ca8a04; }
@@ -386,6 +394,34 @@ dialog { max-width: min(36rem, 95vw); background: var(--surface); color: var(--t
 }
 .activity-layout h2 { margin: 0 0 .5rem; font-size: 1.1rem; }
 .activity-ribbon-figure { margin: .5rem 0 .85rem; }
+/* #861 prototype: the planned-vs-actual SoC strip, same index as the ribbon. */
+.activity-soc { margin: 0 0 .85rem; min-width: 0; }
+.activity-soc-chart { display: block; width: 100%; height: 4.5rem; }
+.activity-soc-axis {
+    display: flex;
+    justify-content: space-between;
+    color: var(--muted);
+    font-size: .8rem;
+    margin: .2rem 0 0;
+}
+.activity-soc-numbers {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .1rem .9rem;
+    margin: .3rem 0 0;
+    font-size: .85rem;
+}
+.activity-soc-key, .activity-soc-scale { flex-basis: 100%; color: var(--muted); font-size: .8rem; }
+.soc-strip-line { fill: none; stroke-width: 2; }
+.soc-strip-line.planned { stroke: var(--accent); stroke-dasharray: 5 3; }
+.soc-strip-line.actual { stroke: var(--text); }
+.soc-strip-point { fill: none; stroke-width: 2; stroke-linecap: round; }
+.soc-strip-point.planned { stroke: var(--accent); }
+.soc-strip-point.actual { stroke: var(--text); }
+.soc-strip-bar { fill: var(--text); }
+.soc-strip-zero { stroke: var(--muted); stroke-width: 1; }
+.soc-strip-zero-mark { fill: var(--text); }
+.soc-strip-rule { stroke: var(--border); stroke-width: 1; }
 .activity-ribbon { display: flex; gap: 1px; padding-top: .5rem; }
 .activity-ribbon > span {
     position: relative;
