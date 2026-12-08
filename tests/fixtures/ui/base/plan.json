@@ -848,6 +848,95 @@
         "at": "2026-01-17T11:30:00+00:00",
         "soc_pct": 20.0567
       }
-    ]
+    ],
+    "why": {
+      "soc_trusted": true,
+      "soc_reason": null,
+      "summary": "Charge 3.51 kWh overnight to reach 33 %, because the battery cannot cover tonight's load until the cheap window opens.",
+      "masked_note": null,
+      "cost_note": "A forecast for this plan, not a record of past bills.",
+      "limits_source": "legacy",
+      "limits": {
+        "charge_kw": 3.6,
+        "discharge_kw": 3.6,
+        "import_kw": 13.8,
+        "site_export_kw": 0.0
+      },
+      "allocation": [
+        {
+          "id": "inverter-1",
+          "charge_a": 12.0,
+          "discharge_a": 12.0
+        }
+      ],
+      "target_soc": 33.0,
+      "required_kwh": 3.51,
+      "window_start": "2026-01-16T23:30:00+00:00",
+      "window_end": "2026-01-17T05:30:00+00:00",
+      "reserve_advisory": null,
+      "pre_window_drain_kwh": 7.87,
+      "dispatch_ev_kwh": 4.8,
+      "export_funding": null,
+      "export_soc_needed_pct": null,
+      "export_soc_needed_at": null,
+      "export_skips": [],
+      "run_out_at": "2026-01-16T19:00:00+00:00",
+      "run_out_before_window": true,
+      "shortfall_kwh": 5.18,
+      "shortfall_before_window": true,
+      "limits_preview": null,
+      "reasons": [
+        {
+          "code": "limits",
+          "sentence": "The legacy settings describe one inverter, so charging is capped at 3.60 kW."
+        },
+        {
+          "code": "allocation",
+          "sentence": "The one inverter's battery bank takes 12 A for charge and discharge."
+        },
+        {
+          "code": "target",
+          "sentence": "The 33 % target covers forecast house load through the horizon, leaving nothing over."
+        },
+        {
+          "code": "drain",
+          "sentence": "The house is forecast to draw 7.87 kWh between now and the 23:30 charge window."
+        },
+        {
+          "code": "dispatch",
+          "sentence": "Octopus plans to deliver 4.80 kWh to the car between 16:00 and 17:30, so the house battery is held."
+        },
+        {
+          "code": "run_out",
+          "sentence": "The battery reaches its 20 % minimum SoC at 19:00, before the cheap window opens."
+        },
+        {
+          "code": "shortfall",
+          "sentence": "5.18 kWh is imported at the peak rate between 19:00 and 23:30."
+        }
+      ],
+      "annotations": [
+        {
+          "at": "2026-01-16T16:00:00+00:00",
+          "code": "dispatch",
+          "sentence": "A smart-charge dispatch holds the house battery from 16:00."
+        },
+        {
+          "at": "2026-01-16T19:00:00+00:00",
+          "code": "run_out",
+          "sentence": "The battery reaches its 20 % minimum SoC here."
+        },
+        {
+          "at": "2026-01-16T23:30:00+00:00",
+          "code": "cheap_window",
+          "sentence": "The cheap window opens and charging starts."
+        },
+        {
+          "at": "2026-01-17T05:30:00+00:00",
+          "code": "window_end",
+          "sentence": "Charging stops at the 33 % target."
+        }
+      ]
+    }
   }
 }

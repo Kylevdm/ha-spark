@@ -4,10 +4,15 @@ import {mountMode} from "./mode.js";
 import {Controls} from "./plan/controls.js";
 import {PlanParts} from "./plan/registry.js";
 import {number} from "./plan/axis.js";
+import {
+    WhyAnswerHero, WhyCostsCard, WhyReasons, WhySummary,
+} from "./plan/why.js";
 import {SettingsScreen} from "./settings.js";
 import {Statistics} from "./statistics.js";
 
 const screens = ["plan", "mode", "statistics", "settings"];
+// Throwaway #853 prototype: where the Answer sits on the Plan screen.
+const protoLayout = new URLSearchParams(location.search).get("proto") === "B" ? "B" : "A";
 
 function screenFromHash() {
     const screen = location.hash.slice(2);
@@ -59,26 +64,35 @@ function Plan({health}) {
     if (!timeline) return html`<section><h1>Plan</h1><p>no plan yet</p>
         <${Controls} health=${health} reload=${() => setReloadCount(reloadCount + 1)}/>
         <${PlanParts} health=${health} timeline=${null}/></section>`;
-    const {headline, costs} = timeline;
-    return html`<section>
-        <h1>Plan</h1>
+    const {headline} = timeline;
+    const why = timeline.why ?? null;
+    const trusted = why == null || why.soc_trusted !== false;
+    const head = html`<h1>Plan</h1>
         <${Controls} health=${health} reload=${() => setReloadCount(reloadCount + 1)}/>
         <p>Computed at <time datetime=${payload.generated_at}>${payload.generated_at}</time></p>
-        <p>Model: ${timeline.model} · Strategy: ${timeline.strategy}</p>
-        <dl class="plan-headline">
+        <p>Model: ${timeline.model} · Strategy: ${timeline.strategy}</p>`;
+    if (protoLayout === "A") {
+        return html`<section class="plan-screen">
+            ${head}
+            ${why ? html`<${WhyAnswerHero} timeline=${timeline}/>` : null}
+            <${PlanParts} health=${health} timeline=${timeline}/>
+            <${WhyCostsCard} timeline=${timeline}/>
+            ${why ? html`<${WhyReasons} why=${why}/>` : null}
+        </section>`;
+    }
+    return html`<section class="plan-screen">
+        ${head}
+        ${trusted ? html`<dl class="plan-headline">
             <div><dt>Battery SoC</dt><dd>${number(headline.soc_now, 0)} %</dd></div>
             <div><dt>Target SoC</dt><dd>${number(headline.target_soc, 0)} %</dd></div>
             <div><dt>Charge needed</dt><dd>${number(headline.required_kwh, 2)} kWh</dd></div>
             <div><dt>Minimum SoC</dt><dd>${number(headline.min_soc, 0)} %</dd></div>
             <div><dt>Battery capacity</dt><dd>${number(headline.capacity_kwh, 1)} kWh</dd></div>
-        </dl>
-        <dl class="plan-costs">
-            <div><dt>Planned cost</dt><dd>£ ${number(costs.planned, 2)}</dd></div>
-            <div><dt>Without battery</dt><dd>£ ${number(costs.baseline, 2)}</dd></div>
-            ${costs.export_revenue != null && costs.export_revenue !== 0 ? html`
-                <div><dt>Export revenue</dt><dd>£ ${number(costs.export_revenue, 2)}</dd></div>` : null}
-        </dl>
+        </dl>` : null}
+        <${WhyCostsCard} timeline=${timeline}/>
         <${PlanParts} health=${health} timeline=${timeline}/>
+        ${why ? html`<${WhySummary} why=${why}/>` : null}
+        ${why ? html`<${WhyReasons} why=${why}/>` : null}
     </section>`;
 }
 

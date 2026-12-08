@@ -105,9 +105,96 @@ dialog { max-width: min(36rem, 95vw); background: var(--surface); color: var(--t
 .stats-metrics dt { color: var(--muted); }
 .stats-series { stroke: var(--accent); }
 .stats-bar { fill: var(--accent); }
-@media (max-width: 40rem) {
-    nav a[href="#/statistics"] { overflow-wrap: anywhere; }
-    nav { width: 5rem; padding: .5rem; }
-    nav strong { font-size: .8rem; }
-    header, main { padding: 1rem; }
+/* Throwaway #853 prototype: the plan's Answer view. */
+.plan-screen { padding-bottom: 2rem; }
+.why-eyebrow {
+    margin: 0 0 .5rem;
+    text-transform: uppercase;
+    letter-spacing: .09em;
+    font-size: .75rem;
+    font-weight: 700;
+    color: var(--muted);
+}
+.why-hero {
+    margin: 1rem 0;
+    padding: 1.2rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-top: .35rem solid var(--accent);
+    border-radius: .75rem;
+}
+.why-hero__answer, .why-answer__sentence { margin: .1rem 0 1rem; font-size: 1.4rem; line-height: 1.35; }
+.why-hero__vitals {
+    list-style: none;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: .6rem;
+    margin: 0;
+    padding: 0;
+}
+.why-hero__vitals li { padding: .6rem; background: var(--background); border-radius: .4rem; }
+.why-hero__vitals span { display: block; font-size: .78rem; color: var(--muted); }
+.why-hero__vitals strong { font-size: 1.05rem; }
+.why-hero__facts { display: flex; flex-wrap: wrap; gap: .4rem 1.4rem; margin: .9rem 0 0; }
+.why-hero__facts dt { color: var(--muted); font-size: .85rem; }
+.why-hero__facts dd { margin: .1rem 0 0; }
+.why-answer { margin-top: 1.5rem; }
+.why-answer__sentence { font-size: 1.25rem; }
+.why-costs-card {
+    margin: 1rem 0;
+    padding: 1rem 1.2rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: .75rem;
+}
+.why-costs-card h2 { margin: .1rem 0 .4rem; font-size: 1.05rem; }
+.why-costs-card__figure { margin: 0; font-size: 2.1rem; font-weight: 700; }
+.why-costs-card__compare { margin: .2rem 0 .4rem; }
+.why-costs-card__note { margin: .45rem 0 0; color: var(--muted); font-size: .9rem; }
+.why-disclosure {
+    margin: 1rem 0;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: .75rem;
+}
+.why-disclosure > summary { cursor: pointer; padding: 1rem 1.2rem; font-weight: 700; }
+.why-disclosure > summary::marker { color: var(--accent); }
+.why-disclosure__body { padding: 0 1.2rem 1rem; }
+.why-group { padding: 1rem 0; border-top: 1px solid var(--border); }
+.why-group h3 { margin: 0 0 .4rem; font-size: 1rem; }
+.why-rows { margin: 0; }
+.why-row { display: grid; grid-template-columns: minmax(9rem, 38%) minmax(0, 1fr); gap: .2rem 1rem; padding: .3rem 0; }
+.why-row dt { color: var(--muted); }
+.why-row dd { margin: 0; }
+.why-reason { display: block; margin-top: .15rem; font-size: .88rem; }
+.why-hidden { color: var(--muted); font-style: italic; margin: .4rem 0; }
+.why-note { color: var(--muted); font-size: .9rem; margin: .45rem 0 0; }
+@media (min-width: 64rem) {
+    /* Two columns are the rule above 64rem; the Answer keeps A/B order and
+       splits only its reasons disclosure, so the chart stays full width. */
+    main { max-width: 72rem; }
+    .why-disclosure__body { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 2rem; }
+}
+@media (max-width: 48rem) {
+    /* The side rail becomes a compact menu strip on the owner's phone. */
+    .shell { display: block; }
+    nav {
+        width: auto;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0 .15rem;
+        padding: .35rem .6rem;
+        border-bottom: 1px solid var(--border);
+    }
+    nav strong, nav a { padding: .45rem .3rem; }
+    nav a { padding: .45rem .4rem; }
+    nav a[aria-current="page"] { border-inline-start: 0; border-bottom: .2rem solid var(--accent); }
+    header, main { padding: .75rem; }
+    .why-hero { padding: 1rem; }
+    .why-hero__answer, .why-answer__sentence { font-size: 1.2rem; }
+    .why-hero__vitals { gap: .4rem; }
+    .why-hero__vitals li { padding: .5rem .4rem; }
+    .why-hero__vitals strong { font-size: .95rem; }
+    .why-row { grid-template-columns: minmax(7rem, 45%) minmax(0, 1fr); }
 }
