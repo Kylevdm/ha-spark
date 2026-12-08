@@ -30,6 +30,7 @@ from ha_spark.config import Settings
 from ha_spark.energy.forecast import load_timezone
 from ha_spark.energy.horizon import compute_horizon_geometry
 from ha_spark.energy.models import ChargePlan
+from ha_spark.energy.plan_view import _SOC_MASKED
 from ha_spark.energy.soc_integrity import SocStatus
 from ha_spark.energy.solar_source import ParsedSolarForecast
 from ha_spark.energy.topology import MajorLoadObservation
@@ -391,21 +392,22 @@ def plan_block(
             soc_reason = "".join(c for c in plan.soc.reason if c.isprintable())[:200]
         except (ArithmeticError, TypeError, ValueError):
             soc_reason = ""
-    export_pct = _finite(plan.export_soc_needed_pct, 0)
+    soc_trusted = plan.soc.ok and soc_observation_ok
+    export_pct = _finite(plan.export_soc_needed_pct, 0) if soc_trusted else None
     export_at = _instant(plan.export_soc_needed_at) if export_pct is not None else None
     return {
         "computed_at": computed_at.isoformat(),
-        "soc_trusted": plan.soc.ok and soc_observation_ok,
-        "charge_needed_kwh": _finite(plan.required_kwh, 2),
-        "target_soc_pct": _finite(plan.target_soc, 0),
+        "soc_trusted": soc_trusted,
+        "charge_needed_kwh": _finite(plan.required_kwh, 2) if soc_trusted else None,
+        "target_soc_pct": _finite(plan.target_soc, 0) if soc_trusted else None,
         "forecast_load_kwh": _finite(plan.load_kwh, 2),
         "solar_forecast_kwh": _finite(plan.effective_solar_kwh, 2),
-        "deficit_kwh": _finite(plan.deficit_kwh, 2),
-        "planned_cost_gbp": _finite(plan.planned_cost, 2),
-        "baseline_cost_gbp": _finite(plan.baseline_cost, 2),
+        "deficit_kwh": _finite(plan.deficit_kwh, 2) if soc_trusted else None,
+        "planned_cost_gbp": _finite(plan.planned_cost, 2) if soc_trusted else None,
+        "baseline_cost_gbp": _finite(plan.baseline_cost, 2) if soc_trusted else None,
         "status": {
             "action": status.action if status else None,
-            "reason": status.reason if status else None,
+            "reason": (status.reason if soc_trusted else _SOC_MASKED) if status else None,
             "model": plan.model if plan.model in {"daily", "slots"} else "daily",
             "strategy": plan.strategy if plan.strategy in {"deficit", "fill"} else "deficit",
             "soc_status": plan.soc.status.value,
@@ -416,7 +418,7 @@ def plan_block(
         },
         "next_change": {
             "at": status.next_at.isoformat(), "action": status.next_action,
-            "reason": status.next_reason,
+            "reason": status.next_reason if soc_trusted else _SOC_MASKED,
         } if status is not None and status.next_at is not None else None,
     }
 
