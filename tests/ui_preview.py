@@ -30,6 +30,9 @@ _GET_FIXTURES = {
     "/api/plan": "plan",
     "/api/mode": "mode",
     "/api/carbon": "carbon",
+    # #854 prototype: Home reads the ingress status and savings projections.
+    "/api/status": "status",
+    "/api/savings": "savings",
     # A file named config.json anywhere else looks like a stray add-on manifest.
     "/api/config": "configuration",
     "/api/statistics/repair": "statistics-repair",

@@ -1,0 +1,69 @@
+{
+  "plan": {
+    "now": {
+      "action": "idle",
+      "sentence": "Nothing to charge, export or hold right now."
+    },
+    "next": {
+      "at": "2026-01-16T23:30:00+00:00",
+      "action": "charge",
+      "sentence": "Charging 6.1 kWh to reach 90% by 05:30."
+    },
+    "applied": true,
+    "fallback": {
+      "causes": [
+        "soc_integrity"
+      ]
+    },
+    "soc_trusted": true,
+    "generated_at": "2026-01-16T12:00:00+00:00"
+  },
+  "soc": {
+    "status": "ok",
+    "pct": 67,
+    "age_s": 24
+  },
+  "link": {
+    "solar_source": "entities",
+    "devices": null,
+    "authority_owner": "addon",
+    "evidence": null,
+    "flexibility_events": null,
+    "topology_source": "legacy",
+    "topology_revision": null,
+    "topology_reason": null,
+    "major_loads_reason": null,
+    "supply_guard_reason": null,
+    "state": "never_connected",
+    "site_id": null,
+    "integration_release_version": null,
+    "api_version": null,
+    "sent_at": null,
+    "snapshot_age_s": null,
+    "refused_site_id": null,
+    "native_soc_status": "unavailable",
+    "native_soc_pct": null,
+    "native_soc_age_s": null
+  },
+  "mode": {
+    "operating_mode": "optimise",
+    "authority": {
+      "mode": "optimise",
+      "epoch": 4,
+      "transition": null,
+      "transition_target": null,
+      "transition_state": null,
+      "failing_actions": [],
+      "holds": [],
+      "fallback": {
+        "active": true,
+        "causes": [
+          "soc_integrity"
+        ]
+      },
+      "last_changed_at": "2026-01-16T12:00:00+00:00",
+      "requester_kind": "system",
+      "save_failed": false
+    }
+  }
+}

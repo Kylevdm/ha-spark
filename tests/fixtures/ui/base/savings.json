@@ -1,0 +1,38 @@
+{
+  "ranges": [
+    {
+      "range": "week",
+      "start": "2026-01-12T00:00:00+00:00",
+      "end": "2026-01-16T12:00:00+00:00",
+      "battery_savings": 4.38,
+      "actual_cost": 21.82,
+      "no_battery_cost": 26.2,
+      "axle_earnings": 0,
+      "free_session_value": 0.72,
+      "coverage_pct": 100
+    },
+    {
+      "range": "month",
+      "start": "2026-01-01T00:00:00+00:00",
+      "end": "2026-01-16T12:00:00+00:00",
+      "battery_savings": 15.42,
+      "actual_cost": 80.86,
+      "no_battery_cost": 96.28,
+      "axle_earnings": 2.89,
+      "free_session_value": 2.37,
+      "coverage_pct": 99.5
+    },
+    {
+      "range": "all",
+      "start": "2025-03-14T11:30:00+00:00",
+      "end": "2026-01-16T12:00:00+00:00",
+      "battery_savings": 169.54,
+      "actual_cost": 3278.96,
+      "no_battery_cost": 3448.5,
+      "axle_earnings": 31.88,
+      "free_session_value": 15.02,
+      "coverage_pct": 96.8
+    }
+  ],
+  "ledger": "ok"
+}

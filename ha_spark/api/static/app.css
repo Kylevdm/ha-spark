@@ -197,3 +197,91 @@ dialog { max-width: min(36rem, 95vw); background: var(--surface); color: var(--t
 .why-reasons summary::marker { color: var(--accent); }
 .why-reasons > div { padding: 0 1rem .85rem; overflow-wrap: anywhere; }
 .why-reasons li + li { margin-top: .35rem; }
+
+/* #854 prototype: the Home status ledger. */
+.home h1 { margin-top: 0; }
+.home-columns { display: grid; gap: 1rem; }
+.home-ledger {
+    margin: 0;
+    padding: 0 1rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: .5rem;
+}
+.home-site { margin-top: .75rem; }
+.home-row {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: .15rem;
+    padding: .7rem 0;
+    border-top: 1px solid var(--border);
+}
+.home-row:first-child { border-top: 0; }
+.home-row dt { color: var(--muted); font-weight: 600; }
+.home-row dd { margin: 0; overflow-wrap: anywhere; }
+.home-row-warn dd { color: var(--text); }
+.home-plan.is-greyed { opacity: .55; }
+.home-notice {
+    margin: 0 0 .6rem;
+    padding: .6rem .8rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-inline-start: .3rem solid #ca8a04;
+    border-radius: .4rem;
+}
+.home-muted { color: var(--muted); }
+.home-paused { display: block; margin-top: .35rem; color: var(--muted); }
+.home-chip {
+    padding: 0 .35rem;
+    border: 1px solid var(--border);
+    border-radius: .25rem;
+    font-size: .85rem;
+    text-transform: uppercase;
+    letter-spacing: .03em;
+}
+.home-devices { margin: .2rem 0 0; padding-inline-start: 1.1rem; }
+.home-update { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.home-update span { color: var(--muted); }
+.home-update button { margin: 0; }
+.home-savings {
+    padding: 1rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: .5rem;
+}
+.home-savings h2 { margin-top: 0; }
+.home-note { color: var(--muted); font-size: .9rem; }
+.home-savings-table {
+    width: 100%;
+    border-collapse: collapse;
+}
+.home-savings-table th, .home-savings-table td {
+    padding: .45rem .3rem;
+    border-bottom: 1px solid var(--border);
+    text-align: start;
+    vertical-align: top;
+}
+.home-savings-table thead th { color: var(--muted); font-size: .85rem; font-weight: 600; }
+.home-savings-table tbody th { font-weight: 600; }
+.home-money { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.home-axle { margin: .8rem 0; padding-inline-start: 1.1rem; }
+.home-free { margin: .8rem 0; }
+.home-visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+@media (width >= 30rem) {
+    .home-row { grid-template-columns: 7.5rem minmax(0, 1fr); gap: 1rem; }
+}
+@media (width >= 64rem) {
+    main:has(.home) { max-width: 80rem; }
+    .home-columns {
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        gap: 1.5rem;
+        align-items: start;
+    }
+}

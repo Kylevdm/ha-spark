@@ -1,0 +1,49 @@
+{
+  "plan": null,
+  "soc": {
+    "status": "ok",
+    "pct": 58,
+    "age_s": 21
+  },
+  "link": {
+    "solar_source": "entities",
+    "devices": null,
+    "authority_owner": "addon",
+    "evidence": null,
+    "flexibility_events": null,
+    "topology_source": "legacy",
+    "topology_revision": null,
+    "topology_reason": null,
+    "major_loads_reason": null,
+    "supply_guard_reason": null,
+    "state": "never_connected",
+    "site_id": null,
+    "integration_release_version": null,
+    "api_version": null,
+    "sent_at": null,
+    "snapshot_age_s": null,
+    "refused_site_id": null,
+    "native_soc_status": "unavailable",
+    "native_soc_pct": null,
+    "native_soc_age_s": null
+  },
+  "mode": {
+    "operating_mode": "observe",
+    "authority": {
+      "mode": "observe",
+      "epoch": 1,
+      "transition": null,
+      "transition_target": null,
+      "transition_state": null,
+      "failing_actions": [],
+      "holds": [],
+      "fallback": {
+        "active": false,
+        "causes": []
+      },
+      "last_changed_at": "2026-01-16T12:00:00+00:00",
+      "requester_kind": "system",
+      "save_failed": false
+    }
+  }
+}
