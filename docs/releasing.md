@@ -62,7 +62,7 @@ There is no s6 or bashio, so `run.sh` is plain shell and `config.yaml` sets
 The v1 programme is now [#247](https://github.com/Kylevdm/ha-spark/issues/247):
 an ingress app, companion HACS integration and UI-owned configuration for new
 households. Compatible #94 requirements remain below. See the individual
-[carry-over dispositions](258-v1-gate-carryover.md). The owner dropped the
+[carry-over dispositions](https://github.com/Kylevdm/ha-spark/blob/25d9c8dbb4be2fe3b56ef57edb4e44f456260315/docs/258-v1-gate-carryover.md). The owner dropped the
 phone digest from the gate on 2026-12-03.
 
 The pre-1.0 line continues `0.x`; the misused `v1.0.0-rc1`–`rc4` tags were
