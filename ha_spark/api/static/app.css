@@ -122,17 +122,19 @@ dialog { max-width: min(36rem, 95vw); background: var(--surface); color: var(--t
     .shell > nav {
         display: flex;
         align-items: center;
-        /* #854: five nav items must fit at 390 px, so the strip's spacing is
-           tighter than the original four-item layout. */
-        gap: .05rem;
+        /* #854/#858: six nav items (Home, Plan, Activity, Mode, Statistics,
+           Settings) must fit at 390 px without scrolling, so the strip's
+           spacing is tighter than the original four-item layout. */
+        gap: 0;
         width: auto;
-        padding: .35rem .3rem;
+        padding: .35rem .15rem;
         overflow-x: auto;
         border-bottom: 1px solid var(--border);
     }
     .shell > nav > :is(strong, a) {
         flex: 0 0 auto;
-        padding: .45rem .25rem;
+        padding: .45rem .15rem;
+        font-size: .9rem;
         white-space: nowrap;
     }
     .shell > nav a[aria-current="page"] {
@@ -361,4 +363,203 @@ dialog { max-width: min(36rem, 95vw); background: var(--surface); color: var(--t
 .home-update button { margin: 0; }
 @media (width >= 30rem) {
     .home-row { grid-template-columns: 7.5rem minmax(0, 1fr); gap: 1rem; }
+}
+
+/* #858 prototype: Activity — the day at a glance, then the hour-by-hour
+   spine. Row wording is not built here; the module only formats payload
+   numbers and holds code→word tables. */
+.activity {
+    --activity-export: #6d28d9;
+    --activity-hold: #a16207;
+    --activity-notice: #1d4ed8;
+    --activity-alert: #b91c1c;
+    --activity-axle: #7c3aed;
+    overflow-wrap: anywhere;
+}
+@media (prefers-color-scheme: dark) {
+    .activity {
+        --activity-export: #c4b5fd;
+        --activity-hold: #fcd34d;
+        --activity-notice: #93c5fd;
+        --activity-alert: #fca5a5;
+        --activity-axle: #d8b4fe;
+    }
+}
+.activity h1 { margin-top: 0; }
+.activity h2 { margin: 1rem 0 .45rem; font-size: 1.05rem; }
+.activity h3 { margin: .1rem 0 .3rem; }
+.activity button { margin: 0; }
+.activity-day {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: .4rem;
+    margin: .4rem 0 .75rem;
+}
+.activity-day button { padding: .45rem .55rem; font-size: .86rem; }
+.activity-day strong { min-width: 0; text-align: center; }
+.activity-lede { color: var(--muted); margin: .1rem 0 .5rem; max-width: 46rem; }
+.activity-note { color: var(--muted); font-size: .85rem; margin: .25rem 0; }
+.activity-glance { display: grid; gap: .6rem; align-content: start; min-width: 0; }
+.activity-empty,
+.activity-unavailable {
+    margin: 0;
+    padding: .6rem .8rem;
+    color: var(--text);
+    background: var(--surface);
+    border: 1px dashed var(--border);
+    border-radius: .4rem;
+}
+.activity-unavailable {
+    border-style: solid;
+    border-inline-start: .3rem solid var(--activity-alert);
+}
+
+/* The day's counts per kind, one line that wraps. */
+.activity-counts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .3rem .9rem;
+    margin: 0;
+    padding: .65rem .85rem;
+    list-style: none;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: .5rem;
+    font-size: .9rem;
+    color: var(--muted);
+}
+.activity-counts strong { color: var(--text); font-variant-numeric: tabular-nums; }
+.activity-counts .is-unavailable { color: var(--muted); font-style: italic; }
+
+/* Variant B: one sliver per half-hour, sized to fit the phone width. */
+.activity-ribbon-figure { margin: 0; }
+.activity-marks,
+.activity-ribbon { display: flex; gap: 1px; }
+.activity-marks { height: .8rem; align-items: center; }
+.activity-marks span { flex: 1; min-width: 0; height: 2px; background: transparent; }
+.activity-marks span.is-on { height: .45rem; border-radius: .2rem; background: var(--text); }
+.activity-ribbon { height: 3.2rem; align-items: stretch; }
+.activity-ribbon span { flex: 1; min-width: 0; border-radius: 1px; background: var(--border); }
+.activity-ribbon span.is-empty { background: transparent; border: 1px dotted var(--border); }
+.activity-ribbon span.is-charge { background: var(--accent); }
+.activity-ribbon span.is-export { background: var(--activity-export); }
+.activity-ribbon span.is-hold { background: var(--activity-hold); }
+.activity-ribbon span.is-none { background: var(--border); }
+.activity-ribbon span.is-unwritten { opacity: .4; }
+.activity-ribbon-figure figcaption { margin-top: .35rem; }
+.activity-axis {
+    display: flex;
+    justify-content: space-between;
+    margin-top: .2rem;
+    font-size: .7rem;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+}
+
+/* The rare events in full. */
+.activity-cards { list-style: none; margin: 0; padding: 0; display: grid; gap: .55rem; }
+.activity-card {
+    padding: .7rem .85rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-inline-start: .3rem solid var(--muted);
+    border-radius: .5rem;
+}
+.activity-card.is-mode { border-inline-start-color: var(--accent); }
+.activity-card.is-export { border-inline-start-color: var(--activity-export); }
+.activity-card.is-notice { border-inline-start-color: var(--activity-notice); }
+.activity-card.is-command { border-inline-start-color: var(--text); }
+.activity-card.is-axle { border-inline-start-color: var(--activity-axle); }
+.activity-card.is-alert { border-inline-start-color: var(--activity-alert); }
+.activity-card-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: .6rem;
+}
+.activity-card-tag {
+    font-size: .75rem;
+    letter-spacing: .05em;
+    text-transform: uppercase;
+    color: var(--muted);
+}
+.activity-card-time { color: var(--muted); font-size: .85rem; white-space: nowrap; }
+.activity-card p { margin: .3rem 0 0; }
+.activity-sequence { list-style: none; margin: .2rem 0 0; padding: 0; font-size: .92rem; }
+.activity-sequence li { padding: .15rem 0; }
+.activity-sequence span { color: var(--muted); font-variant-numeric: tabular-nums; }
+.activity-more {
+    justify-self: start;
+    padding: .5rem .8rem;
+    color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: .4rem;
+    font-weight: 600;
+}
+
+/* The hour-by-hour spine and its kind chips. */
+.activity-spine { display: grid; gap: .5rem; align-content: start; min-width: 0; }
+.activity-spine[hidden] { display: none; }
+.activity-chips { display: flex; flex-wrap: wrap; gap: .35rem; }
+.activity-chips button {
+    padding: .35rem .6rem;
+    color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    font-size: .85rem;
+}
+.activity-chips button[aria-pressed="true"] {
+    border-color: var(--accent);
+    box-shadow: inset 0 0 0 1px var(--accent);
+    font-weight: 600;
+}
+.activity-chips span { color: var(--muted); margin-inline-start: .3rem; font-variant-numeric: tabular-nums; }
+.activity-hours { list-style: none; margin: 0; padding: 0; display: grid; gap: .5rem; }
+.activity-hour {
+    padding: .5rem .75rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: .5rem;
+}
+.activity-hour h3 {
+    margin: 0 0 .25rem;
+    font-size: .85rem;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+}
+.activity-rows { list-style: none; margin: 0; padding: 0; }
+.activity-row {
+    display: grid;
+    grid-template-columns: 4.2rem minmax(0, 1fr);
+    gap: .1rem .5rem;
+    padding: .35rem 0;
+    border-top: 1px solid var(--border);
+    font-size: .92rem;
+}
+.activity-row:first-child { border-top: 0; }
+.activity-time { color: var(--muted); font-variant-numeric: tabular-nums; }
+.activity-main { min-width: 0; }
+.activity-kind { font-size: .82rem; color: var(--muted); }
+.activity-meta { color: var(--muted); }
+.activity-meta::before { content: " · "; }
+.activity-written { display: block; color: var(--muted); font-size: .85rem; }
+
+/* Above 64rem the spine sits open beside the glance: same markup order, the
+   toggle simply stays collapsed. */
+@media (width > 64rem) {
+    .activity {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+        column-gap: 1rem;
+        align-items: start;
+    }
+    .activity > :is(h1, .activity-day, .activity-lede) { grid-column: 1 / -1; }
+    .activity-glance { grid-column: 1; }
+    .activity-spine { grid-column: 2; }
+    .activity-spine[hidden] { display: grid; }
+    .activity-more { display: none; }
+    .activity-ribbon { height: 4rem; }
 }

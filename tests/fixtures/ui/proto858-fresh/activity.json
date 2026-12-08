@@ -1,0 +1,16 @@
+{
+  "day": {
+    "date": "2026-01-16",
+    "older": null,
+    "newer": null
+  },
+  "authority_owner": "addon",
+  "sources": {
+    "readiness_slots": "unavailable",
+    "axle_events": "unavailable",
+    "activity": "unavailable"
+  },
+  "slots": [],
+  "axle_events": [],
+  "events": []
+}

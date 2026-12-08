@@ -17,8 +17,10 @@ const REPAIR = "configuration_repair";
 const HOLD_CAUSES = new Map([
     ["ev", "Car charging"], ["dispatch", "Energy supplier dispatch"], ["other", "Other cause"],
 ]);
-const REQUESTERS = new Map([
-    ["cli", "command line"], ["ingress", "Home Assistant"], ["system", "ha-spark"], ["other", "other"],
+// One requester-kind table: the Mode screen and #858's Activity both use it.
+export const REQUESTERS = new Map([
+    ["cli", "command line"], ["ingress", "Home Assistant"], ["system", "ha-spark"],
+    ["unknown", "unknown"], ["other", "other"],
 ]);
 const TRANSITION_STATES = new Map([
     ["pending", "In progress"], [null, "None"], ["other", "Other state"],

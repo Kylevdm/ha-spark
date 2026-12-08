@@ -28,6 +28,7 @@ def scenarios() -> tuple[str, ...]:
 _GET_FIXTURES = {
     "/api/health": "health",
     "/api/status": "status",
+    "/api/activity": "activity",
     "/api/plan": "plan",
     "/api/mode": "mode",
     "/api/carbon": "carbon",
@@ -52,6 +53,18 @@ def _history_fixture(query: QueryParams, horizon_start: str | None) -> str | Non
             return "history-week"
         case [("at", at), ("range", "week")] if at == PREVIOUS_WEEK:
             return "history-previous-week"
+        case _:
+            return None
+
+
+def _activity_fixture(query: QueryParams) -> str | None:
+    # Throwaway #858 matcher: one previous day has its own fixture; every other
+    # query (including today's date) is not a fixture, so it 404s.
+    match sorted(query.multi_items()):
+        case []:
+            return "activity"
+        case [("day", "2026-01-15")]:
+            return "activity-previous-day"
         case _:
             return None
 
@@ -93,6 +106,8 @@ def build_preview(directory: Path, scenario: str = "base") -> ASGIApp:
             query = QueryParams(scope["query_string"])
             if path == "/api/history":
                 name = _history_fixture(query, horizon_start)
+            elif path == "/api/activity":
+                name = _activity_fixture(query)
             else:
                 name = _GET_FIXTURES.get(path) if not query else None
             if name is not None and name in payloads:
