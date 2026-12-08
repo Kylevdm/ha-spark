@@ -523,6 +523,83 @@ async def test_a_failed_clear_keeps_the_record_retries_and_raises_a_repair(
     assert dated_issues(writer) == []
 
 
+def fail_slot2_reads(transport: FakeSolisDevice, patch: pytest.MonkeyPatch, *,
+                     after: int = 0, count: int = 1000) -> None:
+    """Fail Slot 2 reads ``after`` good ones, for ``count`` reads."""
+    read = transport.read_holding
+    reads = 0
+
+    async def failing(address: int, *args: Any, **kwargs: Any) -> Any:
+        nonlocal reads
+        if address == 43153:
+            reads += 1
+            if after < reads <= after + count:
+                return SimpleNamespace(error="timeout", registers=())
+        return await read(address, *args, **kwargs)
+
+    patch.setattr(transport, "read_holding", AsyncMock(side_effect=failing))
+
+
+async def none_request(c: SparkCoordinator, sequence: int) -> str:
+    result = await c._async_dispatch_command(apply_command(
+        c, [request("none")], sequence=sequence))
+    return result.intents[0].outcome
+
+
+@pytest.mark.parametrize("after", [0, 1])
+async def test_a_failed_read_with_nothing_armed_raises_no_repair(
+    writer: SparkCoordinator, native_transport: FakeSolisDevice,
+    monkeypatch: pytest.MonkeyPatch, after: int,
+) -> None:
+    # #866: the clear's own read, then the block's pre-read.
+    allow_export(writer, monkeypatch, native_transport)
+    fail_slot2_reads(native_transport, monkeypatch, after=after)
+    assert await none_request(writer, 1) == "failed"
+    assert dated_issues(writer) == []
+    assert slot_writes(native_transport, 43153) == []
+
+
+@pytest.mark.parametrize("fault", ["silent_noop", "timeout"])
+async def test_a_write_that_may_have_landed_keeps_its_repair_until_zero_is_confirmed(
+    writer: SparkCoordinator, native_transport: FakeSolisDevice,
+    monkeypatch: pytest.MonkeyPatch, fault: str,
+) -> None:
+    allow_export(writer, monkeypatch, native_transport)
+    native_transport.set_holding(43153, [13, 0, 14, 0, 3, 0, 4, 0])
+    native_transport.inject_write_fault(WriteFault(fault), address=43153)
+    assert await none_request(writer, 1) in ("failed", "unverified")
+    assert records(writer) == []
+    assert len(dated_issues(writer)) == 1
+    native_transport.set_holding(43153, [0, 0, 0, 0, 3, 0, 4, 0])
+    # The slot reads zero, but the repeated confirmation is cut short: it stays.
+    with monkeypatch.context() as patch:
+        fail_slot2_reads(native_transport, patch, after=5, count=1)
+        assert await none_request(writer, 2) == "unverified"
+    assert len(dated_issues(writer)) == 1
+    # An unreadable slot neither removes nor repeats it.
+    with monkeypatch.context() as patch:
+        fail_slot2_reads(native_transport, patch)
+        assert await none_request(writer, 3) == "failed"
+    assert len(dated_issues(writer)) == 1
+    assert await none_request(writer, 4) == "unchanged"
+    assert dated_issues(writer) == []
+    # With the repair gone a routine clear costs no confirmation reads.
+    native_transport.traffic.clear()
+    assert await none_request(writer, 5) == "unchanged"
+    assert slot2_reads(native_transport) == 3
+
+
+async def test_a_recorded_window_whose_read_fails_still_raises_the_repair(
+    writer: SparkCoordinator, native_transport: FakeSolisDevice,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await armed(writer, native_transport, monkeypatch)
+    fail_slot2_reads(native_transport, monkeypatch)
+    assert await none_request(writer, 2) == "failed"
+    assert [state for *_, state in records(writer)] == ["clear_pending"]
+    assert len(dated_issues(writer)) == 1
+
+
 async def test_dated_and_export_clears_leave_each_other_alone(
     writer: SparkCoordinator, native_transport: FakeSolisDevice,
     monkeypatch: pytest.MonkeyPatch,

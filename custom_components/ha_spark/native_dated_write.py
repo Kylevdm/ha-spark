@@ -10,7 +10,8 @@ after exact read-back.
 A clear (#701) zeroes only the charge half, keeps the discharge half, and is
 confirmed by five further zero reads before the record is retired. A failed
 clear keeps the record and raises a repair: the window would otherwise recur
-daily at that clock time.
+daily at that clock time. With no record, only a clear that tried to write
+raises it (#866).
 
 With the owner's opt-in (#769), a dispatch hold hands its switch On only after
 the window is armed and read back (``native_handover``).
@@ -82,6 +83,11 @@ class NativeDatedChargeWrites(NativeExportWrites):
         key = uuid5(NAMESPACE_URL, f"{self.coordinator.entry.entry_id}:{inverter_id}")
         return f"dated_clear_failed_{key}"
 
+    def _dated_issue_standing(self, inverter_id: str) -> bool:
+        issue = ir.async_get(self.coordinator.hass).async_get_issue(
+            DOMAIN, self._dated_issue_id(inverter_id))
+        return issue is not None and issue.active
+
     async def _dated_clear_failed(self, inverter_id: str, now: datetime) -> None:
         """Keep the obligation durable for the tick's retry and tell the owner."""
         record = self._dated_record(inverter_id)
@@ -102,10 +108,11 @@ class NativeDatedChargeWrites(NativeExportWrites):
         result = (IntentResult(outcome="failed") if resident is None
                   else await slots.block(SLOT2_REG, [0, 0, 0, 0] + resident[4:]))
         if result.outcome not in ("applied", "unchanged"):
-            if record is not None or result.outcome != "refused":
+            if record is not None or (result.outcome != "refused" and slots.write_attempted):
                 await self._dated_clear_failed(inverter.id, now)
             return result
-        if record is None and result.outcome == "unchanged":
+        if (record is None and result.outcome == "unchanged"
+                and not self._dated_issue_standing(inverter.id)):
             return result
 
         async def half() -> list[int] | None:
