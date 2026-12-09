@@ -1,4 +1,4 @@
-"""The Settings screen's repair summary, run under Node when it is installed."""
+"""Settings wording and grouping, run under Node when it is installed."""
 
 import json
 import shutil
@@ -8,6 +8,8 @@ from pathlib import Path
 import pytest
 
 SCREEN = Path(__file__).parents[1] / "ha_spark" / "api" / "static" / "settings.js"
+FACTS = SCREEN.with_name("facts.js")
+FIXTURE = Path(__file__).parent / "fixtures" / "ui" / "base" / "facts.json"
 NODE = shutil.which("node")
 
 
@@ -52,3 +54,51 @@ def test_a_failed_run_reports_failure_without_counts():
 def test_missing_counts_report_as_zero_and_a_bad_timestamp_degrades():
     run = {"status": "done", "started_at": "not a date"}
     assert _summary(run) == "Last run unknown time: checked 0 days, fixed 0 slots, 0 still gaps."
+
+
+def _facts_assertions(assertions):
+    script = (
+        'import assert from "node:assert/strict";'
+        f"const {{groupFacts, factsGist, factTiming, factEffect}} = "
+        f"await import({json.dumps(FACTS.as_uri())});"
+        f"const data = {FIXTURE.read_text()};"
+        f"{assertions}"
+    )
+    done = subprocess.run(  # Local fixture and fixed assertions; no shell.
+        [NODE, "--input-type=module", "-e", script],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert done.returncode == 0, done.stderr
+
+
+def test_facts_keep_past_entries_separate_and_show_calendar_timing():
+    _facts_assertions('''
+        const {past, current, upcoming} = groupFacts(data.facts);
+        assert.deepEqual(past.map(f => f.id), [1]);
+        assert.deepEqual(current.map(f => f.id), [2]);
+        assert.deepEqual(upcoming.map(f => f.id), [3]);
+        assert.equal(factTiming(past[0], data.today), "");
+        assert.equal(factTiming(current[0], data.today), "Now");
+        assert.equal(factTiming(upcoming[0], data.today), "In 8 days");
+        assert.equal(factTiming(upcoming[0], "2026-01-23"), "In 1 day");
+        assert.equal(factTiming(upcoming[0], data.today, 3), "Just added");
+    ''')
+
+
+def test_facts_gist_uses_owner_date_format_and_distinguishes_empty_from_unavailable():
+    _facts_assertions('''
+        assert.equal(factsGist(data, "dmy_slash"), "Low usage now, guests from 24/01/2026");
+        assert.equal(factsGist(data, "long"), "Low usage now, guests from Saturday 24 January");
+        assert.equal(factsGist({...data, facts: [data.facts[0]]}), "No current or upcoming facts.");
+        assert.equal(factsGist(null), "Tell the plan when your use will be different.");
+    ''')
+
+
+def test_fact_effects_name_increases_decreases_and_missing_values():
+    _facts_assertions('''
+        assert.equal(factEffect(data.away_factor), "60 % less than normal");
+        assert.equal(factEffect(data.guests_factor), "30 % more than normal");
+        assert.equal(factEffect(1), "Same as normal");
+        assert.equal(factEffect(null), "Effect unavailable");
+        assert.equal(factEffect(Infinity), "Effect unavailable");
+    ''')

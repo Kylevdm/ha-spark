@@ -32,7 +32,7 @@ from zoneinfo import ZoneInfo
 
 from ha_spark.config import Settings
 from ha_spark.energy import habits, ml, weather
-from ha_spark.energy.context import ContextStore, combined_factor
+from ha_spark.energy.context import ContextEntry, ContextStore, combined_factor
 from ha_spark.energy.eval import evaluate
 from ha_spark.energy.ledger import ForecastLedger
 from ha_spark.energy.models import ConsumptionInterval, LoadForecast
@@ -91,6 +91,35 @@ def intervals_from_hourly_stats(rows: list[dict[str, Any]]) -> list[ConsumptionI
     return intervals
 
 
+async def _hourly_intervals(settings: Settings) -> list[ConsumptionInterval]:
+    start = datetime.now(UTC) - timedelta(days=settings.profile_history_days)
+    rows = await statistics_during_period(
+        settings.ha_websocket_url,
+        settings.auth_token,
+        settings.consumption_energy_entity,
+        start,
+        period="hour",
+        timeout=settings.ha_timeout,
+    )
+    return intervals_from_hourly_stats(rows)
+
+
+def _has_away(facts: list[ContextEntry]) -> bool:
+    return any(fact.kind == "away" for fact in facts)
+
+
+async def learned_away_factor(settings: Settings, facts: list[ContextEntry]) -> float | None:
+    """Return the learned override, or None to use the configured away factor."""
+    if not _has_away(facts):
+        return None
+    try:
+        intervals = await _hourly_intervals(settings)
+        return _learned_away_factor(facts, intervals, load_timezone(settings.timezone))
+    except Exception:  # noqa: BLE001 - missing history must not make facts unavailable
+        log.warning("Away-factor history unavailable; using configured factor")
+        return None
+
+
 async def predict_home_load(
     settings: Settings,
     *,
@@ -112,16 +141,7 @@ async def predict_home_load(
     intervals: list[ConsumptionInterval] = []
     median_forecast: LoadForecast | None = None
     try:
-        start = datetime.now(UTC) - timedelta(days=settings.profile_history_days)
-        rows = await statistics_during_period(
-            settings.ha_websocket_url,
-            settings.auth_token,
-            settings.consumption_energy_entity,
-            start,
-            period="hour",
-            timeout=settings.ha_timeout,
-        )
-        intervals = intervals_from_hourly_stats(rows)
+        intervals = await _hourly_intervals(settings)
         profile = build_slot_profile(intervals, tz, min_days=settings.profile_min_days)
         if profile is not None:
             slots = predict_day_slots(profile, target)
@@ -189,22 +209,22 @@ async def _context_scale(
         async with ContextStore(settings.db_path) as store:
             active = await store.active_on(target)
             override = None
-            if any(e.kind == "away" for e in active):
-                override = await _learned_away_factor(store, intervals, tz)
+            if intervals and _has_away(active):
+                override = _learned_away_factor(await store.list_all(), intervals, tz)
         return combined_factor(active, settings, away_factor_override=override)
-    except Exception as exc:  # noqa: BLE001 - context is an optional adjustment
-        log.warning("Context store unavailable (%s); ignoring context", exc)
+    except Exception:  # noqa: BLE001 - context is an optional adjustment
+        log.warning("Context store unavailable; ignoring context")
         return 1.0, []
 
 
-async def _learned_away_factor(
-    store: ContextStore, intervals: list[ConsumptionInterval], tz: ZoneInfo
+def _learned_away_factor(
+    facts: list[ContextEntry], intervals: list[ConsumptionInterval], tz: ZoneInfo
 ) -> float | None:
     """The away factor learned from past away periods, or None when too thin."""
     if not intervals:
         return None
     away_dates: set[date] = set()
-    for e in await store.list_all():
+    for e in facts:
         if e.kind != "away":
             continue
         d = e.start_date
