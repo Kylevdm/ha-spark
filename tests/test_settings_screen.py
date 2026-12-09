@@ -102,3 +102,64 @@ def test_fact_effects_name_increases_decreases_and_missing_values():
         assert.equal(factEffect(null), "Effect unavailable");
         assert.equal(factEffect(Infinity), "Effect unavailable");
     ''')
+
+
+def _api_clients_assertions(assertions):
+    module = SCREEN.with_name("api_clients.js")
+    data = FIXTURE.with_name("api-clients.json").read_text()
+    script = (
+        'import assert from "node:assert/strict";'
+        'const {apiClientsGist, clientRowText, clientReply} = '
+        f'await import({json.dumps(module.as_uri())});'
+        f'const data = {data};'
+        f'{assertions}'
+    )
+    done = subprocess.run(
+        [NODE, "--input-type=module", "-e", script],
+        capture_output=True, text=True, check=False, timeout=30,
+    )
+    assert done.returncode == 0, done.stderr
+
+
+def test_api_clients_gist_counts_only_active_clients_and_distinguishes_unavailable():
+    _api_clients_assertions('''
+        assert.equal(apiClientsGist(null, true), "Loading…");
+        assert.equal(apiClientsGist(null), "Unavailable");
+        assert.equal(apiClientsGist({clients: []}), "No clients");
+        assert.equal(apiClientsGist({clients: [data.clients[0]]}), "1 client");
+        assert.equal(apiClientsGist(data), "2 clients, 1 revoked");
+    ''')
+
+
+def test_api_client_row_uses_owner_dates_and_distinguishes_never_used_and_revoked():
+    _api_clients_assertions('''
+        const dates = {format: "dmy_slash", timeZone: "Pacific/Kiritimati"};
+        assert.deepEqual(clientRowText(data.clients[1], dates), {
+            created: "Created 21/01/2026 at 00:20", lastUsed: "Last used never", revoked: "",
+        });
+        assert.deepEqual(clientRowText(data.clients[2], dates), {
+            created: "Created 08/01/2026 at 00:00", lastUsed: "Last used 15/01/2026 at 00:00",
+            revoked: "Revoked 22/01/2026 at 01:00",
+        });
+    ''')
+
+
+def test_api_client_reply_uses_fixed_wording_and_distinguishes_unknown_from_success():
+    _api_clients_assertions('''
+        const name = "reader";
+        const token = "x".repeat(22) + "." + "y".repeat(43);
+        assert.deepEqual(clientReply(false, name, 200, {name, token}), {kind: "success"});
+        assert.deepEqual(clientReply(false, name, 409, {error: "client name already exists"}),
+            {kind: "field", text: "That name is already used."});
+        assert.equal(clientReply(false, name, 400, {error: "invalid client name"}).kind, "field");
+        assert.deepEqual(clientReply(false, name, 200, {name, token: "canary"}), {
+            kind: "error",
+            text: "Outcome unknown. If reader now appears in the list, revoke it and " +
+                "create a client with a new name.",
+        });
+        assert.deepEqual(clientReply(true, name, 200, {revoked: name}),
+            {kind: "success", text: "reader revoked."});
+        assert.deepEqual(clientReply(true, name, 404, {error: "unknown API client"}),
+            {kind: "error", text: "That client is already gone."});
+        assert.match(clientReply(true, name, 504).text, /timed out. Outcome unknown/);
+    ''')

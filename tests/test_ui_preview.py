@@ -46,6 +46,7 @@ ROUTES = {
     "/api/carbon": "carbon",
     "/api/config": "configuration",
     "/api/facts": "facts",
+    "/api/api-clients": "api-clients",
     "/api/statistics/repair": "statistics-repair",
     "/api/history?" + urlencode({"resolution": "slot", "to": FIXED_TIME.isoformat()}):
         "history-slot",

@@ -14,9 +14,9 @@ forwarding headers cannot bypass the peer check. In standalone/dev mode the list
 loopback only. The optional published port serves only the read-only API,
 authenticated with a credential for each API client.
 
-Owner-only routes (the app shell, ``/api/mode`` and ``/api/config``) exist
-only on the ingress app, never on the published port or the standalone
-listener: an agent token must never reach an owner write (#457).
+Owner-only routes (including the app shell, ``/api/mode``, ``/api/config`` and
+``/api/api-clients``) exist only on ingress, never on the published port or the
+standalone listener: an agent token must never reach an owner write (#457).
 
 In configuration repair only the shell assets and mode status, the config read,
 ``POST /api/config/import`` and health answer; everything else is 503.
@@ -40,7 +40,7 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictInt, StrictStr, ValidationError
 
 from ha_spark.agent import auth, tools
-from ha_spark.agent.api_clients import ApiClientStore
+from ha_spark.agent.api_clients import CLIENT_NAME_PATTERN, ApiClientStore, ApiClientStoreError
 from ha_spark.agent.api_gate import ApiClientGate
 from ha_spark.agent.exposure import PUBLISHED_ROUTES, allowed, principal_from
 from ha_spark.api import site_pairing
@@ -602,6 +602,37 @@ def _facts_response(payload: dict[str, Any], status: int = 200) -> JSONResponse:
     return JSONResponse(payload, status_code=status, headers=_FACT_HEADERS)
 
 
+_API_CLIENT_PATHS = frozenset(("/api/api-clients", "/api/api-clients/revoke"))
+_API_CLIENT_HEADERS = {"Cache-Control": "no-store"}
+_API_CLIENT_UNAVAILABLE = "API clients unavailable"
+_INVALID_CLIENT_NAME = "invalid client name"
+_UNKNOWN_CLIENT = "unknown API client"
+_DUPLICATE_CLIENT = "client name already exists"
+
+
+def _api_client_response(payload: dict[str, Any], status: int = 200) -> JSONResponse:
+    return JSONResponse(payload, status_code=status, headers=_API_CLIENT_HEADERS)
+
+
+async def _api_client_name(request: Request) -> str | JSONResponse:
+    user = _owner_request(request, "api_clients")
+    if isinstance(user, JSONResponse):
+        user.headers.update(_API_CLIENT_HEADERS)
+        return user
+    try:
+        # Keep object pairs so duplicate name keys cannot hide an extra field.
+        body = json.loads(await request.body(), object_pairs_hook=tuple)
+    except (ValueError, RecursionError):
+        body = None
+    except Exception:  # noqa: BLE001 - never log input
+        return _api_client_response({"error": _API_CLIENT_UNAVAILABLE}, 503)
+    if isinstance(body, tuple) and len(body) == 1 and body[0][0] == "name":
+        name = body[0][1]
+        if isinstance(name, str) and re.fullmatch(CLIENT_NAME_PATTERN, name):
+            return name
+    return _api_client_response({"error": _INVALID_CLIENT_NAME}, 400)
+
+
 def _finite_factor(value: float) -> float | None:
     return value if math.isfinite(value) else None
 
@@ -1077,6 +1108,55 @@ def build_app(
                 return _facts_response({"error": "no such fact"}, 404)
             _, replan = await _request_replan(st, user)
             return _facts_response({"removed": fact_id, "replan": replan})
+
+        @app.get("/api/api-clients")
+        async def get_api_clients(request: Request) -> JSONResponse:
+            settings = _state_of(request).settings
+            try:
+                clients = await ApiClientStore(settings.db_path).list()
+            except Exception:  # noqa: BLE001 - never log store errors
+                return _api_client_response({"error": _API_CLIENT_UNAVAILABLE}, 503)
+            return _api_client_response({
+                "agent_surface": settings.agent_surface,
+                "agent_expose_port": settings.agent_expose_port,
+                "clients": [{
+                    "name": client.name, "level": client.level, "created_at": client.created_at,
+                    "last_authenticated_at": client.last_authenticated_at,
+                    "revoked_at": client.revoked_at,
+                } for client in clients],
+            })
+
+        @app.post("/api/api-clients")
+        async def create_api_client(request: Request) -> JSONResponse:
+            name = await _api_client_name(request)
+            if isinstance(name, JSONResponse):
+                return name
+            try:
+                token = await ApiClientStore(_state_of(request).settings.db_path).create(name)
+            except Exception as exc:  # noqa: BLE001 - fixed responses only
+                if isinstance(exc, ApiClientStoreError):
+                    if exc.args == (_DUPLICATE_CLIENT,):
+                        return _api_client_response({"error": _DUPLICATE_CLIENT}, 409)
+                    if exc.args == (_INVALID_CLIENT_NAME,):
+                        return _api_client_response({"error": _INVALID_CLIENT_NAME}, 400)
+                return _api_client_response({"error": _API_CLIENT_UNAVAILABLE}, 503)
+            return _api_client_response({"name": name, "token": token})
+
+        @app.post("/api/api-clients/revoke")
+        async def revoke_api_client(request: Request) -> JSONResponse:
+            name = await _api_client_name(request)
+            if isinstance(name, JSONResponse):
+                return name
+            path = _state_of(request).settings.db_path
+            try:
+                if not await asyncio.to_thread(table_present, path, "api_clients"):
+                    return _api_client_response({"error": _UNKNOWN_CLIENT}, 404)
+                await ApiClientStore(path).revoke(name)
+            except Exception as exc:  # noqa: BLE001 - fixed responses only
+                if isinstance(exc, ApiClientStoreError) and exc.args == (_UNKNOWN_CLIENT,):
+                    return _api_client_response({"error": _UNKNOWN_CLIENT}, 404)
+                return _api_client_response({"error": _API_CLIENT_UNAVAILABLE}, 503)
+            return _api_client_response({"revoked": name})
 
         @app.get("/api/statistics/repair")
         async def get_statistics_repair(request: Request) -> JSONResponse:
@@ -1693,7 +1773,10 @@ class _RepairGate:
             if scope["type"] == "websocket":
                 await send({"type": "websocket.close", "code": 1013})
             else:
-                headers = _FACT_HEADERS if scope["path"] in _FACT_PATHS else None
+                path = scope["path"]
+                headers = _API_CLIENT_HEADERS if path in _API_CLIENT_PATHS else (
+                    _FACT_HEADERS if path in _FACT_PATHS else None
+                )
                 await JSONResponse(
                     {"error": "configuration_repair"}, status_code=503, headers=headers,
                 )(scope, receive, send)
@@ -1719,7 +1802,10 @@ class _PeerGate:
                 if scope["type"] == "websocket":
                     await send({"type": "websocket.close", "code": 1008})
                 else:
-                    headers = _FACT_HEADERS if scope["path"] in _FACT_PATHS else None
+                    path = scope["path"]
+                    headers = _API_CLIENT_HEADERS if path in _API_CLIENT_PATHS else (
+                        _FACT_HEADERS if path in _FACT_PATHS else None
+                    )
                     await JSONResponse(
                         {"error": "forbidden"}, status_code=403, headers=headers,
                     )(scope, receive, send)

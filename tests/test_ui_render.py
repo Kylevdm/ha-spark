@@ -657,3 +657,216 @@ def test_failed_health_read_hides_previous_authority(
         assert not refresh.count()
     finally:
         page.close()
+
+
+@pytest.mark.parametrize("preview_origin", ["base"], indirect=True)
+@pytest.mark.parametrize("width,scheme", [(390, "light"), (1280, "dark")])
+def test_api_clients_show_token_once_and_confirm_revoke(settings_page, width, scheme):
+    page, origin = settings_page
+    page.set_viewport_size({"width": width, "height": 850})
+    page.emulate_media(color_scheme=scheme)
+    # A synthetic response, never a credential from the store.
+    token = "a" * 22 + "." + "b" * 43
+    errors = []
+    writes = []
+    reads = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
+    page.add_init_script('''
+        Object.defineProperty(navigator, "clipboard", {value: {
+            writeText: () => Promise.reject(new Error("clipboard denied"))
+        }});
+    ''')
+
+    def route_clients(route):
+        request = route.request
+        if request.method == "GET":
+            reads.append(request.url)
+            response = route.fetch()
+            data = response.json()
+            if writes:
+                data["clients"].append({
+                    "name": "jarvis-test", "level": "read", "last_authenticated_at": None,
+                    "created_at": "2026-01-23T08:15:00+00:00",
+                    "revoked_at": "2026-01-23T09:15:00+00:00" if len(writes) == 2 else None,
+                })
+            route.fulfill(response=response, json=data)
+        else:
+            writes.append((request.url, request.post_data_json,
+                           request.headers.get("x-ha-spark-request")))
+            reply = {"revoked": "jarvis-test"} if request.url.endswith("/revoke") else {
+                "name": "jarvis-test", "token": token,
+            }
+            route.fulfill(json=reply, headers={"Cache-Control": "no-store"})
+
+    path = f"{origin}/api/api-clients"
+    page.route(path, route_clients)
+    page.route(f"{path}/revoke", route_clients)
+    open_settings_section(page, origin, "API clients 2 clients, 1 revoked")
+    new_client = page.get_by_role("button", name="New client")
+    info = page.get_by_text("A token won't work until the published API is on.", exact=False)
+    pw.expect(info).to_contain_text("map port 8098")
+    assert info.evaluate("el => el.nextElementSibling.textContent") == "New client"
+    pw.expect(page.get_by_text("Last used never", exact=False)).to_be_visible()
+    revoked = page.get_by_role("listitem").filter(has_text="weekly-report")
+    pw.expect(revoked).to_contain_text("Revoked")
+    pw.expect(revoked.get_by_role("button", name="Revoke")).to_have_count(0)
+    new_client.click()
+    form = page.get_by_role("dialog", name="New API client")
+    field = form.get_by_label("Name", exact=True)
+    field.fill("Jarvis!")
+    assert not field.evaluate("el => el.checkValidity()")
+    field.fill("jarvis-test")
+    form.get_by_role("button", name="Create and show token").click()
+    popup = page.get_by_role("dialog", name="Save this token now")
+    pw.expect(popup.locator("code")).to_have_text(token)
+    assert popup.evaluate("el => el.scrollWidth <= el.clientWidth")
+    popup.get_by_role("button", name="Copy token").click()
+    pw.expect(popup.get_by_role("status")).to_have_text(
+        "Copy failed. Select the token and copy it."
+    )
+    close = popup.get_by_role("button", name="Close")
+    pw.expect(close).to_be_disabled()
+    page.keyboard.press("Escape")
+    page.keyboard.press("Escape")
+    pw.expect(popup).to_be_visible()
+    pw.expect(close).to_be_disabled()
+    assert len(reads) == 1
+    popup.get_by_role("checkbox", name="I have saved the token").check()
+    pw.expect(close).to_be_enabled()
+    close.click()
+    row = page.get_by_role("listitem").filter(has_text="jarvis-test")
+    pw.expect(row).to_be_visible()
+    assert token not in page.content()
+    row.get_by_role("button", name="Revoke").click()
+    confirm = page.get_by_role("dialog", name="Revoke jarvis-test?")
+    pw.expect(confirm).to_contain_text("stop working at once")
+    assert len(writes) == 1
+    confirm.get_by_role("button", name="Cancel").click()
+    pw.expect(confirm).to_have_count(0)
+    row.get_by_role("button", name="Revoke").click()
+    confirm.get_by_role("button", name="Confirm revoke").click()
+    pw.expect(row).to_contain_text("Revoked")
+    pw.expect(row.get_by_role("button", name="Revoke")).to_have_count(0)
+    pw.expect(page.get_by_text("jarvis-test revoked.", exact=True)).to_be_visible()
+    assert token not in page.content()
+    assert writes == [
+        (path, {"name": "jarvis-test"}, "api_clients"),
+        (f"{path}/revoke", {"name": "jarvis-test"}, "api_clients"),
+    ]
+    assert len(reads) == 3
+    assert not errors
+
+
+@pytest.mark.parametrize("preview_origin", ["base"], indirect=True)
+def test_api_client_create_locks_browser_back_until_token_is_acknowledged(settings_page):
+    page, origin = settings_page
+    posts = []
+    token = "a" * 22 + "." + "b" * 43  # Synthetic; not a store credential.
+
+    def hold_create(route):
+        if route.request.method == "POST":
+            posts.append(route)
+        else:
+            route.continue_()
+
+    page.route(f"{origin}/api/api-clients", hold_create)
+    home = f"{origin}/#/home"
+    settings = f"{origin}/#/settings"
+    page.goto(home)
+    page.get_by_role("link", name="Settings").click()
+    page.get_by_role("button", name="API clients").click()
+    page.get_by_role("button", name="New client").click()
+    form = page.get_by_role("dialog", name="New API client")
+    form.get_by_label("Name", exact=True).fill("study-assistant")
+    with page.expect_request(lambda request: request.method == "POST"):
+        form.get_by_role("button", name="Create and show token").click()
+    pw.expect(form.get_by_role("status")).to_have_text("Creating…")
+
+    page.go_back()
+    pw.expect(page).to_have_url(settings)
+    pw.expect(form).to_be_visible()
+    pw.expect(form.get_by_role("status")).to_have_text("Creating…")
+    assert len(posts) == 1
+    posts[0].fulfill(json={"name": "study-assistant", "token": token})
+
+    popup = page.get_by_role("dialog", name="Save this token now")
+    pw.expect(popup.locator("code")).to_have_text(token)
+    saved = popup.get_by_role("checkbox", name="I have saved the token")
+    pw.expect(saved).not_to_be_checked()
+    page.go_back()
+    pw.expect(page).to_have_url(settings)
+    pw.expect(popup).to_be_visible()
+    pw.expect(popup.locator("code")).to_have_text(token)
+    pw.expect(saved).not_to_be_checked()
+
+    saved.check()
+    page.go_back()
+    pw.expect(page).to_have_url(home)
+    pw.expect(page.get_by_role("heading", name="Home", exact=True)).to_be_visible()
+    pw.expect(popup).to_have_count(0)
+    assert token not in page.content()
+    assert [post.request.post_data_json for post in posts] == [{"name": "study-assistant"}]
+
+
+@pytest.mark.parametrize("preview_origin", ["base"], indirect=True)
+@pytest.mark.parametrize(
+    "outcome", ["invalid", "duplicate", "refused", "lost", 408, 504, "deadline"],
+)
+def test_api_client_create_errors_are_not_retried(settings_page, outcome):
+    page, origin = settings_page
+    reads = []
+    writes = []
+
+    def create(route):
+        if route.request.method == "GET":
+            reads.append(route.request.url)
+            route.continue_()
+            return
+        writes.append(route.request.post_data_json)
+        if outcome == "invalid":
+            route.fulfill(status=400, json={"error": "invalid client name"})
+        elif outcome == "duplicate":
+            route.fulfill(status=409, body="Conflict")
+        elif outcome == "refused":
+            route.fulfill(status=403, body="Forbidden")
+        elif outcome in (408, 504):
+            route.fulfill(status=outcome, body="Timeout")
+        elif outcome != "deadline":
+            route.abort()
+        # Leave the deadline case pending; only the browser's abort can settle it.
+
+    if outcome == "deadline":
+        page.clock.install()
+    page.route(f"{origin}/api/api-clients", create)
+    open_settings_section(page, origin, "API clients")
+    new = page.get_by_role("button", name="New client")
+    new.click()
+    form = page.get_by_role("dialog", name="New API client")
+    field = form.get_by_label("Name", exact=True)
+    field.fill("study-assistant")
+    with page.expect_request(lambda request: request.method == "POST"):
+        form.get_by_role("button", name="Create and show token").click()
+    if outcome == "deadline":
+        pw.expect(form.get_by_role("status")).to_have_text("Creating…")
+        page.clock.fast_forward(16000)  # Advance past the native 15-second deadline.
+    if outcome in {"invalid", "duplicate"}:
+        pw.expect(form.get_by_role("alert")).to_have_text(
+            "That name is already used." if outcome == "duplicate" else "Check the client name."
+        )
+        pw.expect(field).to_have_value("study-assistant")
+        pw.expect(field).to_have_attribute("aria-invalid", "true")
+        assert len(reads) == 1
+    else:
+        alert = page.get_by_role("alert")
+        if outcome == "refused":
+            pw.expect(alert).to_have_text("API client change refused.")
+        else:
+            timeout = "The request timed out. " if outcome in {408, 504, "deadline"} else ""
+            pw.expect(alert).to_have_text(
+                f"{timeout}Outcome unknown. If study-assistant now appears in the list, "
+                "revoke it and create a client with a new name."
+            )
+        pw.expect(new).to_be_enabled()
+        assert len(reads) == 2
+    assert writes == [{"name": "study-assistant"}]

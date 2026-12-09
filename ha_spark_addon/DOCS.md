@@ -1339,9 +1339,14 @@ Assistant ingress nor the standalone/dev listener serves `/agent/*` or `/mcp`.
 
 #### Manage clients
 
-No clients exist until you create one. Give each program its own named client.
-Run these commands as the owner from a shell in the add-on container, with the
-ha-spark daemon running. The CLI uses the owner-only Unix socket, not HTTP.
+Give each program its own named client. Create and revoke clients in
+**Settings → API clients**, even while the published API is off. The token
+appears once in a pop-up. If you lose it, revoke the client and create one
+with a new name: a revoked name stays taken.
+
+You can also run these commands as the owner from a shell in the add-on
+container, with the ha-spark daemon running. The CLI uses the owner-only Unix
+socket, not HTTP.
 
 ```sh
 ha-spark api-client create NAME

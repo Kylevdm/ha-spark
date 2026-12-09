@@ -37,6 +37,7 @@ _GET_FIXTURES = {
     # A file named config.json anywhere else looks like a stray add-on manifest.
     "/api/config": "configuration",
     "/api/facts": "facts",
+    "/api/api-clients": "api-clients",
     "/api/statistics/repair": "statistics-repair",
 }
 

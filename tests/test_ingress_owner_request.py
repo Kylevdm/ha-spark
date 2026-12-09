@@ -21,6 +21,8 @@ ROUTES = [
     ("/api/config/import", "config", {"expected": 1, "document": {}}),
     ("/api/facts", "facts", FACT),
     ("/api/facts/remove", "facts", {"id": 1}),
+    ("/api/api-clients", "api_clients", {"name": "reader"}),
+    ("/api/api-clients/revoke", "api_clients", {"name": "reader"}),
 ]
 
 
@@ -64,7 +66,7 @@ def test_owner_request_refusals(guarded_state, path, kind, body, header, value, 
     assert response.status_code == status
     assert response.json() == {"error": "forbidden" if status == 403
                                else "application/json required"}
-    if kind == "facts":
+    if kind in ("facts", "api_clients"):
         assert not Path(state.settings.db_path).exists()
     assert state.executor.mock_calls == []
     save.assert_not_called()
@@ -74,7 +76,7 @@ def test_owner_request_refusals(guarded_state, path, kind, body, header, value, 
 @pytest.mark.parametrize("path,kind,body,other_kind", [
     (*route, other_kind)
     for route in ROUTES
-    for other_kind in ("mode", "replan", "config", "facts")
+    for other_kind in ("mode", "replan", "config", "facts", "api_clients")
     if route[1] != other_kind
 ])
 def test_owner_request_rejects_other_kinds(guarded_state, path, kind, body, other_kind):
@@ -119,6 +121,9 @@ def test_owner_request_preserves_validated_user(guarded_state, path, kind, body)
             assert seed.status_code == 200
             body = {"id": seed.json()["id"]}
             state.executor.submit.reset_mock()
+        elif path == "/api/api-clients/revoke":
+            seed = client.post("/api/api-clients", json=body, headers={"X-HA-Spark-Request": kind})
+            assert seed.status_code == 200
         response = client.post(path, json=body, headers={
             "X-Remote-User-Id": user, "X-HA-Spark-Request": kind,
             "Content-Type": "Application/JSON; charset=utf-8",
@@ -130,6 +135,12 @@ def test_owner_request_preserves_validated_user(guarded_state, path, kind, body)
         state.executor.submit.assert_awaited_once_with("replan", ingress_user=user)
     elif path == "/api/config":
         save.assert_called_once_with({}, 1, f"ingress:{user}")
+    elif kind == "api_clients":
+        key = "revoked" if path.endswith("/revoke") else "name"
+        assert response.json()[key] == body["name"]
+        assert state.executor.mock_calls == []
+        save.assert_not_called()
+        import_document.assert_not_called()
     else:
         import_document.assert_called_once_with({}, 1, f"ingress:{user}")
 
