@@ -118,6 +118,13 @@ def test_stray_addon_config_walk_skips_the_addon_and_hidden_dirs(tmp_path: Path)
     assert found == ["docs/config.yml"]
 
 
+def test_ingress_is_admin_only() -> None:
+    """The owner routes rely on the Supervisor refusing non-admins, which this turns on (#832)."""
+    addon = yaml.safe_load((REPO_ROOT / ADDON_DIR / "config.yaml").read_text("utf-8"))
+    assert addon["ingress"] is True
+    assert addon["panel_admin"] is True
+
+
 def test_hacs_json_hides_the_default_branch() -> None:
     hacs = json.loads(HACS_PATH.read_text(encoding="utf-8"))
     assert hacs["name"] == "ha-spark"

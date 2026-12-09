@@ -23,6 +23,8 @@ discovery: [ha_spark]
 # Not mapped to the host network. Must match api.server.INGRESS_PORT.
 ingress: true
 ingress_port: 8099
+# Owner routes rely on the Supervisor (2026.10.2+) refusing non-admins when this is set (#832).
+panel_admin: true
 ports:
   8098/tcp: null
 ports_description:
