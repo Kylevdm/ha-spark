@@ -151,9 +151,9 @@ def test_flexibility_events_never_changes_snapshot_acceptance(client, state, cha
 
 def test_shared_versions():
     contract = fixture("contract")
-    assert API_VERSION == contract["api_version"] == 7
+    assert API_VERSION == contract["api_version"] == 8
     assert sorted(SUPPORTED_API_VERSIONS) == contract["supported_api_versions"] == [
-        1, 2, 3, 4, 5, 6, 7]
+        1, 2, 3, 4, 5, 6, 7, 8]
 
 
 def test_v3_refusal_envelope_is_backward_compatible() -> None:

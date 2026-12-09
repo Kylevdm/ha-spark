@@ -22,7 +22,7 @@ from math import isfinite
 from typing import Final, Literal, cast
 from uuid import UUID
 
-API_VERSION: Final = 7
+API_VERSION: Final = 8
 # Display codes the add-on sends at this api_version (its planner, SoC check and fallback).
 PLAN_MODELS: Final = frozenset({"daily", "slots"})
 PLAN_STRATEGIES: Final = frozenset({"deficit", "fill"})
@@ -33,7 +33,7 @@ SOC_STATUSES: Final = frozenset({
 FALLBACK_CAUSES: Final = frozenset({"soc_integrity"})
 
 # Every `api_version` this integration can send and accept replies to.
-SUPPORTED_API_VERSIONS: Final = frozenset({1, 2, 3, 4, 5, 6, 7})
+SUPPORTED_API_VERSIONS: Final = frozenset({1, 2, 3, 4, 5, 6, 7, 8})
 
 
 class MalformedSummary(ValueError):
@@ -166,6 +166,7 @@ def build_snapshot(
     *, site_id: str, release_version: str, sent_at: datetime, api_version: int,
     solar_forecast: object = None, topology: object = None,
     major_loads: object = None, supply_guard: object = None, dispatch_handover: bool = False,
+    household_time_zone: str | None = None, manual_until_time: str | None = None,
 ) -> dict[str, object]:
     """Build only fields supported by the negotiated api_version."""
     if str(UUID(site_id)) != site_id or sent_at.utcoffset() is None:
@@ -200,6 +201,11 @@ def build_snapshot(
         # The owner's opt-in (#769): the add-on plans a dispatch purchase under a
         # hold only when this is true; absent or false keeps its refusal.
         result["dispatch_handover"] = dispatch_handover
+    if api_version >= 8:
+        # What `until_tomorrow` resolves with (#883). The add-on previews from these;
+        # the integration still decides the deadline.
+        result["household_time_zone"] = household_time_zone
+        result["manual_until_time"] = manual_until_time
     return result
 
 

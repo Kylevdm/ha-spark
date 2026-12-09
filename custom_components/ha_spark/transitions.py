@@ -8,7 +8,7 @@ from datetime import UTC, datetime, time, timedelta
 from typing import Literal
 from zoneinfo import ZoneInfo
 
-from pydantic import Field
+from pydantic import AwareDatetime, Field
 
 from .authority_store import AuthorityState, ManualSession, OperatingMode, Record, Transition
 
@@ -42,6 +42,8 @@ class TransitionRequest(Record):
     duration: Duration = "one_hour"
     keep_protection: bool = Field(default=True, strict=True)
     override_soc_trust: bool = Field(default=False, strict=True)
+    # The deadline the owner confirmed; the proposal refuses any other. None skips the check.
+    expected_deadline: AwareDatetime | None = None
 
 
 @dataclass(frozen=True)
@@ -104,9 +106,12 @@ def propose_transition(
             return TransitionDecision(refusal="not_in_active_mode")
         if request.override_soc_trust and request.keep_protection:
             return TransitionDecision(refusal="soc_override_needs_handover")
+        deadline = manual_deadline(request.duration, now, zone, at)
+        if request.expected_deadline is not None and deadline != request.expected_deadline:
+            return TransitionDecision(refusal="deadline_changed")
         manual = ManualSession(return_to=mode, keep_protection=request.keep_protection,
                                override_soc_trust=request.override_soc_trust,
-                               deadline=manual_deadline(request.duration, now, zone, at))
+                               deadline=deadline)
         steps = ("cancel_export",) if mode == "optimise" else ()
         if not manual.keep_protection:
             steps += ("release_holds",)

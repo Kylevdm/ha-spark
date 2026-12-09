@@ -12,6 +12,7 @@ so neither half can move a contract version alone.
 """
 
 import math
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
@@ -40,8 +41,8 @@ from ha_spark.energy.v2l import V2LSession, delivered_fraction, savings
 if TYPE_CHECKING:
     from ha_spark.energy.plan_run import PlanRun
 
-API_VERSION: Final = 7
-SUPPORTED_API_VERSIONS: Final = frozenset({1, 2, 3, 4, 5, 6, 7})
+API_VERSION: Final = 8
+SUPPORTED_API_VERSIONS: Final = frozenset({1, 2, 3, 4, 5, 6, 7, 8})
 
 
 class SiteSnapshot(BaseModel):
@@ -59,6 +60,9 @@ class SiteSnapshot(BaseModel):
     solar_forecast: object = None
     # v6 owner opt-in (#769), read only through `dispatch_handover`; any other value refuses.
     dispatch_handover: object = None
+    # v8 manual-control clock (#883), read only through `manual_clock`.
+    household_time_zone: object = None
+    manual_until_time: object = None
 
     @field_validator("site_id")
     @classmethod
@@ -116,6 +120,25 @@ def snapshot_evidence(link: IntegrationLink | None, now: datetime) -> Evidence |
             or link.v4 is None or link.v4.owner != "integration" or link.v4.evidence_reason):
         return None
     return link.v4.evidence
+
+
+def manual_clock(link: IntegrationLink | None, now: datetime) -> tuple[ZoneInfo, time] | None:
+    """The zone and time a current integration-owned v8 snapshot resolves `until_tomorrow` with.
+
+    None when either is missing or invalid: the add-on then can't preview, and never guesses.
+    """
+    if (link is None or link.skew or link.snapshot is None or link.snapshot.api_version < 8
+            or link.received_at is None or not 0 <= (now - link.received_at).total_seconds() <= 90
+            or link.v4 is None or link.v4.owner != "integration"):
+        return None
+    zone, at = link.snapshot.household_time_zone, link.snapshot.manual_until_time
+    if (not isinstance(zone, str) or not 1 <= len(zone) <= 64 or not isinstance(at, str)
+            or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", at)):
+        return None
+    try:
+        return ZoneInfo(zone), time.fromisoformat(at)
+    except (KeyError, ValueError, OSError):  # unknown, malformed, or a directory such as "Europe"
+        return None
 
 
 def snapshot_acceptable(

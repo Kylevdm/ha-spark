@@ -321,6 +321,17 @@ class SparkCoordinator(CommandDispatch, ExportSupervisor, DataUpdateCoordinator[
         except Exception:  # noqa: BLE001 - its text may never reach HA's update logging
             return None
 
+    def _manual_clock(self) -> dict[str, str | None]:
+        """The zone and time `until_tomorrow` resolves with; an invalid zone is None."""
+        from .owner_services import _manual_time
+
+        try:
+            zone = self.control.household_zone()
+            return {"household_time_zone": zone.key if zone is not None else None,
+                    "manual_until_time": _manual_time(self.entry).strftime("%H:%M")}
+        except Exception:  # noqa: BLE001 - a preview field never blocks the heartbeat
+            return {}
+
     def _ownership_snapshot(self, snapshot: dict[str, object]) -> None:
         """Project local validation without granting hardware permission."""
         version = snapshot["api_version"]
@@ -434,7 +445,8 @@ class SparkCoordinator(CommandDispatch, ExportSupervisor, DataUpdateCoordinator[
                                       topology=topology, major_loads=major_loads,
                                       supply_guard=self._guard_snapshot(),
                                       dispatch_handover=native_handover.opted_in(
-                                          self.entry.options))
+                                          self.entry.options),
+                                      **self._manual_clock())
         except (KeyError, ValueError):
             # Raised text would carry the stored value; HA logs an update's exceptions.
             result = PollResult(Outcome.MALFORMED)
@@ -461,7 +473,8 @@ class SparkCoordinator(CommandDispatch, ExportSupervisor, DataUpdateCoordinator[
                                                   topology=topology, major_loads=major_loads,
                                                   supply_guard=self._guard_snapshot(),
                                                   dispatch_handover=native_handover.opted_in(
-                                                      self.entry.options))
+                                                      self.entry.options),
+                                                  **self._manual_clock())
                     except (KeyError, ValueError):
                         result = PollResult(Outcome.MALFORMED)
                     else:

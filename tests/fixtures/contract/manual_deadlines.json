@@ -1,0 +1,13 @@
+[
+  {"case": "one hour", "duration": "one_hour", "now": "2026-10-30T12:00:00+00:00", "zone": "Europe/London", "at": "07:00", "deadline": "2026-10-30T13:00:00+00:00"},
+  {"case": "until resumed", "duration": "until_resumed", "now": "2026-10-30T12:00:00+00:00", "zone": "Europe/London", "at": "07:00", "deadline": null},
+  {"case": "before the time today", "duration": "until_tomorrow", "now": "2026-07-01T01:00:00+00:00", "zone": "Europe/London", "at": "07:00", "deadline": "2026-07-01T06:00:00+00:00"},
+  {"case": "after the time today", "duration": "until_tomorrow", "now": "2026-07-01T12:00:00+00:00", "zone": "Europe/London", "at": "07:00", "deadline": "2026-07-02T06:00:00+00:00"},
+  {"case": "exactly the time", "duration": "until_tomorrow", "now": "2026-07-01T06:00:00+00:00", "zone": "Europe/London", "at": "07:00", "deadline": "2026-07-02T06:00:00+00:00"},
+  {"case": "night before clocks go forward", "duration": "until_tomorrow", "now": "2026-03-28T12:00:00+00:00", "zone": "Europe/London", "at": "07:00", "deadline": "2026-03-29T06:00:00+00:00"},
+  {"case": "spring gap", "duration": "until_tomorrow", "now": "2026-03-29T00:00:00+00:00", "zone": "Europe/London", "at": "01:30", "deadline": "2026-03-29T01:00:00+00:00"},
+  {"case": "night before clocks go back", "duration": "until_tomorrow", "now": "2026-10-24T12:00:00+00:00", "zone": "Europe/London", "at": "07:00", "deadline": "2026-10-25T07:00:00+00:00"},
+  {"case": "autumn fold uses the first", "duration": "until_tomorrow", "now": "2026-10-25T00:00:00+00:00", "zone": "Europe/London", "at": "01:30", "deadline": "2026-10-25T00:30:00+00:00"},
+  {"case": "inside the fold, first has passed", "duration": "until_tomorrow", "now": "2026-10-25T00:45:00+00:00", "zone": "Europe/London", "at": "01:30", "deadline": "2026-10-26T01:30:00+00:00"},
+  {"case": "another zone, household day differs from UTC", "duration": "until_tomorrow", "now": "2026-12-01T02:00:00+00:00", "zone": "America/New_York", "at": "07:00", "deadline": "2026-12-01T12:00:00+00:00"}
+]
