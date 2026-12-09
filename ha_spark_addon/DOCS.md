@@ -121,7 +121,10 @@ Open **ha-spark → Open Web UI** in Home Assistant. The app has six screens:
 opens on Home, a reload keeps the screen you were on, and it follows your light
 or dark preference. On a phone the menu runs across the top.
 
-The app is available only through Home Assistant ingress.
+The app is available only through Home Assistant ingress, and only to administrators. **This needs
+Supervisor 2026.10.2 or later:** an older Supervisor hides the app from other users but doesn't stop
+them opening it. After an administrator loses that role, a session they already have open can keep
+its access until it expires.
 
 The header on every screen shows the operating mode and says in words when a
 mode change is in progress, fallback charging is active (and why), writes are
