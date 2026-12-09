@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
@@ -33,6 +34,9 @@ if TYPE_CHECKING:
 # Recognised fact kinds. away/guests take their factor from config (and are
 # later learned, Phase 6E); high_usage/low_usage carry an explicit factor.
 KINDS = ("away", "guests", "high_usage", "low_usage")
+DEFAULT_USAGE_FACTOR: dict[str, float] = {"high_usage": 1.3, "low_usage": 0.6}
+MIN_FACTOR = 0.1
+MAX_FACTOR = 3.0
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS context (
@@ -87,7 +91,7 @@ def combined_factor(
     *,
     away_factor_override: float | None = None,
 ) -> tuple[float, list[str]]:
-    """Multiply the factors of all active facts; return (factor, report lines).
+    """Multiply active factors, bounding the product only when facts overlap.
 
     ``away_factor_override`` (Phase 6E) replaces the configured factor for
     ``away`` facts with one learned from past away periods.
@@ -107,6 +111,12 @@ def combined_factor(
         note = f" — {e.note}" if e.note else ""
         suffix = " (learned)" if learned else ""
         lines.append(f"[{e.id}] {e.kind} {span} ×{f:.2f}{suffix}{note}")
+    if len(entries) >= 2:
+        # Legacy facts can make the product undefined; use no adjustment in that case.
+        bounded = 1.0 if math.isnan(factor) else min(MAX_FACTOR, max(MIN_FACTOR, factor))
+        if bounded != factor:
+            lines.append(f"Combined context factor clamped from ×{factor:.2f} to ×{bounded:.2f}")
+        factor = bounded
     return factor, lines
 
 

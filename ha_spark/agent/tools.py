@@ -20,8 +20,9 @@ from pydantic import BaseModel, Field
 from ha_spark.config import Settings
 from ha_spark.daemon_channel import REFUSED, DaemonChannel, Line
 from ha_spark.energy.axle_events import window_evidence
-from ha_spark.energy.context import ContextStore, read_context
+from ha_spark.energy.context import read_context
 from ha_spark.energy.energy_ledger import EnergyLedger
+from ha_spark.energy.fact_input import save_fact
 from ha_spark.energy.forecast import load_timezone
 from ha_spark.energy.models import ChargePlan
 from ha_spark.energy.orchestrator import orchestrate
@@ -94,6 +95,10 @@ class HealthResult(BaseModel):
 
 class ContextResult(BaseModel):
     facts: list[dict[str, object]]
+
+
+class AddContextResult(ContextResult):
+    id: int
 
 
 class StatisticsResult(BaseModel):
@@ -298,11 +303,14 @@ async def get_context(settings: Settings) -> ContextResult:
 
 
 async def add_context(
-    settings: Settings, kind: str, start_date: date, end_date: date, note: str = ""
-) -> ContextResult:
-    async with ContextStore(settings.db_path) as store:
-        await store.add(kind, start_date, end_date, note=note, source="agent")
-    return await get_context(settings)
+    settings: Settings, kind: str, start_date: date, end_date: date, note: str = "", *, today: date
+) -> AddContextResult:
+    fact_id = await save_fact(
+        settings, {"kind": kind, "start_date": start_date, "end_date": end_date, "note": note},
+        today=today, source="agent",
+    )
+    context = await get_context(settings)
+    return AddContextResult(id=fact_id, facts=context.facts)
 
 
 async def run_plan(settings: Settings, *, executor: DaemonChannel | None = None) -> PlanResult:

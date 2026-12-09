@@ -18,13 +18,11 @@ from typing import Literal
 from pydantic import BaseModel, ValidationError, model_validator
 
 from ha_spark.config import Settings
+from ha_spark.energy.context import DEFAULT_USAGE_FACTOR as _DEFAULT_USAGE_FACTOR
 from ha_spark.energy.context import ContextStore
 from ha_spark.logging import get_logger
 
 log = get_logger(__name__)
-
-# Sensible defaults when an LLM names a *_usage fact without an explicit factor.
-_DEFAULT_USAGE_FACTOR: dict[str, float] = {"high_usage": 1.3, "low_usage": 0.6}
 
 
 class ExtractedContext(BaseModel):

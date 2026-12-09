@@ -17,7 +17,8 @@ def _settings(tmp_path: Path, **kw: object) -> Settings:
 
 async def test_add_context_persists(tmp_path: Path) -> None:
     result = await tools.add_context(
-        _settings(tmp_path), "away", date(2026, 7, 1), date(2026, 7, 5), note="hol"
+        _settings(tmp_path), "away", date(2026, 7, 1), date(2026, 7, 5), note="hol",
+        today=date(2026, 7, 1),
     )
     assert any(f["kind"] == "away" for f in result.facts)
 
