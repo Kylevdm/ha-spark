@@ -1,7 +1,12 @@
 """Native authority proposals use current evidence and never replay a saved plan."""
+import json
 from datetime import UTC, datetime, time, timedelta
+from pathlib import Path
+from typing import Any
 from uuid import uuid4
 from zoneinfo import ZoneInfo
+
+import pytest
 
 from custom_components.ha_spark.authority_store import AuthorityState, Transition
 from custom_components.ha_spark.transitions import (
@@ -109,3 +114,36 @@ def test_soc_override_needs_protection_handed_over() -> None:
         Preconditions(), now=NOW).state
     assert granted is not None and granted.manual_session is not None
     assert granted.manual_session.override_soc_trust
+
+
+DEADLINES = json.loads((Path(__file__).parents[1] / "tests" / "fixtures" / "contract"
+                        / "manual_deadlines.json").read_text())
+
+
+@pytest.mark.parametrize("row", DEADLINES, ids=lambda row: row["case"])
+def test_shared_deadlines(row: dict[str, Any]) -> None:
+    deadline = manual_deadline(row["duration"], datetime.fromisoformat(row["now"]),
+                               ZoneInfo(row["zone"]), time.fromisoformat(row["at"]))
+    assert (deadline.isoformat() if deadline else None) == row["deadline"]
+
+
+def test_expected_deadline_must_match_the_one_about_to_be_stored() -> None:
+    zone = ZoneInfo("Europe/London")
+    agreed = datetime(2026, 10, 31, 7, tzinfo=UTC)
+
+    def propose(expected: datetime | None, at: time = time(7), duration: str = "until_tomorrow",
+                mode: str = "protect") -> Any:
+        return propose_transition(state(mode), TransitionRequest.model_validate({
+            "target": "manual", "duration": duration, "expected_deadline": expected,
+        }), Preconditions(), now=NOW, zone=zone, at=at)
+
+    for expected in (agreed, agreed.astimezone(ZoneInfo("America/New_York")), None):
+        granted = propose(expected).state
+        assert granted is not None and granted.manual_session.deadline == agreed
+    for stale in (propose(agreed, time(6, 30)), propose(agreed - timedelta(days=1)),
+                  propose(agreed, duration="until_resumed")):
+        assert stale.state is None and stale.refusal == "deadline_changed"
+    # An existing refusal is unchanged by the check.
+    assert propose(agreed, mode="observe").refusal == "not_in_active_mode"
+    with pytest.raises(ValueError):
+        propose(agreed.replace(tzinfo=None))

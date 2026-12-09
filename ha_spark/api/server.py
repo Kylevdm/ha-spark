@@ -45,7 +45,7 @@ from ha_spark.agent.api_gate import ApiClientGate
 from ha_spark.agent.exposure import PUBLISHED_ROUTES, allowed, principal_from
 from ha_spark.api import site_pairing
 from ha_spark.api.activity_view import read_activity
-from ha_spark.api.commands import CommandQueue, CommandResult, FetchRequest, Kind
+from ha_spark.api.commands import AwareInstant, CommandQueue, CommandResult, FetchRequest, Kind
 from ha_spark.api.contract import (
     SUPPORTED_API_VERSIONS,
     AuthorityInputs,
@@ -170,6 +170,7 @@ class ModeBody(BaseModel):
     expected_epoch: int | None = Field(ge=1, strict=True)
     duration: Duration = "one_hour"
     keep_protection: bool = Field(default=True, strict=True)
+    expected_deadline: AwareInstant | None = None
 
 
 class ExportSuperviseBody(BaseModel):
@@ -391,6 +392,15 @@ class AppState:
             payload.update(target=request.target, expected_epoch=request.expected_epoch)
             if kind == "manual":
                 payload.update(duration=request.duration, keep_protection=request.keep_protection)
+            if request.target == "manual":
+                snapshot = self.integration_link.snapshot
+                if snapshot is not None and snapshot.api_version >= 8:
+                    if request.expected_deadline is not None:
+                        payload["expected_deadline"] = request.expected_deadline.isoformat()
+                elif request.duration == "until_tomorrow":
+                    # Below 8 the integration can't check the deadline, and rejects the field.
+                    return Reply(error="integration_update_required",
+                                 text="update the ha-spark integration to use until tomorrow")
         elif request.op == "supervise_export":
             planned = self._planned_export()
             if planned is None or not request.ratings_w:
@@ -898,6 +908,7 @@ def build_app(
                     submitted = executor.submit_mode(
                         body.target, body.expected_epoch, ingress_user=user,
                         duration=body.duration, keep_protection=body.keep_protection,
+                        expected_deadline=body.expected_deadline,
                     )
                 else:
                     submitted = executor.submit_mode(
@@ -911,7 +922,8 @@ def build_app(
                 )
             if reply.error:
                 status = (504 if reply.error == "pending" else 409 if reply.error in (
-                    "stale_epoch", "stale_authority", "transition_in_progress") else 400)
+                    "stale_epoch", "stale_authority", "transition_in_progress",
+                    "deadline_changed") else 400)
                 return JSONResponse(
                     {"error": reply.error, "detail": reply.text, "reasons": reply.reasons},
                     status_code=status,

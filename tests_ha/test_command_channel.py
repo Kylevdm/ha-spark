@@ -185,9 +185,24 @@ async def test_heartbeat_collects_transition_and_waits_for_site_barrier(
         results = [call[2] for call in aioclient_mock.mock_calls if str(call[1]) == RESULT]
         assert len(results) == 2 and results[0] == results[1]
         assert results[0]["outcome"] == "applied"
-        # Manual start and resume use the very same fetched controller path.
+        # A deadline the owner was not shown changes nothing (#883).
         manual = fixture("command_manual")
         manual.update(session_id=entry.data["session_id"], epoch=epoch + 1)
+        manual["payload"].update(expected_epoch=epoch + 1, duration="until_tomorrow",
+                                 expected_deadline="2000-01-01T07:00:00+00:00")
+        before = coordinator.authority.state
+        aioclient_mock.clear_requests()
+        aioclient_mock.post(RESULT, json={"accepted": True})
+        aioclient_mock.post(FETCH, json={"session_id": entry.data["session_id"],
+                                        "commands": [manual]})
+        await hass.services.async_call(DOMAIN, "commands_pending", {}, blocking=True)
+        await hass.async_block_till_done(wait_background_tasks=True)
+        results = [call[2] for call in aioclient_mock.mock_calls if str(call[1]) == RESULT]
+        assert [r["reason"] for r in results] == ["deadline_changed"]
+        assert coordinator.authority.state == before
+        # Manual start and resume use the very same fetched controller path.
+        manual = fixture("command_manual")
+        manual.update(session_id=entry.data["session_id"], epoch=epoch + 1, sequence=3)
         manual["payload"]["expected_epoch"] = epoch + 1
         aioclient_mock.clear_requests()
         aioclient_mock.post(RESULT, json={"accepted": True})
@@ -199,7 +214,7 @@ async def test_heartbeat_collects_transition_and_waits_for_site_barrier(
         assert state is not None and state.manual_session is not None
         assert state.epoch == epoch + 2
         assert state.manual_session.deadline is not None
-        manual.update(sequence=3, epoch=epoch + 2)
+        manual.update(sequence=4, epoch=epoch + 2)
         manual["payload"].update(target="resume", expected_epoch=epoch + 2)
         aioclient_mock.clear_requests()
         aioclient_mock.post(RESULT, json={"accepted": True})
