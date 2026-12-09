@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 import respx
 
+from ha_spark.api import server
 from ha_spark.api.snapshot_v4 import Authority
 from ha_spark.authority import AuthorityStore
 from ha_spark.energy import scheduler
@@ -67,8 +68,9 @@ async def test_daemon_keeps_acceptance_when_notice_ack_removes_it(
     )))
     monkeypatch.setattr(scheduler, "_planned_rate_w", AsyncMock())
     for name in ("sample_signals", "record_slot", "record_closed_days", "readiness_tick",
-                 "backfill_energy_ledger", "fill_closed_days", "pull_meter_history"):
+                 "backfill_energy_ledger", "fill_closed_days"):
         monkeypatch.setattr(scheduler, name, AsyncMock(return_value=True))
+    monkeypatch.setattr(server, "pull_meter_history", AsyncMock())
     stop = daemon_ticks(monkeypatch, [ACCEPTED])
     original_sleep = asyncio.sleep
     store = AxleEventStore(settings.db_path)
@@ -153,8 +155,9 @@ async def test_daemon_flushes_axle_lifecycle_before_ack_or_retries(
     )))
     monkeypatch.setattr(scheduler, "_planned_rate_w", AsyncMock())
     for name in ("sample_signals", "record_slot", "record_closed_days", "readiness_tick",
-                 "backfill_energy_ledger", "fill_closed_days", "pull_meter_history"):
+                 "backfill_energy_ledger", "fill_closed_days"):
         monkeypatch.setattr(scheduler, name, AsyncMock(return_value=True))
+    monkeypatch.setattr(server, "pull_meter_history", AsyncMock())
     stop = daemon_ticks(monkeypatch, [START])
     advance = asyncio.sleep
 

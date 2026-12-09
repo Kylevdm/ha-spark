@@ -205,9 +205,10 @@ def capture_daemon(tmp_path, monkeypatch):
                         db_path=str(tmp_path / "ledger.db"), grid_power_entity="sensor.grid")
     seed_authority(settings, "observe")
     for name in ("record_closed_days", "readiness_tick", "record_guard", "sample_signals",
-                 "fill_closed_days", "pull_meter_history", "notify_export_transitions",
+                 "fill_closed_days", "notify_export_transitions",
                  "notify_remapped_holds", "backfill_energy_ledger"):
         monkeypatch.setattr(scheduler, name, AsyncMock())
+    monkeypatch.setattr(server, "pull_meter_history", AsyncMock())
     monkeypatch.setattr(scheduler, "_charger_supports_live_rate", AsyncMock(return_value=True))
     monkeypatch.setattr(scheduler, "_planned_rate_w", AsyncMock(return_value=1000))
     monkeypatch.setattr(scheduler, "guard_tick", AsyncMock(return_value=1000))

@@ -870,3 +870,138 @@ def test_api_client_create_errors_are_not_retried(settings_page, outcome):
         pw.expect(new).to_be_enabled()
         assert len(reads) == 2
     assert writes == [{"name": "study-assistant"}]
+
+
+@pytest.mark.parametrize("preview_origin", ["base"], indirect=True)
+@pytest.mark.parametrize("width", [390, 1024, 1280])
+def test_meter_pull_runs_and_polls_until_failed(settings_page, width):
+    page, origin = settings_page
+    page.set_viewport_size({"width": width, "height": 844 if width == 390 else 900})
+    page.clock.install()
+    writes = []
+    reads = []
+    history = {
+        "configured": True, "running": False, "outcome": "ok", "interrupted": False,
+        "first_start": "2026-01-06T00:00:00+00:00", "latest_start": "2026-01-14T23:30:00+00:00",
+        "last_attempt": "2026-01-15T09:30:00+00:00", "last_success": "2026-01-15T09:30:00+00:00",
+        "last_press": None,
+    }
+
+    def read(route):
+        reads.append(route.request.url)
+        route.fulfill(json=history)
+
+    def pull(route):
+        request = route.request
+        writes.append((
+            request.method, request.headers["x-ha-spark-request"], request.post_data_json,
+        ))
+        history.update(running=True, outcome="started", last_attempt=FIXED_TIME.isoformat())
+        route.fulfill(status=202, json={"status": "running"})
+
+    page.route(f"{origin}/api/meter-history", read)
+    page.route(f"{origin}/api/meter-history/pull", pull)
+    open_settings_section(page, origin, "Meter history")
+    card = page.locator(".meter-pull")
+    pull_button = card.get_by_role("button", name="Pull now")
+    pw.expect(pull_button).to_be_enabled()
+    pw.expect(card.get_by_text("Stored: 06-01-2026 to 14-01-2026")).to_be_visible()
+    pull_button.click()
+    pw.expect(card.get_by_text("Running", exact=True)).to_be_visible()
+    pw.expect(card.get_by_role("button", name="Pulling…")).to_be_disabled()
+    pw.expect(card.get_by_text("You can leave this page.", exact=False)).to_be_visible()
+    pw.expect(page.get_by_role("button", name="Repair data", exact=True)).to_be_visible()
+    SHOTS.mkdir(parents=True, exist_ok=True)
+    page.screenshot(path=SHOTS / f"meter-history-running-{width}.png", full_page=True)
+
+    history.update(
+        running=False, outcome="request_failed",
+        last_press={"at": FIXED_TIME.isoformat(), "outcome": "request_failed"},
+        error="supplier-key-canary",
+    )
+    page.clock.fast_forward(10001)
+    pw.expect(card.get_by_text("Failed", exact=True)).to_be_visible()
+    pw.expect(card.get_by_text(
+        "Octopus did not answer. Stored readings are unchanged.", exact=False,
+    )).to_be_visible()
+    pw.expect(pull_button).to_be_enabled()
+    assert "supplier-key-canary" not in page.locator("main").inner_text()
+    page.screenshot(path=SHOTS / f"meter-history-failed-{width}.png", full_page=True)
+    page.clock.fast_forward(10001)
+    assert len(reads) == 3
+    assert writes == [("POST", "meter_pull", {})]
+
+
+@pytest.mark.parametrize("preview_origin", ["base"], indirect=True)
+@pytest.mark.parametrize("outcome", ["lost", "deadline", 200, 409, 503, 504])
+def test_meter_pull_refusals_and_unknown_outcomes_are_never_retried(settings_page, outcome):
+    page, origin = settings_page
+    page.clock.install()
+    writes = []
+    reads = []
+
+    def read(route):
+        reads.append(route.request.url)
+        route.continue_()
+
+    def pull(route):
+        writes.append(route.request.post_data_json)
+        if outcome == "lost":
+            route.abort()
+        elif outcome != "deadline":
+            route.fulfill(status=outcome, json={"error": "supplier-key-canary"})
+
+    page.route(f"{origin}/api/meter-history", read)
+    page.route(f"{origin}/api/meter-history/pull", pull)
+    open_settings_section(page, origin, "Meter history")
+    card = page.locator(".meter-pull")
+    button = card.get_by_role("button", name="Pull now")
+    with page.expect_request(lambda request: request.method == "POST"):
+        button.click()
+    if outcome == "deadline":
+        page.clock.fast_forward(16000)
+    if outcome == 409:
+        pw.expect(card.get_by_text("A pull is already running")).to_be_visible()
+        pw.expect(button).to_be_enabled()
+        assert len(reads) == 2
+    else:
+        expected = "Meter history unavailable" if outcome == 503 else (
+            ("The request timed out. " if outcome in {504, "deadline"} else "")
+            + "Outcome unknown, reload before trying again"
+        )
+        pw.expect(card.get_by_text(expected, exact=True)).to_be_visible()
+        pw.expect(button).to_be_disabled()
+        assert len(reads) == 1
+        if outcome != 503:
+            page.get_by_role("button", name="Household facts").click()
+            page.get_by_role("button", name="Meter history").click()
+            pw.expect(card.get_by_text(expected, exact=True)).to_be_visible()
+            pw.expect(button).to_be_disabled()
+    page.clock.fast_forward(20000)
+    assert "supplier-key-canary" not in page.locator("main").inner_text()
+    assert writes == [{}]
+
+
+@pytest.mark.parametrize("preview_origin", ["base"], indirect=True)
+def test_meter_history_shows_cooldown_after_interruption(settings_page):
+    page, origin = settings_page
+    page.route(f"{origin}/api/meter-history", lambda route: route.fulfill(json={
+        "configured": True, "running": False, "outcome": "started", "interrupted": True,
+        "last_attempt": "2026-01-16T11:59:40+00:00",
+        "last_press": {"at": FIXED_TIME.isoformat(), "outcome": "not_due"},
+    }))
+    open_settings_section(page, origin, "Meter history")
+    card = page.locator(".meter-pull")
+    pw.expect(card.get_by_text("Interrupted", exact=True)).to_be_visible()
+    pw.expect(card.get_by_text("Pulled less than a minute ago.", exact=False)).to_be_visible()
+
+
+@pytest.mark.parametrize("preview_origin", ["base"], indirect=True)
+def test_unreadable_meter_history_is_not_shown_as_empty(settings_page):
+    page, origin = settings_page
+    page.route(f"{origin}/api/meter-history", lambda route: route.fulfill(status=503))
+    open_settings_section(page, origin, "Meter history")
+    card = page.locator(".meter-pull")
+    pw.expect(card.get_by_text("Meter history unavailable", exact=True)).to_be_visible()
+    pw.expect(card.get_by_text("No readings stored yet")).to_have_count(0)
+    pw.expect(card.get_by_role("button", name="Pull now")).to_be_disabled()

@@ -14,9 +14,10 @@ forwarding headers cannot bypass the peer check. In standalone/dev mode the list
 loopback only. The optional published port serves only the read-only API,
 authenticated with a credential for each API client.
 
-Owner-only routes (including the app shell, ``/api/mode``, ``/api/config`` and
-``/api/api-clients``) exist only on ingress, never on the published port or the
-standalone listener: an agent token must never reach an owner write (#457).
+Owner routes (including the app shell, ``/api/mode``, ``/api/config``,
+``/api/api-clients`` and ``/api/meter-history``) exist only on ingress, never on
+the published port or the standalone listener: an agent token must never reach
+an owner write (#457).
 
 In configuration repair only the shell assets and mode status, the config read,
 ``POST /api/config/import`` and health answer; everything else is 503.
@@ -109,6 +110,12 @@ from ha_spark.energy.energy_ledger import (
 from ha_spark.energy.fact_input import FactInputError, save_fact
 from ha_spark.energy.forecast import learned_away_factor, load_timezone
 from ha_spark.energy.ledger_repair import claim_repair, last_repair, run_ledger_repair
+from ha_spark.energy.meter_pull import (
+    MeterPullOutcome,
+    meter_history_configured,
+    pull_meter_history,
+    read_meter_history,
+)
 from ha_spark.energy.models import ChargePlan, ExportIntent
 from ha_spark.energy.plan_run import StoredPlanRun
 from ha_spark.energy.publish import plan_to_payload
@@ -250,12 +257,28 @@ class AppState:
         self.guard_limited: bool = False
         # The running owner repair job, held so it is never garbage-collected.
         self.statistics_repair_task: asyncio.Task[None] | None = None
+        self.meter_pull_task: asyncio.Task[MeterPullOutcome] | None = None
+        self.meter_last_press: tuple[datetime, MeterPullOutcome] | None = None
         # Ids of export transitions already notified (or knowingly left unsent).
         self.acknowledged_exports: set[str] = set()
         if executor is not None:
             executor.pair_replace = self.replace_pairing
             executor.native_request = self.native_request
             executor.native_status = self.native_status
+
+    def start_meter_pull(self, settings: Settings, now: datetime, *, pressed: bool) -> bool:
+        """Claim the same task slot for the scheduler and ingress, without yielding."""
+        if self.meter_pull_task is not None and not self.meter_pull_task.done():
+            return False
+        task = asyncio.create_task(pull_meter_history(settings, now, pressed=pressed))
+        self.meter_pull_task = task
+        if pressed:
+            def record_press(done: asyncio.Task[MeterPullOutcome]) -> None:
+                if not done.cancelled():
+                    self.meter_last_press = (now, done.result())
+
+            task.add_done_callback(record_press)
+        return True
 
     async def replace_pairing(
         self, from_site: str, to_site: str,
@@ -608,6 +631,9 @@ _API_CLIENT_UNAVAILABLE = "API clients unavailable"
 _INVALID_CLIENT_NAME = "invalid client name"
 _UNKNOWN_CLIENT = "unknown API client"
 _DUPLICATE_CLIENT = "client name already exists"
+
+_METER_HISTORY_PATHS = frozenset(("/api/meter-history", "/api/meter-history/pull"))
+_METER_HISTORY_HEADERS = {"Cache-Control": "no-store"}
 
 
 def _api_client_response(payload: dict[str, Any], status: int = 200) -> JSONResponse:
@@ -1157,6 +1183,55 @@ def build_app(
                     return _api_client_response({"error": _UNKNOWN_CLIENT}, 404)
                 return _api_client_response({"error": _API_CLIENT_UNAVAILABLE}, 503)
             return _api_client_response({"revoked": name})
+
+        @app.get("/api/meter-history")
+        async def get_meter_history(request: Request) -> JSONResponse:
+            st = _state_of(request)
+            settings = st.settings
+            task = st.meter_pull_task
+            was_running = task is not None and not task.done()
+            try:
+                history = await read_meter_history(settings.db_path)
+                finished = st.meter_pull_task
+                if (history.outcome == MeterPullOutcome.STARTED
+                        and finished is not None and finished.done()
+                        and (was_running or finished is not task)):
+                    # Completion raced the read; don't report an old `started` as interrupted.
+                    history = await read_meter_history(settings.db_path)
+            except Exception:  # noqa: BLE001 - the store's error text is not safe to echo
+                return JSONResponse(
+                    {"error": "meter history unavailable"}, status_code=503,
+                    headers=_METER_HISTORY_HEADERS,
+                )
+            running = st.meter_pull_task is not None and not st.meter_pull_task.done()
+            press = st.meter_last_press
+            return JSONResponse({
+                "configured": meter_history_configured(settings),
+                "running": running,
+                "first_start": _iso(history.first_start),
+                "latest_start": _iso(history.latest_start),
+                "last_attempt": _iso(history.last_attempt),
+                "last_success": _iso(history.last_success),
+                "outcome": history.outcome,
+                "interrupted": history.outcome == MeterPullOutcome.STARTED and not running,
+                "last_press": {"at": _iso(press[0]), "outcome": press[1]} if press else None,
+            }, headers=_METER_HISTORY_HEADERS)
+
+        @app.post("/api/meter-history/pull")
+        async def post_meter_pull(request: Request) -> JSONResponse:
+            user = _owner_request(request, "meter_pull")
+            if isinstance(user, JSONResponse):
+                user.headers.update(_METER_HISTORY_HEADERS)
+                return user
+            st = _state_of(request)
+            if not st.start_meter_pull(st.settings, datetime.now(UTC), pressed=True):
+                return JSONResponse(
+                    {"error": "pull already running"}, status_code=409,
+                    headers=_METER_HISTORY_HEADERS,
+                )
+            return JSONResponse(
+                {"status": "running"}, status_code=202, headers=_METER_HISTORY_HEADERS,
+            )
 
         @app.get("/api/statistics/repair")
         async def get_statistics_repair(request: Request) -> JSONResponse:
@@ -1774,7 +1849,9 @@ class _RepairGate:
                 await send({"type": "websocket.close", "code": 1013})
             else:
                 path = scope["path"]
-                headers = _API_CLIENT_HEADERS if path in _API_CLIENT_PATHS else (
+                headers = (
+                    _METER_HISTORY_HEADERS if path in _METER_HISTORY_PATHS else
+                    _API_CLIENT_HEADERS if path in _API_CLIENT_PATHS else
                     _FACT_HEADERS if path in _FACT_PATHS else None
                 )
                 await JSONResponse(
@@ -1803,7 +1880,9 @@ class _PeerGate:
                     await send({"type": "websocket.close", "code": 1008})
                 else:
                     path = scope["path"]
-                    headers = _API_CLIENT_HEADERS if path in _API_CLIENT_PATHS else (
+                    headers = (
+                        _METER_HISTORY_HEADERS if path in _METER_HISTORY_PATHS else
+                        _API_CLIENT_HEADERS if path in _API_CLIENT_PATHS else
                         _FACT_HEADERS if path in _FACT_PATHS else None
                     )
                     await JSONResponse(
