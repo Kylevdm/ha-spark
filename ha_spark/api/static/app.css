@@ -491,6 +491,64 @@ dialog { max-width: min(36rem, 95vw); background: var(--surface); color: var(--t
 .home-savings-table th[scope="row"] { font-weight: 600; }
 .home-money { font-weight: 600; font-variant-numeric: tabular-nums; }
 .home-coverage { color: var(--muted); font-size: .9rem; }
+
+.settings-menu, .settings-detail { display: grid; align-content: start; }
+.settings-menu button, .settings-detail button {
+    color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: .35rem;
+}
+.settings-menu button {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: .5rem;
+    text-align: start;
+    margin: 0;
+    border-radius: 0;
+    padding: .7rem 1rem;
+}
+.settings-menu button + button { border-top: 0; }
+.settings-menu button[aria-current] { border-inline-start: .25rem solid var(--accent); }
+.settings-menu button::after { content: "›"; color: var(--accent); font-size: 1.4rem; }
+.settings-menu small { display: block; margin-top: .15rem; color: var(--muted); }
+.settings-detail { min-width: 0; gap: .75rem; }
+.settings-detail > :is(h2, h3, p, button) { margin: 0; }
+.settings-detail .settings-back {
+    justify-self: start;
+    border: 0;
+    background: transparent;
+    color: var(--accent);
+    padding-inline: 0;
+}
+.settings-detail .settings-primary { background: var(--accent); color: var(--surface); font-weight: bold; }
+.settings-detail button:disabled, .settings-menu button:disabled { opacity: .65; }
+.settings-hint { display: none; }
+.fact-title { display: flex; gap: .5rem; align-items: start; justify-content: space-between; }
+.fact-chip { border: 1px solid var(--border); border-radius: 1rem; padding: 0 .45rem; font-size: .85rem; }
+.fact-card { overflow-wrap: anywhere; }
+.fact-card button, .fact-form > button { margin-block: .65rem 0; }
+.fact-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .4rem; }
+.fact-pair button { margin: 0; }
+.fact-pair button[aria-pressed="true"] {
+    border-color: var(--accent);
+    box-shadow: inset 0 0 0 1px var(--accent);
+    background: var(--background);
+    font-weight: bold;
+}
+.fact-form input { width: 100%; min-width: 0; }
+.fact-form small { color: var(--muted); }
+.fact-form .fact-effect { padding: .5rem; background: var(--background); border-radius: .35rem; }
+
+@media (width < 48rem) {
+    .settings-split.has-page .settings-menu { display: none; }
+}
+@media (width >= 48rem) {
+    .settings-split { display: grid; grid-template-columns: minmax(12rem, 1fr) 2fr; gap: 1.5rem; }
+    .settings-detail .settings-back { display: none; }
+    .settings-hint { display: block; }
+}
 .home-axle { margin: .7rem 0 0; padding-inline-start: 1.1rem; }
 .home-free { margin: .7rem 0 0; }
 .home-savings-caption {

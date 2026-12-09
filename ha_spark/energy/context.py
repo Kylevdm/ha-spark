@@ -120,8 +120,8 @@ def combined_factor(
     return factor, lines
 
 
-async def read_context(db_path: str) -> list[ContextEntry]:
-    """Read stored context facts without creating the database or its schema."""
+async def read_context(db_path: str, *, strict: bool = False) -> list[ContextEntry]:
+    """Read without creating the store; strict readers distinguish failure from absence."""
     try:
         if not await asyncio.to_thread(db_exists, db_path):
             return []
@@ -135,13 +135,15 @@ async def read_context(db_path: str) -> list[ContextEntry]:
             async with db.execute(_LIST_FACTS) as cursor:
                 rows = await cursor.fetchall()
     except (aiosqlite.Error, OSError, ValueError):
+        if strict:
+            raise
         return []
     facts = []
     for row in rows:
         try:
             facts.append(ContextStore._row(row))
         except (TypeError, ValueError):
-            continue
+            continue  # One malformed legacy row never hides the others.
     return facts
 
 

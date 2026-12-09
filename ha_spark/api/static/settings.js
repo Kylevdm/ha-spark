@@ -1,6 +1,7 @@
 // Owner-only Settings screen. The server owns configuration revisions and repair results.
 import {html, useEffect, useState} from "./vendor/htm-3.1.1-preact-standalone.module.js";
 import {DATE_FORMATS, dateFormat, formatDateTime} from "./dates.js";
+import {FactsPage, factsGist, useFacts} from "./facts.js";
 
 // The last run as one sentence; tolerant of a missing or malformed timestamp.
 export function repairSummary(run, {format, now} = {}) {
@@ -70,7 +71,7 @@ function DateFormatControl({config, onConfig, configFailed, format}) {
     </form>`;
 }
 
-export function SettingsScreen({repair, dates, config, onConfig, configFailed}) {
+function MeterHistory({dates}) {
     const [run, setRun] = useState(null);
     const [failed, setFailed] = useState(false);
     const [message, setMessage] = useState("");
@@ -78,7 +79,6 @@ export function SettingsScreen({repair, dates, config, onConfig, configFailed}) 
     const [retry, setRetry] = useState(0);
 
     useEffect(() => {
-        if (repair) return;
         const controller = new AbortController();
         let timer = null;
         async function load() {
@@ -103,7 +103,7 @@ export function SettingsScreen({repair, dates, config, onConfig, configFailed}) 
             controller.abort();
             if (timer) clearTimeout(timer);
         };
-    }, [repair, retry]);
+    }, [retry]);
 
     async function startRepair() {
         if (busy || run?.status === "running") return;
@@ -129,13 +129,8 @@ export function SettingsScreen({repair, dates, config, onConfig, configFailed}) 
         }
     }
 
-    if (repair) return html`<section><h1>Settings</h1><p>Configuration needs repair. Import a valid
-        configuration with the CLI: <code>ha-spark config import FILE</code>.</p></section>`;
-    return html`<section>
-        <h1>Settings</h1>
-        <${DateFormatControl} config=${config} onConfig=${onConfig} configFailed=${configFailed}
-            format=${dates.format}/>
-        <h2>Statistics data</h2>
+    return html`<section class="mode-card">
+        <h3>Statistics data</h3>
         <p role="status" aria-live="polite">${message}</p>
         <p>${failed ? "Last repair: unavailable." : repairSummary(run, dates)}</p>
         <button type="button" disabled=${busy || run?.status === "running"}
@@ -146,4 +141,42 @@ export function SettingsScreen({repair, dates, config, onConfig, configFailed}) 
             one run at a time; it writes only the stored statistics, never hardware. The CLI
             equivalent is <code>ha-spark repair-stats</code>.</p>
     </section>`;
+}
+
+function SettingsMenu({dates, config, onConfig, configFailed}) {
+    const [page, setPage] = useState(null);
+    const facts = useFacts();
+    const rows = {
+        facts: ["Household facts", factsGist(facts.data, dates.format)],
+        display: ["Display", `Dates as ${DATE_FORMATS[dateFormat(dates.format)]}`],
+        meter: ["Meter history", "Repair data"],
+    };
+    return html`<section><h1>Settings</h1>
+        <div class=${page ? "settings-split has-page" : "settings-split"}>
+            <div class="settings-menu" role="group" aria-label="All settings">
+                ${Object.entries(rows).map(([key, [title, gist]]) => html`<button key=${key}
+                    type="button" aria-current=${page === key ? "page" : null}
+                    disabled=${facts.busy} onClick=${() => setPage(key)}>
+                    <span><strong>${title}</strong><small>${gist}</small></span>
+                </button>`)}
+            </div>
+            <div class="settings-detail">
+                ${page ? html`<button class="settings-back" type="button" disabled=${facts.busy}
+                    onClick=${() => setPage(null)}>‹ All settings</button>
+                    <h2>${rows[page][0]}</h2>` : html`<p class="settings-hint mode-note">Choose a section.</p>`}
+                ${page === "facts" ? html`<${FactsPage} facts=${facts} format=${dates.format}/>` : null}
+                ${page === "display" ? html`<div class="mode-card"><${DateFormatControl}
+                    config=${config} onConfig=${onConfig} configFailed=${configFailed}
+                    format=${dates.format}/></div>` : null}
+                ${page === "meter" ? html`<${MeterHistory} dates=${dates}/>` : null}
+            </div>
+        </div>
+    </section>`;
+}
+
+export function SettingsScreen({repair, dates, config, onConfig, configFailed}) {
+    if (repair) return html`<section><h1>Settings</h1><p>Configuration needs repair. Import a valid
+        configuration with the CLI: <code>ha-spark config import FILE</code>.</p></section>`;
+    return html`<${SettingsMenu} dates=${dates} config=${config} onConfig=${onConfig}
+        configFailed=${configFailed}/>`;
 }

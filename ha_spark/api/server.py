@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import re
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
@@ -96,6 +97,7 @@ from ha_spark.energy import v2l
 from ha_spark.energy.activity import ActivityRecorder
 from ha_spark.energy.axle_events import AxleEvent, window_evidence
 from ha_spark.energy.carbon import carbon_payload
+from ha_spark.energy.context import ContextStore, read_context
 from ha_spark.energy.db_path import table_present
 from ha_spark.energy.derived_base_load import ComponentSpec
 from ha_spark.energy.energy_ledger import (
@@ -104,7 +106,8 @@ from ha_spark.energy.energy_ledger import (
     _configured_components,
     missing_ledger_components,
 )
-from ha_spark.energy.forecast import load_timezone
+from ha_spark.energy.fact_input import FactInputError, save_fact
+from ha_spark.energy.forecast import learned_away_factor, load_timezone
 from ha_spark.energy.ledger_repair import claim_repair, last_repair, run_ledger_repair
 from ha_spark.energy.models import ChargePlan, ExportIntent
 from ha_spark.energy.plan_run import StoredPlanRun
@@ -555,6 +558,54 @@ def _state_of(request: Request) -> AppState:
     return state
 
 
+async def _request_replan(st: AppState, user: str) -> tuple[int, dict[str, Any]]:
+    if st.executor is None:
+        return 503, {"error": "no daemon executor"}
+    try:
+        # The channel logs the request under the validated user id only.
+        reply = await asyncio.wait_for(
+            st.executor.submit("replan", ingress_user=user),
+            timeout=_MODE_REPLY_TIMEOUT_S,
+        )
+    except TimeoutError:
+        return 504, {
+            "error": "pending", "detail": "request queued; reload the plan", "outcome": "pending",
+        }
+    except Exception:  # noqa: BLE001 - fixed text; never the exception's own
+        log.warning("Replan request failed")
+        return 500, {"error": "replan failed"}
+    if reply.error:
+        if reply.error in ("daemon stopped", "daemon request queue full", CONFIGURATION_REPAIR):
+            return 503, {"error": reply.error}
+        if reply.error == "device action refused":
+            # A refused line is never "applied"; fixed text only.
+            return 500, {
+                "error": "replan failed", "outcome": "not_applied",
+                "reason": _REPLAN_REFUSED_REASON,
+            }
+        # Never pass through unrecognised daemon error text.
+        return 500, {"error": "replan failed"}
+    outcome, reason = _replan_outcome(reply)
+    return 200, {
+        "generated_at": _iso(st.plan_at),
+        "lines": [line.text for line in reply.lines],
+        "outcome": outcome,
+        "reason": reason,
+    }
+
+
+_FACT_PATHS = frozenset(("/api/facts", "/api/facts/remove"))
+_FACT_HEADERS = {"Cache-Control": "no-store"}
+
+
+def _facts_response(payload: dict[str, Any], status: int = 200) -> JSONResponse:
+    return JSONResponse(payload, status_code=status, headers=_FACT_HEADERS)
+
+
+def _finite_factor(value: float) -> float | None:
+    return value if math.isfinite(value) else None
+
+
 def _ingress_hold(hold: dict[str, Any]) -> dict[str, Any]:
     """The hold facts the Mode screen reads; never a device entity id (#863)."""
     return {field: hold.get(field) for field in ("cause", "trusted_end", "confirmed", "device_id")}
@@ -938,43 +989,94 @@ def build_app(
             user = _owner_request(request, "replan")
             if isinstance(user, JSONResponse):
                 return user
-            st = _state_of(request)
-            if st.executor is None:
-                return JSONResponse({"error": "no daemon executor"}, status_code=503)
+            status, payload = await _request_replan(_state_of(request), user)
+            return JSONResponse(payload, status_code=status)
+
+        @app.get("/api/facts")
+        async def get_facts(request: Request) -> JSONResponse:
+            settings = _state_of(request).settings
+            today = datetime.now(load_timezone(settings.timezone)).date()
             try:
-                # The channel logs the request under the validated user id only.
-                reply = await asyncio.wait_for(
-                    st.executor.submit("replan", ingress_user=user),
-                    timeout=_MODE_REPLY_TIMEOUT_S,
-                )
-            except TimeoutError:
-                return JSONResponse(
-                    {"error": "pending", "detail": "request queued; reload the plan",
-                     "outcome": "pending"},
-                    status_code=504,
-                )
-            except Exception:  # noqa: BLE001 - fixed text; never the exception's own
-                log.warning("Replan request failed")
-                return JSONResponse({"error": "replan failed"}, status_code=500)
-            if reply.error:
-                if reply.error in ("daemon stopped", "daemon request queue full",
-                                   CONFIGURATION_REPAIR):
-                    return JSONResponse({"error": reply.error}, status_code=503)
-                if reply.error == "device action refused":
-                    # A refused line is never "applied"; fixed text only.
-                    return JSONResponse({
-                        "error": "replan failed", "outcome": "not_applied",
-                        "reason": _REPLAN_REFUSED_REASON,
-                    }, status_code=500)
-                # Fixed text only: never the reply's own wording or reasons.
-                return JSONResponse({"error": "replan failed"}, status_code=500)
-            outcome, reason = _replan_outcome(reply)
-            return JSONResponse({
-                "generated_at": _iso(st.plan_at),
-                "lines": [line.text for line in reply.lines],
-                "outcome": outcome,
-                "reason": reason,
+                facts = await read_context(settings.db_path, strict=True)
+            except Exception:  # noqa: BLE001 - distinguish unavailable from empty
+                return _facts_response({"error": "facts unavailable"}, 503)
+            learned = await learned_away_factor(settings, facts)
+            away = learned if learned is not None else settings.away_load_factor
+            payload = []
+            for fact in facts:
+                try:
+                    factor = _finite_factor(away if fact.kind == "away" else fact.factor(settings))
+                except OverflowError:  # An enormous integer in a legacy payload.
+                    factor = None
+                if fact.end_date < today:
+                    when = "past"
+                elif fact.start_date > today:
+                    when = "upcoming"
+                else:
+                    when = "current"
+                payload.append({
+                    "id": fact.id, "kind": fact.kind, "start_date": fact.start_date.isoformat(),
+                    "end_date": fact.end_date.isoformat(), "note": fact.note, "source": fact.source,
+                    "factor": factor, "when": when,
+                })
+            return _facts_response({
+                "today": today.isoformat(), "away_factor": _finite_factor(away),
+                "away_learned": learned is not None,
+                "guests_factor": _finite_factor(settings.guests_load_factor), "facts": payload,
             })
+
+        @app.post("/api/facts")
+        async def post_fact(request: Request) -> JSONResponse:
+            user = _owner_request(request, "facts")
+            if isinstance(user, JSONResponse):
+                user.headers.update(_FACT_HEADERS)
+                return user
+            try:
+                body = await request.json()
+            except (ValueError, RecursionError):
+                return _facts_response({"error": "invalid fact"}, 400)
+            st = _state_of(request)
+            settings = st.settings
+            today = datetime.now(load_timezone(settings.timezone)).date()
+            try:
+                fact_id = await save_fact(settings, body, today=today, source="ingress")
+            except FactInputError:
+                return _facts_response({"error": "invalid fact"}, 400)
+            except Exception:  # noqa: BLE001 - never log input or store errors
+                return _facts_response({"error": "facts unavailable"}, 503)
+            _, replan = await _request_replan(st, user)
+            return _facts_response({"id": fact_id, "replan": replan})
+
+        @app.post("/api/facts/remove")
+        async def remove_fact(request: Request) -> JSONResponse:
+            user = _owner_request(request, "facts")
+            if isinstance(user, JSONResponse):
+                user.headers.update(_FACT_HEADERS)
+                return user
+            invalid = {"error": "invalid fact id"}
+            try:
+                # Keep object pairs so duplicate id keys cannot hide an extra field.
+                body = json.loads(await request.body(), object_pairs_hook=tuple)
+            except (ValueError, RecursionError):
+                return _facts_response(invalid, 400)
+            if not isinstance(body, tuple) or len(body) != 1 or body[0][0] != "id":
+                return _facts_response(invalid, 400)
+            fact_id = body[0][1]
+            if type(fact_id) is not int or not 1 <= fact_id <= 2**63 - 1:
+                return _facts_response(invalid, 400)
+            st = _state_of(request)
+            path = st.settings.db_path
+            try:
+                removed = False
+                if await asyncio.to_thread(table_present, path, "context"):
+                    async with ContextStore(path) as store:
+                        removed = await store.remove(fact_id)
+            except Exception:  # noqa: BLE001 - never log input or store errors
+                return _facts_response({"error": "facts unavailable"}, 503)
+            if not removed:
+                return _facts_response({"error": "no such fact"}, 404)
+            _, replan = await _request_replan(st, user)
+            return _facts_response({"removed": fact_id, "replan": replan})
 
         @app.get("/api/statistics/repair")
         async def get_statistics_repair(request: Request) -> JSONResponse:
@@ -1591,9 +1693,10 @@ class _RepairGate:
             if scope["type"] == "websocket":
                 await send({"type": "websocket.close", "code": 1013})
             else:
-                await JSONResponse({"error": "configuration_repair"}, status_code=503)(
-                    scope, receive, send
-                )
+                headers = _FACT_HEADERS if scope["path"] in _FACT_PATHS else None
+                await JSONResponse(
+                    {"error": "configuration_repair"}, status_code=503, headers=headers,
+                )(scope, receive, send)
             return
         await self.app(scope, receive, send)
 
@@ -1616,9 +1719,10 @@ class _PeerGate:
                 if scope["type"] == "websocket":
                     await send({"type": "websocket.close", "code": 1008})
                 else:
-                    await JSONResponse({"error": "forbidden"}, status_code=403)(
-                        scope, receive, send
-                    )
+                    headers = _FACT_HEADERS if scope["path"] in _FACT_PATHS else None
+                    await JSONResponse(
+                        {"error": "forbidden"}, status_code=403, headers=headers,
+                    )(scope, receive, send)
                 return
         await self.app(scope, receive, send)
 

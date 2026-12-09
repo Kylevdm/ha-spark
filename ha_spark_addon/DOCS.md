@@ -249,11 +249,11 @@ for what the figures count.
 
 ### Settings screen
 
-Set **Date format** (`date_format`): `16-01-2026` (`dmy_dash`, default), `16/01/2026`
-(`dmy_slash`), `2026-01-16` (`iso`) or `Friday 16 January` (`long`, adds a year for other years).
-This changes only the display.
-**Statistics data → Repair data** repairs the ledger, not the hardware. See
-[Repair data](#repair-data). Use the [owner CLI](#owner-cli) for other runtime settings.
+- **Household facts** lets you add or undo [context facts](#context-facts) and remove past ones.
+- **Display → Date format** (`date_format`) changes only how dates are shown: `16-01-2026`
+  (`dmy_dash`, default), `16/01/2026` (`dmy_slash`), `2026-01-16` (`iso`) or `Friday 16 January`
+  (`long`, adds a year for other years).
+- **Meter history → Repair data** repairs the ledger, not the hardware. See [Repair data](#repair-data).
 
 ## Companion integration
 
@@ -601,9 +601,9 @@ also leaves the outcome unknown. **Check health before retrying.**
 
 ## Settings and configuration
 
-Save runtime settings with the [owner CLI](#owner-cli). The ingress **Settings** screen changes
-[display and statistics options](#settings-screen), not the full configuration. The companion
-integration has its own [site topology and limits](#site-topology-and-limits).
+Save runtime settings with the [owner CLI](#owner-cli). See [Settings screen](#settings-screen)
+for what you can do from ingress. The companion integration has its own
+[site topology and limits](#site-topology-and-limits).
 
 | Reload | When it takes effect |
 |---|---|
@@ -971,8 +971,13 @@ the median slot profile. `ha-spark stats` displays measured forecast accuracy.
 
 ### Context facts
 
-Context facts tell the planner about days that won't look like a normal week,
-and it scales the load forecast for them:
+Context facts tell the planner about days when the household will use more or less energy than usual.
+From **Settings → Household facts**, pick a kind and enter the first and last day (both count on the
+household clock). Keep notes non-private: API clients can read them, and they appear in the plan and
+log. Adding or removing a fact requests a replan, but the fact change stays saved even if the replan
+fails or is still pending.
+
+You can also use the owner CLI:
 
 ```
 ha-spark context add away   --from 2026-07-01 --to 2026-07-14 --note Italy
@@ -982,11 +987,11 @@ ha-spark context list
 ha-spark context remove 3
 ```
 
-`away` multiplies the forecast by `away_load_factor` (default 0.4), `guests`
-by `guests_load_factor` (default 1.3), and `high_usage`/`low_usage` by the
-`--factor` you give. Overlapping facts multiply. The plan report's forecast
-line lists every active fact, so you can see each adjustment and remove it by
-id. Facts only change the forecast. They never write to hardware.
+`away` uses the factor learned from past away days when there is enough history, or
+`away_load_factor` (default 0.4) otherwise. `guests` uses `guests_load_factor` (default 1.3),
+and `high_usage`/`low_usage` use the factor you give. Overlapping facts multiply; the forecast
+bounds the combined factor to 0.1–3.0. The plan report's forecast line lists every active fact.
+Facts change the forecast, not what the operating mode allows the plan to do.
 
 When Ollama is reachable, it extracts the dates as strict JSON, which ha-spark
 validates before storing anything. Offline, a deterministic parser handles ISO
@@ -1447,7 +1452,7 @@ A slot never fills from a forecast.
 
 #### Repair data
 
-Use **Settings → Statistics data → Repair data** or `ha-spark repair-stats`, one run at a time.
+Use **Settings → Meter history → Repair data** or `ha-spark repair-stats`, one run at a time.
 The button runs in the background; the CLI waits for the result. It
 re-checks closed days, rejects implausible values and refills gaps from five-minute Home
 Assistant statistics where available, otherwise hourly history beyond retention. Passing
