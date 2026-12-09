@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 
 from pydantic import (
+    AwareDatetime,
     BaseModel,
     BeforeValidator,
     ConfigDict,
@@ -26,6 +27,7 @@ def _instant(value: object) -> object:
 
 
 Instant = Annotated[datetime, BeforeValidator(_instant)]
+AwareInstant = Annotated[AwareDatetime, BeforeValidator(_instant)]
 
 Kind = Literal["transition", "manual", "sync_clock", "reprobe", "apply",
                "supervise_export", "end_supervision"]
@@ -56,6 +58,8 @@ class ManualPayload(Requester):
     expected_epoch: int = Field(ge=1)
     duration: Literal["one_hour", "until_tomorrow", "until_resumed"] = "one_hour"
     keep_protection: bool = True
+    # The deadline the owner was shown (api_version 8). A different one is refused.
+    expected_deadline: AwareInstant | None = None
 
 
 class ReprobePayload(Requester):
@@ -233,7 +237,8 @@ class CommandResult(Record):
                     "export_bounds_exceed_site_limit", "clock_not_trusted",
                     "hold_overlaps_export", "hold_data_untrusted", "power_switch_not_on",
                     "tripped", "export_not_available", "not_admin",
-                    "modbus_hub_conflict", "export_aborted", "hold_active"] | None = None
+                    "modbus_hub_conflict", "export_aborted", "hold_active",
+                    "deadline_changed"] | None = None
     intents: list[IntentResult] = Field(default_factory=list, max_length=64)
     epoch: int | None = Field(default=None, ge=1)
     reasons: list[Literal[

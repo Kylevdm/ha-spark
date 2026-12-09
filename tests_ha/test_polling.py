@@ -108,7 +108,7 @@ async def test_setup_down(hass: HomeAssistant, aioclient_mock: AiohttpClientMock
 async def test_snapshot_and_device(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, freezer: FrozenDateTimeFactory,
 ) -> None:
-    snapshot = fixture("site_snapshot_v7")
+    snapshot = fixture("site_snapshot_v8")
     del snapshot["evidence"]  # Add-on-owned sites do not project integration evidence.
     freezer.move_to(snapshot["sent_at"])
     aioclient_mock.post(URL, json=summary())
@@ -162,7 +162,7 @@ async def test_liveness_outcomes(
         elif outcome == "session":
             body["session_id"] = "another-session"
         elif outcome == "incompatible":
-            body["api_version"] = 8
+            body["api_version"] = 9
         aioclient_mock.post(URL, json=body)
     await coordinator.async_refresh()
     expected = {

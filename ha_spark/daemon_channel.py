@@ -28,6 +28,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from ha_spark.agent.api_clients import CLIENT_NAME_PATTERN, ApiClientStore, ApiClientStoreError
+from ha_spark.api.commands import AwareInstant
 from ha_spark.api.contract import AuthorityInputs, IntegrationLink, link_view
 from ha_spark.api.site_pairing import REPLACE_TEXT, ReplaceReason
 from ha_spark.authority import (
@@ -69,6 +70,7 @@ class Request(BaseModel):
     expected_epoch: int | None = Field(default=None, ge=1, strict=True)
     duration: Duration = "one_hour"
     keep_protection: bool = Field(default=True, strict=True)
+    expected_deadline: AwareInstant | None = None
 
     expected_revision: int | None = Field(default=None, ge=0, strict=True)
     repair_token: str | None = Field(default=None, max_length=128)
@@ -269,10 +271,12 @@ class DaemonChannel:
     async def submit_mode(
         self, target: ModeTarget, expected_epoch: int | None, *, ingress_user: str | None = None,
         duration: Duration = "one_hour", keep_protection: bool = True,
+        expected_deadline: datetime | None = None,
     ) -> Reply:
         return await self._submit(
             Request(op="mode", target=target, expected_epoch=expected_epoch,
-                    duration=duration, keep_protection=keep_protection), ingress_user,
+                    duration=duration, keep_protection=keep_protection,
+                    expected_deadline=expected_deadline), ingress_user,
         )
 
     async def submit_export(
@@ -465,7 +469,7 @@ class DaemonChannel:
 async def submit_socket(
     settings: Settings, op: Op, *, target: ModeTarget | None = None,
     expected_epoch: int | None = None, duration: Duration = "one_hour",
-    keep_protection: bool = True,
+    keep_protection: bool = True, expected_deadline: datetime | None = None,
     expected_revision: int | None = None, changes: dict[str, Any] | None = None,
     document: dict[str, Any] | None = None, field: str | None = None,
     value: str | dict[str, bool] | None = None, repair_token: str | None = None,
@@ -485,6 +489,7 @@ async def submit_socket(
     try:
         optional = {
             "target": target, "expected_epoch": expected_epoch,
+            "expected_deadline": expected_deadline,
             "expected_revision": expected_revision, "changes": changes, "document": document,
             "field": field, "value": value, "repair_token": repair_token,
             "event": event, "ratings_w": ratings_w, "supervision_id": supervision_id,

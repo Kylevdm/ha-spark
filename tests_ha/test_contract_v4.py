@@ -2,6 +2,7 @@
 
 from datetime import datetime
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from homeassistant.core import HomeAssistant
@@ -90,11 +91,11 @@ def test_missing_summary_field_is_unknown(key: str) -> None:
     assert getattr(wire.parse_summary(body), key) is None
 
 
-def test_v7_refusal_golden() -> None:
-    body = fixture("version_refusal_v7")
+def test_v8_refusal_golden() -> None:
+    body = fixture("version_refusal_v8")
     assert wire.parse_refusal(body) == wire.VersionEnvelope(
-        api_version=7, release_version=body["release_version"],
-        supported_api_versions=frozenset({1, 2, 3, 4, 5, 6, 7}),
+        api_version=8, release_version=body["release_version"],
+        supported_api_versions=frozenset({1, 2, 3, 4, 5, 6, 7, 8}),
     )
 
 
@@ -112,7 +113,7 @@ async def test_v4_negotiates_to_030_and_counts(
     aioclient_mock.post(URL, side_effect=respond)
     entry = await setup(hass)
     bodies = [call[2] for call in aioclient_mock.mock_calls]
-    assert [body["api_version"] for body in bodies] == [7, 3]
+    assert [body["api_version"] for body in bodies] == [8, 3]
     assert bodies[0]["authority_owner"] == "addon"
     assert "authority_owner" not in bodies[1]
     assert state_value(hass) == "on"
@@ -123,10 +124,10 @@ async def test_v4_negotiates_to_030_and_counts(
     assert state_value(hass) == "on"
 
 
-async def test_v7_falls_back_to_a_v4_addon(
+async def test_v8_falls_back_to_a_v4_addon(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker,
 ) -> None:
-    # A 0.33 add-on refuses v7; the v4 retry keeps the ownership projection.
+    # A 0.33 add-on refuses v8; the v4 retry keeps the ownership projection.
     async def respond(_method: str, _url: Any, data: Any) -> AiohttpClientMockResponse:
         if data["api_version"] >= 5:
             return AiohttpClientMockResponse("post", YarlURL(URL), status=409,
@@ -138,7 +139,7 @@ async def test_v7_falls_back_to_a_v4_addon(
     aioclient_mock.post(URL, side_effect=respond)
     entry = await setup(hass)
     bodies = [call[2] for call in aioclient_mock.mock_calls]
-    assert [body["api_version"] for body in bodies] == [7, 4]
+    assert [body["api_version"] for body in bodies] == [8, 4]
     assert "authority_owner" in bodies[1]
     assert entry.runtime_data.api_version == 4
 
@@ -159,7 +160,7 @@ async def test_v6_falls_back_to_a_v5_addon_without_the_handover_flag(
     aioclient_mock.post(URL, side_effect=respond)
     entry = await setup(hass)
     bodies = [call[2] for call in aioclient_mock.mock_calls]
-    assert [body["api_version"] for body in bodies] == [7, 5]
+    assert [body["api_version"] for body in bodies] == [8, 5]
     assert bodies[0]["dispatch_handover"] is False
     assert "dispatch_handover" not in bodies[1]
     assert entry.runtime_data.api_version == 5
@@ -176,7 +177,7 @@ async def test_v7_evidence_options_are_omitted_on_v6_retry(
     )
 
     async def respond(_method: str, _url: Any, data: Any) -> AiohttpClientMockResponse:
-        if data["api_version"] == 7:
+        if data["api_version"] >= 7:
             return AiohttpClientMockResponse("post", YarlURL(URL), status=409,
                                             json=fixture("version_refusal_v6"))
         return AiohttpClientMockResponse("post", YarlURL(URL), json={
@@ -187,7 +188,7 @@ async def test_v7_evidence_options_are_omitted_on_v6_retry(
     aioclient_mock.post(URL, side_effect=respond)
     await c.async_refresh()
     v7, v6 = [call[2] for call in aioclient_mock.mock_calls if call[0] == "POST"]
-    assert (v7["api_version"], v6["api_version"]) == (7, 6)
+    assert (v7["api_version"], v6["api_version"]) == (8, 6)
     assert v7["authority_owner"] == v6["authority_owner"] == "integration"
     assert c.api_version == 6 and c.connected
     extras = {key: value for key, value in golden.items() if not isinstance(value, dict)}
@@ -216,7 +217,73 @@ async def test_retry_sends_nothing_once_ownership_is_unverified(
     aioclient_mock.post(URL, side_effect=respond)
     await c.async_refresh()
     posts = [call[2] for call in aioclient_mock.mock_calls if call[0] == "POST"]
-    assert [body["api_version"] for body in posts] == [7]
+    assert [body["api_version"] for body in posts] == [8]
+
+
+async def test_v8_falls_back_to_a_v7_addon_without_the_manual_clock(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker,
+) -> None:
+    # A 0.48 add-on refuses v8 (#883); the v7 retry carries no manual-control fields.
+    async def respond(_method: str, _url: Any, data: Any) -> AiohttpClientMockResponse:
+        if data["api_version"] == 8:
+            return AiohttpClientMockResponse("post", YarlURL(URL), status=409,
+                                            json=fixture("version_refusal_v7"))
+        return AiohttpClientMockResponse("post", YarlURL(URL), json={
+            **fixture("plan_summary_v4"), "api_version": 7, "addon_dispatches": None,
+            "loop_tick": dt_util.utcnow().isoformat(),
+        })
+
+    aioclient_mock.post(URL, side_effect=respond)
+    entry = await setup(hass)
+    v8, v7 = [call[2] for call in aioclient_mock.mock_calls]
+    assert (v8["api_version"], v7["api_version"]) == (8, 7)
+    assert (v8["household_time_zone"], v8["manual_until_time"]) == ("Europe/London", "07:00")
+    assert not {"household_time_zone", "manual_until_time"} & v7.keys()
+    assert entry.runtime_data.api_version == 7
+
+
+@pytest.mark.parametrize(("options", "expected"), [
+    ({"household_time_zone": "America/New_York", "manual_until_time": "06:30"},
+     ("America/New_York", "06:30")),
+    ({"household_time_zone": "Not/AZone", "manual_until_time": "bad"}, (None, "07:00")),
+])
+async def test_v8_snapshot_carries_the_effective_manual_clock(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker,
+    options: dict[str, str], expected: tuple[str | None, str],
+) -> None:
+    aioclient_mock.post(URL, json=fixture("plan_summary_v4"))
+    entry = await setup(hass)
+    hass.config_entries.async_update_entry(entry, options=options)
+    await hass.async_block_till_done()
+    aioclient_mock.mock_calls.clear()
+    await entry.runtime_data.async_refresh()
+    body = aioclient_mock.mock_calls[0][2]
+    assert (body["household_time_zone"], body["manual_until_time"]) == expected
+
+
+async def test_an_unreadable_zone_never_blocks_the_heartbeat(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker,
+) -> None:
+    aioclient_mock.post(URL, json=fixture("plan_summary_v4"))
+    entry = await setup(hass)
+    aioclient_mock.mock_calls.clear()
+    with patch.object(entry.runtime_data.control, "household_zone", side_effect=OSError):
+        await entry.runtime_data.async_refresh()
+    assert aioclient_mock.mock_calls[0][2]["household_time_zone"] is None
+
+
+@pytest.mark.parametrize(("value", "valid"), [
+    ("2026-10-31T07:00:00+00:00", True), ("2026-10-31T07:00:00Z", True), (None, True),
+    ("2026-10-31T07:00:00", False), (1793430000, False), ("tomorrow", False),
+])
+def test_manual_payload_expected_deadline(value: object, valid: bool) -> None:
+    body = fixture("command_manual")
+    body["payload"]["expected_deadline"] = value
+    if valid:
+        Command.model_validate(body)
+    else:
+        with pytest.raises(ValueError):
+            Command.model_validate(body)
 
 
 def test_v4_version_refusal_golden() -> None:

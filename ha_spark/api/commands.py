@@ -5,9 +5,31 @@ Only the authority controller or a gated device handler may execute a command.
 """
 import asyncio
 import json
-from typing import Literal
+from datetime import datetime
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    JsonValue,
+    model_validator,
+)
+
+
+def _instant(value: object) -> object:
+    if isinstance(value, str):
+        try:
+            return datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return value
+    return value
+
+
+# Strict: an ISO 8601 string or a datetime, never a unix number or a naive time.
+AwareInstant = Annotated[AwareDatetime, Field(strict=True), BeforeValidator(_instant)]
 
 Kind = Literal["transition", "manual", "sync_clock", "reprobe", "apply",
                "supervise_export", "end_supervision"]
@@ -38,6 +60,8 @@ class ManualPayload(Requester):
     expected_epoch: int = Field(ge=1)
     duration: Literal["one_hour", "until_tomorrow", "until_resumed"] = "one_hour"
     keep_protection: bool = True
+    # The deadline the owner was shown (api_version 8). A different one is refused.
+    expected_deadline: AwareInstant | None = None
 
 
 class ReprobePayload(Requester):
@@ -108,7 +132,8 @@ class CommandResult(Record):
                     "export_bounds_exceed_site_limit", "clock_not_trusted",
                     "hold_overlaps_export", "hold_data_untrusted", "power_switch_not_on",
                     "tripped", "export_not_available", "not_admin",
-                    "modbus_hub_conflict", "export_aborted", "hold_active"] | None = None
+                    "modbus_hub_conflict", "export_aborted", "hold_active",
+                    "deadline_changed"] | None = None
     intents: list[IntentResult] = Field(default_factory=list, max_length=64)
     epoch: int | None = Field(default=None, ge=1)
     reasons: list[Literal[

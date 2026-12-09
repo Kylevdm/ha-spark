@@ -1,9 +1,11 @@
 {
-  "api_version": 7,
+  "api_version": 8,
   "release_version": "0.48.1",
   "site_id": "6f1c2b3a-9d84-4e57-a1c0-2f3e4d5c6b7a",
   "sent_at": "2026-10-24T12:00:00+00:00",
   "dispatch_handover": false,
+  "household_time_zone": "Europe/London",
+  "manual_until_time": "07:00",
   "solar_forecast": null,
   "topology": {
     "configured": true,

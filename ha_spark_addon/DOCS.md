@@ -426,6 +426,8 @@ hold keeps the power switch by default (`keep_protection: true`). **Options → 
 deadline** sets `manual_until_time` (default `07:00`) and `household_time_zone` (default
 `Europe/London`). `until_tomorrow`
 means the next occurrence of that household-clock time, not an edit to an existing deadline.
+Starting `until_tomorrow` from the add-on needs integration 0.49.0 or later; with an older one the
+add-on refuses it.
 Starting manual control cancels native export. Resuming Optimise needs a fresh verified plan
 or fallback; resuming Protect leaves charging edits in place.
 
