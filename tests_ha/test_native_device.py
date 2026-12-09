@@ -15,7 +15,7 @@ from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClien
 
 from custom_components.ha_spark.authority import AuthorityStore
 from custom_components.ha_spark.const import DOMAIN
-from custom_components.ha_spark.native import async_probe
+from custom_components.ha_spark.native import NativeDevices, async_probe
 from custom_components.ha_spark.ownership import OwnershipStore
 from custom_components.ha_spark.solis_frames import Reading
 from custom_components.ha_spark.solis_transport import ReadResult, TransportError
@@ -90,11 +90,13 @@ async def devices(
 async def test_native_identity_snapshot_and_precondition(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker,
     native_transport: FakeSolisDevice, identity: dict[str, int], cached: bool,
-    connected: bool, reason: str | None,
+    connected: bool, reason: str | None, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     native_transport.set_identity(**identity)
     native_transport.caching = cached
     native_transport.connected = connected
+    # The one-second poll can land before the read count below on a slow runner (#876).
+    monkeypatch.setattr(NativeDevices, "async_poll", AsyncMock())
     entry = await native_entry(hass, aioclient_mock)
     device = (await devices(entry, aioclient_mock))[0]
     assert device["validation"] == ("validated" if reason is None else "read_only")
