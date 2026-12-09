@@ -33,6 +33,32 @@ jobs:
       - name: Pytest
         run: pytest -q
 
+  # The add-on image's Python. Keep python-version in step with the FROM line in
+  # ha_spark_addon/Dockerfile; tests/test_ci_python.py fails if they differ.
+  quality-gates-addon:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install
+        run: pip install -e ".[dev,habits]"
+
+      - name: Ruff
+        run: ruff check .
+
+      - name: Mypy
+        run: mypy ha_spark
+
+      - name: Pytest
+        run: pytest -q
+
   integration:
     runs-on: ubuntu-latest
     steps:
