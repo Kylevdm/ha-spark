@@ -46,6 +46,7 @@ ASSET_PATHS = [
     "/static/plan/axis.js", "/static/plan/lanes.js", "/static/plan/soc.js",
     "/static/plan/today.js", "/static/plan/lines.js", "/static/plan/registry.js",
     "/static/plan/carbon.js", "/static/plan/why.js", "/static/settings.js",
+    "/static/settings_fields.js", "/static/settings_section.js",
     "/static/facts.js", "/static/statistics.js",
 ]
 

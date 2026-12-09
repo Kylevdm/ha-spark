@@ -181,7 +181,7 @@ def test_render(
                 assert "Target SoC" not in page.locator(".why-answer").inner_text()
                 assert "£" not in page.locator(".why-forecast").inner_text()
         elif screen == "settings":
-            page.get_by_text("Last run ", exact=False).wait_for()
+            page.get_by_role("group", name="All settings").wait_for()
         else:
             page.get_by_role("heading", name=LANDMARKS[screen], exact=True).wait_for()
         page.wait_for_load_state("networkidle")
@@ -301,7 +301,12 @@ def test_date_format_save_updates_activity_and_computed_at_without_reloading(
     def config(route: pw.Route) -> None:
         if route.request.method == "GET":
             reads.append(route.request.url)
-            route.continue_()
+            response = route.fetch()
+            payload = response.json()
+            if writes:
+                payload["revision"] = 1
+                payload["settings"]["date_format"] = "long"
+            route.fulfill(response=response, json=payload)
         else:
             writes.append((route.request.post_data_json,
                            route.request.headers.get("x-ha-spark-request")))
@@ -319,23 +324,267 @@ def test_date_format_save_updates_activity_and_computed_at_without_reloading(
         computed = page.get_by_text("Computed at", exact=False)
         pw.expect(computed).to_have_text("Computed at 16-01-2026 at 12:00")
         page.get_by_role("link", name="Settings").click()
+        page.get_by_role("button", name="Display Dates as").click()
         picker = page.get_by_role("combobox", name="Date format", exact=True)
         pw.expect(picker).to_have_value("dmy_dash")
         assert picker.locator("option").all_text_contents() == [
             "16-01-2026", "16/01/2026", "2026-01-16", "Friday 16 January",
         ]
         picker.select_option("long")
-        page.get_by_role("button", name="Save date format").click()
-        page.get_by_text("Date format saved.", exact=True).wait_for()
+        page.get_by_role("button", name="Save", exact=True).click()
+        page.get_by_text("Saved: Date format. Display only.", exact=True).wait_for()
         assert writes == [({"changes": {"date_format": "long"}, "expected_revision": 0}, "config")]
         page.get_by_role("link", name="Activity").click()
         pw.expect(day).to_have_text("Friday 16 January")
         page.get_by_role("link", name="Plan").click()
         pw.expect(computed).to_have_text("Computed at Friday 16 January at 12:00")
         assert computed.locator("time").get_attribute("datetime") == FIXED_TIME.isoformat()
-        assert reads == [f"{origin}/api/config"]
+        assert reads == [f"{origin}/api/config"] * 3
     finally:
         page.close()
+
+
+@pytest.fixture
+def settings_page(browser, preview_origin):
+    _, origin = preview_origin
+    page = browser.new_page(service_workers="block")
+    try:
+        page.route("**/*", lambda route: route.continue_()
+                   if route.request.url.startswith(f"{origin}/") else route.abort())
+        yield page, origin
+    finally:
+        page.close()
+
+
+def open_settings_section(page, origin, title):
+    page.goto(f"{origin}/#/settings", wait_until="networkidle")
+    page.get_by_role("button", name=title).click()
+    return page.locator("#settings-form fieldset")
+
+
+@pytest.mark.parametrize("preview_origin", ["base"], indirect=True)
+@pytest.mark.parametrize("outcome", ["saved", "refused", "conflict", "autofill"])
+def test_section_secret_box_after_save(settings_page, outcome):
+    page, origin = settings_page
+    canary = "synthetic-password-box-canary"
+    writes = []
+
+    def config(route):
+        if route.request.method == "GET":
+            response = route.fetch()
+            payload = response.json()
+            if writes and outcome != "refused":
+                payload["revision"] = 1
+                payload["settings"]["octopus_account_number"] = (
+                    "A-OTHER" if outcome == "conflict" else "A-EDITED"
+                )
+            route.fulfill(response=response, json=payload)
+            return
+        writes.append(route.request.post_data_json)
+        if outcome == "refused":
+            route.fulfill(status=400, json={"error": "Invalid octopus_account_number"})
+        elif outcome == "conflict":
+            route.fulfill(status=409, json={"error": "conflict", "revision": 1})
+        else:
+            # An unchanged key can legitimately be absent from changed.
+            route.fulfill(json={"revision": 1, "status": "live",
+                                "changed": ["octopus_account_number"]})
+
+    page.route(f"{origin}/api/config", config)
+    fields = open_settings_section(page, origin, "Data sources")
+    key = page.get_by_label("Octopus API key", exact=True)
+    account = page.get_by_label("Octopus account number", exact=True)
+    if outcome == "autofill":
+        key.evaluate("(box, value) => { box.value = value; }", canary)
+    else:
+        key.fill(canary)
+    account.fill("A-EDITED")
+    pw.expect(key).to_have_value(canary)
+    page.get_by_role("button", name="Save", exact=True).click()
+    conflict = "Your save was stopped because settings changed elsewhere. Nothing was saved."
+    saved = "Saved: Octopus account number. Replan requested (best effort)."
+    message = {"refused": "Invalid octopus_account_number", "conflict": conflict}
+    pw.expect(page.get_by_text(message.get(outcome, saved), exact=True)).to_be_visible()
+    pw.expect(key).to_have_value("")
+    pw.expect(account).to_have_value("A-EDITED")
+    pw.expect(fields).to_have_js_property("disabled", False)
+    if outcome == "conflict":
+        pw.expect(page.get_by_role("heading", name="Review before saving")).to_be_visible()
+        pw.expect(page.get_by_text("A-OTHER", exact=True)).to_be_visible()
+        pw.expect(page.get_by_text("Replace key (enter it again)", exact=True)).to_be_visible()
+    assert canary not in page.content()
+    changes = {"octopus_account_number": "A-EDITED"}
+    if outcome != "autofill":
+        changes["octopus_api_key"] = canary
+    assert writes == [{"expected_revision": 0, "changes": changes}]
+
+
+@pytest.mark.parametrize("preview_origin", ["base"], indirect=True)
+@pytest.mark.parametrize("outcome", [
+    "lost", "unrelated", "pending", "conflict-pending", "conflict-unavailable",
+])
+def test_section_save_outcome(settings_page, outcome):
+    page, origin = settings_page
+    writes = []
+
+    def config(route):
+        if route.request.method == "GET":
+            if writes and outcome == "conflict-unavailable":
+                route.fulfill(status=503)
+            elif writes and outcome in {"pending", "conflict-pending", "unrelated"}:
+                response = route.fetch()
+                payload = response.json()
+                payload["revision"] = 1
+                if outcome == "unrelated":
+                    payload["settings"]["target_soc_cap"] = 85
+                else:
+                    payload["status"] = "pending_restart"
+                route.fulfill(response=response, json=payload)
+            else:
+                route.continue_()
+            return
+        writes.append(route.request.post_data_json)
+        if outcome == "lost":
+            route.abort()
+        elif outcome.startswith("conflict"):
+            route.fulfill(status=409, json={"error": "conflict", "revision": 1})
+        else:
+            pending = outcome == "pending"
+            route.fulfill(json={"revision": 1, "status": "pending_restart" if pending else "live",
+                                "changed": ["min_soc" if pending else "target_soc_cap"]})
+
+    page.route(f"{origin}/api/config", config)
+    fields = open_settings_section(page, origin, "Planning")
+    edited = page.locator("#setting-min_soc")
+    edited.fill("25")
+    page.get_by_role("button", name="Save", exact=True).click()
+    if outcome in {"lost", "unrelated"}:
+        pw.expect(page.get_by_text("Save outcome unknown. Reload settings before editing again.",
+                                   exact=True)).to_be_visible()
+    if outcome.startswith("conflict"):
+        message = "Your save was stopped because settings changed elsewhere. Nothing was saved."
+        pw.expect(page.get_by_text(message, exact=True)).to_be_visible()
+    if outcome in {"pending", "conflict-pending"}:
+        pw.expect(page.get_by_role("heading", name="Saved, restart needed")).to_be_visible()
+        running = fields.locator(".setting-field").filter(has_text="Lowest battery level")
+        pw.expect(running.get_by_text("20 %", exact=True)).to_be_visible()
+        assert edited.count() == 0  # Pending shows the running values, not editable controls.
+    else:
+        pw.expect(page.get_by_role("button", name="Reload settings")).to_be_visible()
+        pw.expect(edited).to_have_value("25")
+    pw.expect(fields).to_have_js_property("disabled", True)
+    assert writes == [{"expected_revision": 0, "changes": {"min_soc": 25}}]
+
+
+@pytest.mark.parametrize("preview_origin", ["base"], indirect=True)
+@pytest.mark.parametrize("masked", ["unmasked", None, {"secret": True, "set": "yes"},
+                                    {"secret": True, "set": True, "extra": "unmasked"},
+                                    {"secret": False, "set": True}])
+def test_section_rejects_malformed_secret_in_config(settings_page, masked):
+    page, origin = settings_page
+
+    def config(route):
+        response = route.fetch()
+        payload = response.json()
+        # Validate secrets even when they belong to a different section.
+        if masked is None:
+            del payload["settings"]["axle_api_key"]
+        else:
+            payload["settings"]["axle_api_key"] = masked
+        route.fulfill(response=response, json=payload)
+
+    page.route(f"{origin}/api/config", config)
+    fields = open_settings_section(page, origin, "Planning")
+    pw.expect(page.get_by_text("Settings unavailable. Reload to try again.")).to_be_visible()
+    pw.expect(page.get_by_role("button", name="Reload settings")).to_be_visible()
+    assert fields.count() == 0
+    assert "unmasked" not in page.content()
+
+
+@pytest.mark.parametrize("preview_origin", ["base"], indirect=True)
+def test_invalid_numeric_select_blocks_save_of_other_edits(settings_page):
+    page, origin = settings_page
+    writes = []
+    page.on("request", lambda r: writes.append(r.url) if r.method == "POST" else None)
+    open_settings_section(page, origin, "Solar and forecast")
+    page.locator("#setting-latitude").fill("51")
+    save = page.get_by_role("button", name="Save", exact=True)
+    pw.expect(save).to_be_enabled()
+    page.locator("#setting-solar_percentile").evaluate("""select => {
+        select.add(new Option('Invalid', 'invalid'));
+        select.value = 'invalid';
+        select.dispatchEvent(new Event('change', {bubbles: true}));
+    }""")
+    error = page.get_by_text("Choose a valid option for Solar forecast percentile.")
+    pw.expect(error).to_be_visible()
+    pw.expect(save).to_be_disabled()
+    page.locator("#settings-form").evaluate("form => form.requestSubmit()")
+    assert not writes
+
+
+@pytest.mark.parametrize("preview_origin", ["base"], indirect=True)
+def test_section_polls_for_pending_restart_without_rebasing_and_stops_on_unmount(settings_page):
+    page, origin = settings_page
+    status = "live"
+    reads = []
+    writes = []
+    mounted_reads = [10**6]  # set after mount: every later read changes the payload
+
+    def config(route):
+        if route.request.method == "POST":
+            writes.append(route.request.post_data_json)
+            route.abort()
+            return
+        reads.append(status)
+        response = route.fetch()
+        payload = response.json()
+        changed = len(reads) > mounted_reads[0]
+        payload.update(revision=1 if changed else 0, status=status)
+        payload["settings"]["target_soc_cap"] = 85 if changed and status == "live" else 90
+        route.fulfill(response=response, json=payload)
+
+    config_url = f"{origin}/api/config"
+    page.route(config_url, config)
+    page.clock.install(time=FIXED_TIME)
+    fields = open_settings_section(page, origin, "Planning")
+    page.wait_for_load_state("networkidle")
+    pw.expect(fields).to_have_js_property("disabled", False)
+    mounted_reads[0] = len(reads)
+    edited = page.locator("#setting-min_soc")
+    edited.fill("25")
+    with page.expect_response(config_url):
+        page.clock.fast_forward(10000)
+    page.wait_for_load_state("networkidle")
+    pw.expect(edited).to_have_value("25")
+    pw.expect(page.locator("#setting-target_soc_cap")).to_have_value("90")
+    pw.expect(fields).to_have_js_property("disabled", False)
+
+    page.get_by_role("button", name="Household facts").click()
+    pw.expect(fields).to_have_count(0)
+    read_count = len(reads)
+    page.clock.fast_forward(20000)
+    page.wait_for_load_state("networkidle")
+    assert len(reads) == read_count
+
+    page.get_by_role("button", name="Planning").click()
+    edited.fill("25")
+    page.get_by_role("button", name="Save", exact=True).click()
+    reload = page.get_by_role("button", name="Reload settings")
+    pw.expect(reload).to_be_visible()
+    status = "pending_restart"
+    with page.expect_response(config_url):
+        page.clock.fast_forward(10000)
+    pw.expect(page.get_by_role("heading", name="Saved, restart needed")).to_be_visible()
+    pw.expect(fields).to_have_js_property("disabled", True)
+    running = fields.locator(".setting-field").filter(has_text="Lowest battery level")
+    pw.expect(running.get_by_text("20 %", exact=True)).to_be_visible()
+
+    # Only an explicit reload after the restart restores editing and reveals the kept draft.
+    status = "live"
+    reload.click()
+    pw.expect(fields).to_have_js_property("disabled", False)
+    pw.expect(edited).to_have_value("25")
+    assert writes == [{"expected_revision": 1, "changes": {"min_soc": 25}}]
 
 
 @pytest.mark.parametrize("preview_origin", ["base"], indirect=True)
@@ -403,7 +652,7 @@ def test_failed_health_read_hides_previous_authority(
 
         page.unroute(health)
         refresh.click()
-        page.get_by_text("Last run ", exact=False).wait_for()
+        page.get_by_role("group", name="All settings").wait_for()
         assert header.locator(".header-bar strong").inner_text() == "Observe"
         assert not refresh.count()
     finally:
