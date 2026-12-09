@@ -549,6 +549,46 @@ dialog { max-width: min(36rem, 95vw); background: var(--surface); color: var(--t
 .settings-warning dd { margin: .35rem 0 .5rem; }
 .settings-save { display: flex; justify-content: space-between; align-items: center; gap: .5rem; }
 .fact-title { display: flex; gap: .5rem; align-items: start; justify-content: space-between; }
+.api-clients { overflow-wrap: anywhere; }
+.api-clients ul.api-client-list { list-style: none; margin: 0; padding: 0; }
+.api-client-list li {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: .65rem;
+    border-bottom: 1px solid var(--border);
+    padding-block: .65rem;
+}
+.api-client-list small, .api-client-dialog small { display: block; color: var(--muted); }
+.api-clients button.api-client-new { width: 100%; margin: .75rem 0 0; }
+.api-client-dialog {
+    box-sizing: border-box;
+    width: min(28rem, calc(100% - 2rem));
+    color: var(--text);
+    background: var(--surface);
+    overflow-wrap: anywhere;
+}
+.api-client-dialog label { display: block; margin-block: .65rem .25rem; }
+.api-client-name {
+    box-sizing: border-box;
+    width: 100%;
+    padding: .45rem;
+    color: var(--text);
+    background: var(--background);
+    border: 1px solid var(--border);
+    border-radius: .35rem;
+}
+.api-client-actions { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .75rem; }
+.api-client-dialog .api-client-actions button { margin: 0; }
+.api-client-token {
+    display: block;
+    margin-block: .75rem;
+    padding: .75rem;
+    background: var(--background);
+    border: 1px solid var(--border);
+    border-radius: .35rem;
+}
+
 .fact-chip { border: 1px solid var(--border); border-radius: 1rem; padding: 0 .45rem; font-size: .85rem; }
 .fact-card { overflow-wrap: anywhere; }
 .fact-card button, .fact-form > button { margin-block: .65rem 0; }

@@ -1,5 +1,6 @@
 // Owner-only Settings screen. The server owns configuration revisions and repair results.
 import {html, useEffect, useState} from "./vendor/htm-3.1.1-preact-standalone.module.js";
+import {ApiClientsPage, apiClientsGist, useApiClients} from "./api_clients.js";
 import {formatDateTime} from "./dates.js";
 import {FactsPage, factsGist, useFacts} from "./facts.js";
 import {SECTIONS} from "./settings_fields.js";
@@ -93,11 +94,13 @@ function SettingsMenu({dates, config, onConfig}) {
     const [page, setPage] = useState(null);
     const [saving, setSaving] = useState(false);
     const facts = useFacts();
+    const apiClients = useApiClients();
     const section = SECTIONS.find(({id}) => id === page);
     const busy = facts.busy || saving;
     const rows = {
         facts: ["Household facts", factsGist(facts.data, dates.format)],
         ...Object.fromEntries(SECTIONS.map(section => [section.id, [section.title, sectionGist(section, config)]])),
+        apiClients: ["API clients", apiClientsGist(apiClients.data, apiClients.loading)],
         meter: ["Meter history", "Repair data"],
     };
     return html`<section><h1>Settings</h1>
@@ -116,6 +119,8 @@ function SettingsMenu({dates, config, onConfig}) {
                 ${page === "facts" ? html`<${FactsPage} facts=${facts} format=${dates.format}/>` : null}
                 ${section ? html`<${SettingsSection} key=${page} section=${section}
                     config=${config} onConfig=${onConfig} onBusy=${setSaving}/>` : null}
+                ${page === "apiClients" ? html`<${ApiClientsPage} list=${apiClients}
+                    dates=${dates} onBusy=${setSaving}/>` : null}
                 ${page === "meter" ? html`<${MeterHistory} dates=${dates}/>` : null}
             </div>
         </div>

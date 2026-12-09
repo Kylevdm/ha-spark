@@ -1,6 +1,7 @@
 import {html, render, useState, useEffect, useCallback}
     from "./vendor/htm-3.1.1-preact-standalone.module.js";
 import {Activity} from "./activity.js";
+import {apiClientNavigationLocked} from "./api_clients.js";
 import {dateFormat, formatDateTime, utcToHousehold} from "./dates.js";
 import {HeaderStatus} from "./header.js";
 import {Home} from "./home.js";
@@ -142,7 +143,15 @@ function App() {
         if (!screens.some(screen => location.hash === `#/${screen}`)) {
             location.replace("#/home");
         }
-        const navigate = () => { setScreen(screenFromHash()); void refresh(); };
+        const navigate = () => {
+            if (apiClientNavigationLocked) {
+                // Restore Settings without consuming the destination of Back.
+                if (location.hash !== "#/settings") history.pushState(null, "", "#/settings");
+                return;
+            }
+            setScreen(screenFromHash());
+            void refresh();
+        };
         addEventListener("hashchange", navigate);
         void refresh();
         return () => removeEventListener("hashchange", navigate);
