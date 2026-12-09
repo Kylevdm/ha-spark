@@ -115,11 +115,15 @@ security and prefer the safe default. Hard rules:
     restart forgets the handover and the hold writes Off on its next tick.
 
   Under either authority owner, Observe, unknown authority and a failed
-  authority save write nothing, with one exception: on an integration-owned
-  site an explicit owner clock sync (the `sync_clock` command or the
+  authority save write nothing, with two exceptions on an integration-owned
+  site. Native entity edits by any Home Assistant caller, automations included,
+  write in Observe (charge current, charge schedule and power switch) and in
+  Protect (charge current and schedule only) through the entity gate
+  (`EntityPolicy` in `native_write.py`, ADR-0008), except during fallback or a
+  transition. An explicit owner clock sync (the `sync_clock` command or the
   clock-drift repair's fix flow) may write in Observe or a manual session, but
   never with unknown authority, a stale epoch or a transition in progress
-  (`native_clock.py`); Protect writes only its holds (and enabled
+  (`native_clock.py`). On its own, Protect writes only its holds (and enabled
   clock sync), plus, on an integration-owned site, supply-guard cuts and
   restores and the fallback schedule written as the owner's starting schedule
   when leaving Optimise; Optimise runs the plan. An invalid SoC blocks every SoC-derived write (except, in a manual session
