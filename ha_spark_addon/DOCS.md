@@ -249,6 +249,17 @@ for what the figures count.
 
 ### Settings screen
 
+Open a section in **Settings** to edit Planning, Tariff, Solar and forecast, Household,
+Notifications, Data sources or Display. Device settings belong in the companion integration’s
+options. Carbon region is on **Plan**. Use the [owner CLI](#owner-cli) for settings that aren’t
+shown, including service addresses and safety thresholds.
+
+**Save** changes only the fields you edited. If settings changed elsewhere first, review your
+edits against the saved values before choosing whether to save again. Key fields show only
+whether a key is set: leave the box blank to keep it, or confirm **Clear…** and then save. If a
+save needs a restart, the sections show the running values and disable editing until you restart
+the add-on in Home Assistant.
+
 - **Household facts** lets you add or undo [context facts](#context-facts) and remove past ones.
 - **Display → Date format** (`date_format`) changes only how dates are shown: `16-01-2026`
   (`dmy_dash`, default), `16/01/2026` (`dmy_slash`), `2026-01-16` (`iso`) or `Friday 16 January`
@@ -601,9 +612,8 @@ also leaves the outcome unknown. **Check health before retrying.**
 
 ## Settings and configuration
 
-Save runtime settings with the [owner CLI](#owner-cli). See [Settings screen](#settings-screen)
-for what you can do from ingress. The companion integration has its own
-[site topology and limits](#site-topology-and-limits).
+Save runtime settings from the [Settings screen](#settings-screen) or the [owner CLI](#owner-cli).
+The companion integration has its own [site topology and limits](#site-topology-and-limits).
 
 | Reload | When it takes effect |
 |---|---|

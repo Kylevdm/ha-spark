@@ -525,6 +525,29 @@ dialog { max-width: min(36rem, 95vw); background: var(--surface); color: var(--t
 .settings-detail .settings-primary { background: var(--accent); color: var(--surface); font-weight: bold; }
 .settings-detail button:disabled, .settings-menu button:disabled { opacity: .65; }
 .settings-hint { display: none; }
+.settings-section { display: grid; gap: .75rem; min-width: 0; overflow-wrap: anywhere; }
+.settings-section .mode-card { margin: 0; }
+.settings-section button { margin: 0; }
+.settings-fields { min-width: 0; }
+.setting-field { display: grid; justify-items: start; gap: .35rem; padding: .75rem 0; }
+.setting-field + .setting-field { border-top: 1px solid var(--border); }
+.setting-field:first-child { padding-top: 0; }
+.setting-field:last-child { padding-bottom: 0; }
+.setting-field label { font-weight: 600; }
+.setting-field small { color: var(--muted); }
+.setting-field :is(input:not([type="checkbox"]), textarea, select) {
+    width: min(100%, 22rem);
+    padding: .5rem;
+    font: inherit;
+    border: 1px solid var(--border);
+    border-radius: .35rem;
+    color: var(--text);
+    background: var(--background);
+}
+.settings-warning { border-inline-start: .25rem solid var(--carbon-high); }
+.settings-warning dt { font-weight: 600; border-top: 1px solid var(--border); padding-top: .5rem; }
+.settings-warning dd { margin: .35rem 0 .5rem; }
+.settings-save { display: flex; justify-content: space-between; align-items: center; gap: .5rem; }
 .fact-title { display: flex; gap: .5rem; align-items: start; justify-content: space-between; }
 .fact-chip { border: 1px solid var(--border); border-radius: 1rem; padding: 0 .45rem; font-size: .85rem; }
 .fact-card { overflow-wrap: anywhere; }
