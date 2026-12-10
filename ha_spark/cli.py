@@ -598,14 +598,19 @@ async def _cmd_solis_sync_clock(settings: Settings) -> int:
     print(_DAEMON_WAIT, file=sys.stderr)
     reply = await submit_socket(settings, "sync_clock")
     if reply is None:
-        # Read-only: report the clock error so the operator still sees it.
-        print(f"inverter clock: {await _read_clock_error(settings)}")
+        # Read-only: report the clock error so the operator still sees it. With no
+        # legacy hub there is no legacy clock sensor; the integration owns the clock.
+        if settings.solis_control_hub:
+            print(f"inverter clock: {await _read_clock_error(settings)}")
+        else:
+            print(f"inverter clock: {_NATIVE_CLOCK}")
         print(REFUSED)
         return 1
     _print_reply(reply)
     return 0 if reply.synced else 1
 
 
+_NATIVE_CLOCK = "managed by the ha-spark integration (see its clock repair)"
 _DAEMON_WAIT = "Submitting to the ha-spark daemon; it runs on its next tick (up to a minute)."
 
 
