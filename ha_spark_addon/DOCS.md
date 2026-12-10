@@ -114,6 +114,17 @@ From the add-on shell or standalone CLI, use `ha-spark mode show`,
 `ha-spark mode set observe|protect|optimise` (choose one), or `ha-spark mode confirm-observe`.
 The running daemon handles requests, forwarding them to the integration on native sites.
 
+On integration-owned sites in Protect or Optimise, choose **Take manual control…** on the
+**Mode** screen. Review the end time before confirming. **Until tomorrow** means the next
+configured end time on the household clock, which can be today. If it changes before you confirm,
+manual control does not start; review the new end time and confirm again. Car protection stays on
+unless you turn it off for the session. To end early, choose **Resume automatic control now**.
+
+At the shell, `ha-spark mode manual --duration one_hour|until_tomorrow|until_resumed` (choose one)
+shows the preview and asks for confirmation. Use `--yes` to skip the prompt, not the preview.
+Use `ha-spark mode resume` to end the session early. See [Owner services and temporary manual
+control](#owner-services-and-temporary-manual-control) for the integration settings and safeguards.
+
 ## Ingress app
 
 Open **ha-spark → Open Web UI** in Home Assistant. The app has six screens:

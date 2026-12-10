@@ -134,9 +134,11 @@ function App() {
             if (!response.ok) throw new Error("health unavailable");
             setHealth(await response.json());
             setFailed(false);
+            return true;
         } catch {
             // Never leave stale authority controls available after a failed status read.
             setFailed(true);
+            return false;
         }
     }, []);
     useEffect(() => {
@@ -173,12 +175,12 @@ function App() {
                     : health ? html`<${HeaderStatus} health=${health}/>`
                         : html`<p>Loading status…</p>`}
             </header>
-            <main>${!failed && health ? screen === "home"
+            <main>${screen === "mode" && health
+                ? html`<${Mode} health=${health} healthFailed=${failed} refresh=${refresh} dates=${dates}/>`
+                : !failed && health ? screen === "home"
                 ? html`<${Home} health=${health} refresh=${refresh} dates=${dates}/>`
                 : screen === "activity"
                 ? html`<${Activity} dates=${dates}/>`
-                : screen === "mode"
-                ? html`<${Mode} health=${health} refresh=${refresh} dates=${dates}/>`
                 : screen === "statistics" ? html`<${Statistics} dates=${dates}
                     repair=${health.configuration?.status === "configuration_repair"}/>`
                 : screen === "settings" ? html`<${SettingsScreen} dates=${dates}

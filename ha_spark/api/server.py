@@ -14,7 +14,7 @@ forwarding headers cannot bypass the peer check. In standalone/dev mode the list
 loopback only. The optional published port serves only the read-only API,
 authenticated with a credential for each API client.
 
-Owner routes (including the app shell, ``/api/mode``, ``/api/config``,
+Owner routes (including the app shell, ``/api/mode``, ``/api/mode/manual-preview``, ``/api/config``,
 ``/api/api-clients`` and ``/api/meter-history``) exist only on ingress, never on
 the published port or the standalone listener: an agent token must never reach
 an owner write (#457).
@@ -32,7 +32,7 @@ import re
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, cast, get_args
 
 import uvicorn
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -67,6 +67,7 @@ from ha_spark.api.history import (
     history_payload,
     read_statistics_evidence,
 )
+from ha_spark.api.manual_deadline import manual_preview
 from ha_spark.api.native_apply import snapshot_soc
 from ha_spark.api.savings_view import PERIODS, SavingsRange, empty_range, savings_range
 from ha_spark.api.site_pairing import load_pairing, save_pairing
@@ -316,6 +317,11 @@ class AppState:
                 topology=topology,
             )
             return refusal
+
+    def manual_preview(self, duration: Duration) -> dict[str, str | None] | None:
+        if self.native_status() is None:
+            return None
+        return manual_preview(self.integration_link, duration, _heartbeat_now())
 
     def native_status(self) -> dict[str, Any] | None:
         link = self.integration_link
@@ -634,6 +640,8 @@ _DUPLICATE_CLIENT = "client name already exists"
 
 _METER_HISTORY_PATHS = frozenset(("/api/meter-history", "/api/meter-history/pull"))
 _METER_HISTORY_HEADERS = {"Cache-Control": "no-store"}
+_MANUAL_PREVIEW_PATH = "/api/mode/manual-preview"
+_MANUAL_PREVIEW_HEADERS = {"Cache-Control": "no-store"}
 
 
 def _api_client_response(payload: dict[str, Any], status: int = 200) -> JSONResponse:
@@ -943,6 +951,24 @@ def build_app(
             view = _ingress_authority_view(st.executor.authority_status())
             view["preconditions"] = preconditions
             return JSONResponse(view, headers={"Cache-Control": "no-store"})
+
+        @app.get(_MANUAL_PREVIEW_PATH)
+        async def get_manual_preview(request: Request) -> JSONResponse:
+            st = _state_of(request)
+            headers = _MANUAL_PREVIEW_HEADERS
+            if st.executor is None:
+                return JSONResponse(
+                    {"error": "no daemon executor"}, status_code=503, headers=headers,
+                )
+            values = request.query_params.getlist("duration")
+            if len(values) != 1 or values[0] not in get_args(Duration):
+                return JSONResponse({"error": "invalid duration"}, status_code=400, headers=headers)
+            preview = st.manual_preview(cast(Duration, values[0]))
+            if preview is None:
+                return JSONResponse({
+                    "error": "manual control is only available when the integration owns the site",
+                }, status_code=400, headers=headers)
+            return JSONResponse(preview, headers=headers)
 
         @app.post("/api/mode")
         async def post_mode(request: Request) -> JSONResponse:
@@ -1850,6 +1876,7 @@ class _RepairGate:
             else:
                 path = scope["path"]
                 headers = (
+                    _MANUAL_PREVIEW_HEADERS if path == _MANUAL_PREVIEW_PATH else
                     _METER_HISTORY_HEADERS if path in _METER_HISTORY_PATHS else
                     _API_CLIENT_HEADERS if path in _API_CLIENT_PATHS else
                     _FACT_HEADERS if path in _FACT_PATHS else None
@@ -1881,6 +1908,7 @@ class _PeerGate:
                 else:
                     path = scope["path"]
                     headers = (
+                        _MANUAL_PREVIEW_HEADERS if path == _MANUAL_PREVIEW_PATH else
                         _METER_HISTORY_HEADERS if path in _METER_HISTORY_PATHS else
                         _API_CLIENT_HEADERS if path in _API_CLIENT_PATHS else
                         _FACT_HEADERS if path in _FACT_PATHS else None

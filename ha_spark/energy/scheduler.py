@@ -2112,6 +2112,7 @@ async def _serve_repair(
     state = AppState(settings=service.bootstrap, options_path=OPTIONS_PATH, executor=channel,
                      settings_service=service)
     channel.link_view = state.integration_link_view
+    channel.manual_preview = state.manual_preview
     server = _ingress_server(state) if discovery is None else _ingress_server(state, discovery)
     repaired = asyncio.Event()
     service.on_repaired = repaired.set
@@ -2132,6 +2133,7 @@ async def _serve_repair(
     finally:
         service.on_repaired = None
         channel.link_view = None
+        channel.manual_preview = None
         state.executor = None
         if serve_task is not None:
             await stop_server(server, serve_task)
@@ -2202,6 +2204,7 @@ async def _run_paired(
     state.activity = activity
     channel.authority_observer = activity.addon_state
     channel.link_view = lambda: state.integration_link_view(for_socket=True)
+    channel.manual_preview = state.manual_preview
     server = _ingress_server(state) if discovery is None else _ingress_server(state, discovery)
     authority = AuthorityStore(settings)
     try:
@@ -2958,6 +2961,7 @@ async def _run_paired(
         context.planned_epoch.set(None)
         channel.authority = None
         channel.link_view = None
+        channel.manual_preview = None
         channel.authority_observer = None
         set_observer(None)
         await activity.stop()

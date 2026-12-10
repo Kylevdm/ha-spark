@@ -1,0 +1,41 @@
+{
+  "authority_owner": "integration",
+  "save_failed": false,
+  "transition": null,
+  "failing_actions": [],
+  "holds": [],
+  "last_changed_at": null,
+  "requester_kind": null,
+  "preconditions": {
+    "observe": {
+      "passed": false,
+      "reasons": [
+        "checked by the integration when requested"
+      ]
+    },
+    "protect": {
+      "passed": false,
+      "reasons": [
+        "checked by the integration when requested"
+      ]
+    },
+    "optimise": {
+      "passed": false,
+      "reasons": [
+        "checked by the integration when requested"
+      ]
+    }
+  },
+  "planned_export": null,
+  "mode": "optimise",
+  "epoch": 11,
+  "store_identity": "example_store",
+  "manual_session": null,
+  "fallback": {
+    "active": false,
+    "causes": []
+  },
+  "store_state": "ok",
+  "command_results": [],
+  "supervisions": []
+}

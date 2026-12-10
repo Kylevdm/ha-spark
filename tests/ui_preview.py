@@ -103,7 +103,14 @@ def build_preview(directory: Path, scenario: str = "base") -> ASGIApp:
                 name = "activity-previous-day"
             else:
                 name = _GET_FIXTURES.get(path) if not query else None
-            if name is not None and name in payloads:
+            preview = None
+            if path == "/api/mode/manual-preview" and list(query) == ["duration"]:
+                durations = query.getlist("duration")
+                if len(durations) == 1:
+                    preview = payloads.get("manual-preview", {}).get(durations[0])
+            if preview is not None:
+                response = JSONResponse(preview, headers=headers)
+            elif name is not None and name in payloads:
                 response = JSONResponse(payloads[name], headers=headers)
             else:
                 response = JSONResponse(

@@ -70,6 +70,22 @@ def test_mode_cli_parser() -> None:
     assert cli.build_parser().parse_args(["mode", "set", "protect"]).target == "protect"
     args = cli.build_parser().parse_args(["mode", "confirm-observe"])
     assert args.mode_command == "confirm-observe"
+    parser = cli.build_parser()
+    assert not parser.parse_args(["mode", "manual"]).yes
+    assert parser.parse_args(["mode", "manual", "--yes"]).yes
+
+
+@pytest.mark.parametrize("flag", ["--y", "--ye"])
+def test_manual_yes_abbreviations_are_rejected(flag, capsys) -> None:
+    with pytest.raises(SystemExit) as error:
+        cli.build_parser().parse_args(["mode", "manual", flag])
+    assert error.value.code == 2
+    assert f"unrecognized arguments: {flag}" in capsys.readouterr().err
+
+
+def test_manual_preserves_existing_option_abbreviations() -> None:
+    args = cli.build_parser().parse_args(["mode", "manual", "--du", "until_resumed", "--no-keep"])
+    assert (args.duration, args.no_keep_protection, args.yes) == ("until_resumed", True, False)
 
 
 def test_ingress_panel_stays_admin_only() -> None:
