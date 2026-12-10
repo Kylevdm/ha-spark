@@ -2,16 +2,16 @@
 
 ## 0.49.0
 
-- Start and end temporary manual control from the Mode screen on integration-owned sites. The screen and CLI preview the end time before confirmation, and a changed deadline requires a fresh confirmation.
-- **Pull Octopus meter readings on demand.** In Settings → Meter history, owners can select **Pull now** and see the stored range and latest result. Pulling runs in the background and changes no settings, operating mode or device.
+- **Take manual control from the Mode screen (#595).** Start and end temporary manual control on integration-owned sites. The screen and CLI preview the end time before confirmation, and a changed deadline requires a fresh confirmation.
+- **Pull Octopus meter readings on demand (#618).** In Settings → Meter history, owners can select **Pull now** and see the stored range and latest result. Pulling runs in the background and changes no settings, operating mode or device.
 - **Manage read-only API clients in Settings (#638).** Create a client and copy its token from a one-time pop-up, see when it last connected, or revoke its access.
-- Overlapping household facts can no longer multiply the load forecast without limit.
+- **Overlapping household facts can no longer multiply the load forecast without limit (#831).**
 - **The ha-spark app is explicitly administrator-only (#832).** Supervisor 2026.10.2 or later enforces this; on an older one, update the Supervisor first.
 - **The integration's setup text now describes Kraken dispatches correctly (#874).** With native inverter control, a Kraken dispatch from the add-on can start or extend a hold while the car is shown charging or plugged in.
 - **Add household facts from Settings (#881).** Tell the plan when you're away, have guests or expect different energy use. The screen shows whether the fact was saved separately from what happened to the replan.
 - **Settings is now a menu (#881).** Find the date format under Display and Repair data under Meter history.
 - **Edit add-on settings from the Settings menu (#882).** Save just the fields you changed, review your draft if another tab saved first, and see when a restart is needed.
-- **Replace or clear supplier keys under Data sources.** Saved keys are never shown.
+- **Replace or clear supplier keys under Data sources (#882).** Saved keys are never shown.
 - **Starting until-tomorrow manual control from the add-on needs integration 0.49.0 or later (#883).** With an older one, the add-on refuses it and asks you to update the integration. Other durations work as before.
 - **Settings saves (#891, #892).** If a save fails and requires a restart, reloading the page no longer unlocks the settings sections. Submitting twice in quick succession sends only one save while it’s in progress.
 - **`ha-spark api-client create` no longer claims a name is taken when the credential store is broken (#902).** Such failures now report the store as unavailable instead; a genuine duplicate name is still refused, and the client token is unchanged.
