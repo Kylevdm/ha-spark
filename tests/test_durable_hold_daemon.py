@@ -435,3 +435,38 @@ async def test_unowned_off_notice_failure_never_blocks(tmp_path, monkeypatch):
         settings, _plan(replace(_INTENT, holds=(), hold_trusted=False)), NOW)
     assert store.state.holds[0].unowned_notified
     assert not store.state.holds[0].confirmed
+
+
+@respx.mock
+async def test_unowned_off_is_dropped_once_the_owner_switches_on(tmp_path, monkeypatch):
+    """#446: the owner's On ends a flagged record without any write."""
+    settings, store = episode(tmp_path, "protect", cause="ev", confirmed=False)
+    store.save_holds((store.state.holds[0].model_copy(update={"unowned_notified": True}),))
+    switch = _mock_power_switch(monkeypatch, initial="On")
+    stale_evidence()
+    await scheduler.reconcile_tick(
+        settings, _plan(replace(_INTENT, holds=(), hold_trusted=False)), NOW)
+    assert store.state.holds == ()
+    assert switch["option"] == "On"  # untouched: no write
+    assert not [c for c in respx.calls if c.request.method == "POST"
+                and "select_option" in c.request.url.path]
+
+
+@respx.mock
+async def test_unowned_off_notifies_once_per_device(tmp_path, monkeypatch):
+    settings, store = episode(tmp_path, "protect", cause="dispatch", confirmed=False)
+    ev = HoldRecord(cause="ev", started_at=NOW - timedelta(minutes=10),
+                    device=store.state.holds[0].device)
+    store.save_holds((store.state.holds[0], ev))
+    _mock_power_switch(monkeypatch, initial="Off")
+    stale_evidence()
+    notices = []
+
+    async def notify(*args):
+        notices.append(args)
+
+    monkeypatch.setattr(scheduler, "send_notification", notify)
+    await scheduler.reconcile_tick(
+        settings, _plan(replace(_INTENT, holds=(), hold_trusted=False)), NOW)
+    assert len([n for n in notices if n[-1] == "hold_not_released"]) == 1
+    assert all(h.unowned_notified and not h.confirmed for h in store.state.holds)

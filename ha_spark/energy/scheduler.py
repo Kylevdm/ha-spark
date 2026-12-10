@@ -1182,12 +1182,13 @@ async def _unowned_off_notice(
             await send_notification(
                 settings, rest, "ha-spark hold not released",
                 "A protection hold could not be confirmed as owned: the inverter "
-                "power switch already reads Off. ha-spark will not turn it back On; "
-                "switch it On yourself when the battery may discharge again.",
+                f"power switch {device.power_switch} already reads Off. ha-spark will "
+                "not turn it back On; switch it On yourself when the battery may "
+                "discharge again.",
                 "hold_not_released",
             )
         except Exception:  # noqa: BLE001 - notice failure must not block protection
-            log.warning("Unowned-Off notification failed for %s", device.driver)
+            log.warning("Unowned-Off notification failed")
 
 
 def hold_reconcile_intent(
@@ -1331,18 +1332,28 @@ async def reconcile_tick(
                 # owner is told once per device to switch it back On.
                 owned_devices = {h.device for h in store.state.holds
                                  if h.owned and h.confirmed}
+                readings: dict[str, str | None] = {}
+                for record in store.state.holds:
+                    switch_id = record.device.power_switch
+                    if switch_id not in readings:
+                        try:
+                            switch = await rest.get_state(switch_id)
+                            readings[switch_id] = switch.state.strip().lower()
+                        except Exception:  # noqa: BLE001 - no inferred confirmation
+                            readings[switch_id] = None
+                ambiguous = {h.device for h in store.state.holds
+                             if not h.confirmed and h.device not in owned_devices
+                             and readings.get(h.device.power_switch) == "off"}
                 verified = []
                 unowned: list[HoldRecord] = []
                 for record in store.state.holds:
-                    try:
-                        switch = await rest.get_state(record.device.power_switch)
-                        if (switch.state.strip().lower() == "off" and not record.confirmed
-                                and not record.unowned_notified
-                                and record.device not in owned_devices):
+                    if (record.unowned_notified and not record.confirmed
+                            and readings.get(record.device.power_switch) == "on"):
+                        continue  # the owner switched On: nothing of ours is held
+                    if record.device in ambiguous and not record.confirmed:
+                        if not record.unowned_notified:
                             record = record.model_copy(update={"unowned_notified": True})
                             unowned.append(record)
-                    except Exception:  # noqa: BLE001 - no inferred confirmation
-                        pass
                     verified.append(record)
                 store.save_holds(tuple(verified))
                 await _unowned_off_notice(settings, rest, unowned)

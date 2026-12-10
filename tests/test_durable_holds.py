@@ -274,3 +274,32 @@ async def test_safe_state_never_releases_an_unconfirmed_off(tmp_path, confirmed)
     lines = await device.write_safe_state()
     assert _options(rest) == (["On"] if confirmed else [])
     assert any("[SKIP]" in line and "owner" in line for line in lines) is not confirmed
+
+
+def _flagged_dispatch(device, *, notified=True):
+    from datetime import UTC, datetime
+
+    from ha_spark.authority import HoldDevice, HoldRecord
+
+    return HoldRecord(
+        cause="dispatch", started_at=datetime.now(UTC) - timedelta(minutes=5),
+        trusted_end=datetime.now(UTC) + timedelta(hours=1), unowned_notified=notified,
+        device=HoldDevice(
+            driver="solis", power_switch=_SWITCH, hub=device._settings.solis_control_hub,
+            slave=device._settings.solis_modbus_slave,
+        ),
+    )
+
+
+@pytest.mark.parametrize("before", ["unavailable", "On"])
+async def test_a_blind_off_never_owns_an_ambiguous_off(tmp_path, before):
+    """#446: a flagged request is confirmed only by an Off written over a read On."""
+    rest = FakeRest(switch=before)
+    device = _device(rest, tmp_path, authority_mode="protect")
+    store = device._execution.authority
+    store.save_holds((_flagged_dispatch(device),))
+    await _reconcile(device, _intent(holds=(_window(-5),)))
+    assert _options(rest) == ["Off"]
+    (record,) = store.state.holds
+    assert record.confirmed is (before == "On")
+    assert record.unowned_notified is (before != "On")

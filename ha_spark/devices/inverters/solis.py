@@ -1310,6 +1310,7 @@ class SolisDevice:
             # through to `On` at the per-minute cadence would instead be up to
             # 60 blind, unverifiable releases an hour through an HA outage, each
             # one freeing a battery ha-spark can no longer see to discharge.
+            current: str | None = None
             try:
                 current = (await self._rest.get_state(entity)).state.strip().lower()
                 if current == wanted.lower():
@@ -1405,11 +1406,16 @@ class SolisDevice:
                     h.model_copy(update={"pending_release": True}) if h.device == identity else h
                     for h in store.state.holds
                 ))
+            # #446: a request already found on an ambiguous Off is confirmed only
+            # by an Off written over a switch that read On, never by a blind write.
+            ambiguous = current != "on" and any(h.unowned_notified for h in records) and not any(
+                h.owned and h.confirmed for h in records)
             mismatch = await self._select_option(entity, wanted)
             if not mismatch and store is not None and store.state is not None:
                 if wanted == "Off":
                     self._save_hold_request(
-                        store, identity, intent, now, store.state.holds, confirmed=True
+                        store, identity, intent, now, store.state.holds,
+                        confirmed=not ambiguous,
                     )
                 else:
                     store.save_holds(tuple(h for h in store.state.holds if h.device != identity))
