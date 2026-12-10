@@ -10,6 +10,7 @@ import pytest
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
 from custom_components.ha_spark import native_write
@@ -54,9 +55,9 @@ async def guarded(
         pass
 
     monkeypatch.setattr(native_write, "verify_sleep", sleep)
-    entry_factory = test_native_device.MockConfigEntry
+    entry_factory = MockConfigEntry
 
-    def with_second_claim(**kwargs: Any) -> test_native_device.MockConfigEntry:
+    def with_second_claim(**kwargs: Any) -> MockConfigEntry:
         claims = kwargs["options"]["gateway_claims"]
         claims.append({**claims[0], "unit_id": 2})
         return entry_factory(**kwargs)
