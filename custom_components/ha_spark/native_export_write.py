@@ -523,6 +523,8 @@ class NativeExportWrites:
         outcome = verified.result.outcome
         if outcome in ("applied", "unchanged"):
             return IntentResult(outcome=outcome, written_a=EXPORT_CURRENT_A)
+        if outcome == "unverified" and verified.wrote:
+            return IntentResult(outcome=outcome, written_a=None)
         return verified.result
 
     async def _cleanup_locked(self, inverter: Inverter, slots: "NativeSlots",
