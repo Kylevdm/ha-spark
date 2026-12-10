@@ -549,11 +549,12 @@ class NativeExportWrites:
             return IntentResult(outcome="unverified")
         return result or IntentResult(outcome="unchanged")
 
-    async def _drop_supervisions(self, inverter_id: str, now: datetime) -> bool:
+    async def _drop_automatic_supervisions(self, inverter_id: str, now: datetime) -> bool:
         state = self.coordinator.authority.state
         if state is None:
             return False
-        kept = tuple(row for row in state.export_supervisions if row.inverter_id != inverter_id)
+        kept = tuple(row for row in state.export_supervisions
+                     if row.inverter_id != inverter_id or row.provenance != "automatic")
         if len(kept) == len(state.export_supervisions):
             return True
         return await self.coordinator.authority.async_save(state.model_copy(update={
@@ -732,8 +733,8 @@ class NativeExportWrites:
                         return self._export_write_reason(inverter, epoch, checked)
                     slots.discharge_check = check
                 if isinstance(request, ExportNone) and not malformed:
-                    # A trusted "none" ends authority to export before the clear.
-                    if not await self._drop_supervisions(inverter.id, now):
+                    # Revoke automatic supervision before clearing; keep manual consent.
+                    if not await self._drop_automatic_supervisions(inverter.id, now):
                         return {index: IntentResult(outcome="refused",
                                                     reason="authority_unknown")
                                 for _, _, index in entries}
@@ -761,8 +762,8 @@ class NativeExportWrites:
                     if current.outcome not in ("applied", "unchanged"):
                         ready = False
                         refusal = current.reason
-                        failure = ("failed" if current.outcome == "failed"
-                                   else "unverified")
+                        failure = (current.outcome if current.outcome in ("failed", "unverified")
+                                   else None)
                         arm_unverified = current.outcome == "unverified"
                 planned = half if ready or keep else [0, 0, 0, 0]
                 charge_window = False

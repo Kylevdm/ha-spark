@@ -24,6 +24,7 @@ writer = current_writer
 NOW = datetime(2026, 11, 2, 12, tzinfo=UTC)
 EVENT = {"direction": "export", "start": (NOW + timedelta(hours=2)).isoformat(),
          "end": (NOW + timedelta(hours=3)).isoformat()}
+NONE_INTENT = {"kind": "export", "inverter_id": "inv1", "request": "none"}
 
 
 @pytest.fixture(autouse=True)
@@ -159,8 +160,9 @@ async def test_supervise_export_ratings_are_refused(
     assert state is not None and not state.export_supervisions
 
 
+@pytest.mark.parametrize("after_none", [False, True])
 async def test_end_supervision_and_expiry_drop_rows(
-    writer: SparkCoordinator, native_transport: FakeSolisDevice,
+    writer: SparkCoordinator, native_transport: FakeSolisDevice, after_none: bool,
 ) -> None:
     native_transport.set_holding(43143, [0] * 8)
     await optimise(writer)
@@ -168,6 +170,11 @@ async def test_end_supervision_and_expiry_drop_rows(
     state = writer.authority.state
     assert state is not None
     supervision_id = str(state.export_supervisions[0].id)
+    if after_none:
+        result = await writer._async_dispatch_command(apply_command(writer, [NONE_INTENT]))
+        assert result.intents[0].outcome == "unchanged"
+        assert writer.authority.state is not None
+        assert writer.authority.state.export_supervisions == state.export_supervisions
     missing = await writer._async_dispatch_command(
         command(writer, kind="end_supervision", sequence=2))
     assert (missing.outcome, missing.reason) == ("refused", "invalid_intent")
@@ -177,6 +184,10 @@ async def test_end_supervision_and_expiry_drop_rows(
     state = writer.authority.state
     assert state is not None and not state.export_supervisions
     assert (await writer._async_dispatch_command(command(writer, sequence=4))).outcome == "applied"
+    if after_none:
+        result = await writer._async_dispatch_command(apply_command(
+            writer, [NONE_INTENT], sequence=5))
+        assert result.intents[0].outcome == "unchanged"
     await writer.async_expire_supervisions(NOW + timedelta(hours=2, minutes=59))
     state = writer.authority.state
     assert state is not None and len(state.export_supervisions) == 1
@@ -695,15 +706,26 @@ async def test_supervision_lost_mid_arm_writes_no_export(
         return reason
 
     monkeypatch.setattr(writer.writes, "_bound_reason", revoked)
+    log_refusal = AsyncMock(wraps=writer.writes._log_refusal)
+    monkeypatch.setattr(writer.writes, "_log_refusal", log_refusal)
+    native_transport.set_holding(43142, [0])
     native_transport.traffic.clear()
     result = await writer._async_dispatch_command(apply_command(writer, [window_intent()]))
-    assert result.intents[0].outcome != "applied"
+    assert (result.intents[0].outcome, result.intents[0].reason) == ("refused", "not_supervised")
     assert export_writes(native_transport) == []
+    state = writer.authority.state
+    assert state is not None
+    last = state.export_transitions[-1]
+    assert (last.kind, last.reason) == ("aborted", "not_supervised")
+    log_refusal.assert_awaited_once()
+    assert log_refusal.await_args is not None
+    assert log_refusal.await_args.kwargs["held"] is False
 
 
+@pytest.mark.parametrize("after_none", [False, True])
 async def test_a_stop_latch_refuses_arming(
     writer: SparkCoordinator, native_transport: FakeSolisDevice,
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, after_none: bool,
 ) -> None:
     allow_export(writer, monkeypatch, native_transport)
     await arm(writer)
@@ -713,8 +735,14 @@ async def test_a_stop_latch_refuses_arming(
                           end=NOW + timedelta(hours=3))
     assert await writer.authority.async_save(state.model_copy(update={"stop_latches": (
         StopLatch(inverter_id="inv1", event=event, window_end=event.end, epoch=state.epoch),)}))
+    if after_none:
+        result = await writer._async_dispatch_command(apply_command(writer, [NONE_INTENT]))
+        assert result.intents[0].outcome == "unchanged"
+        assert writer.authority.state is not None
+        assert writer.authority.state.export_supervisions == state.export_supervisions
     native_transport.traffic.clear()
-    result = await writer._async_dispatch_command(apply_command(writer, [window_intent()]))
+    result = await writer._async_dispatch_command(apply_command(
+        writer, [window_intent()], sequence=2 if after_none else 1))
     assert (result.intents[0].outcome, result.intents[0].reason) == ("refused", "tripped")
     assert export_writes(native_transport) == []
 
@@ -805,21 +833,46 @@ async def test_a_window_outside_its_event_is_refused(
     assert export_writes(native_transport) == []
 
 
-async def test_a_trusted_none_ends_the_supervision(
+async def test_a_trusted_none_keeps_manual_supervision_and_clears_export(
     writer: SparkCoordinator, native_transport: FakeSolisDevice,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     allow_export(writer, monkeypatch, native_transport)
     await arm(writer)
-    await writer._async_dispatch_command(apply_command(
-        writer, [{"kind": "export", "inverter_id": "inv1", "request": "none"}]))
+    result = await writer._async_dispatch_command(apply_command(writer, [window_intent()]))
+    assert result.intents[0].outcome == "applied"
     state = writer.authority.state
-    assert state is not None and not state.export_supervisions
+    assert state is not None
+    [supervision] = state.export_supervisions
+    assert supervision.provenance == "manual"
+
+    native_transport.traffic.clear()
+    save = AsyncMock(wraps=writer.authority.async_save)
+    monkeypatch.setattr(writer.authority, "async_save", save)
+    result = await writer._async_dispatch_command(apply_command(
+        writer, [NONE_INTENT], sequence=2))
+    assert result.intents[0].outcome == "applied"
+    state = writer.authority.state
+    assert state is not None and state.export_supervisions == (supervision,)
+    [record] = state.export_records
+    assert (record.state, record.cleanup_verified) == ("cleared", True)
+    save.assert_awaited_once()  # The cleanup record is saved; supervision is not rewritten.
+    assert block_writes(native_transport) == [(0,) * 8]
+    write_at = next(i for i, t in enumerate(native_transport.traffic)
+                    if t.op == "write" and t.address == 43143)
+    assert len([t for t in native_transport.traffic[write_at:]
+                if t.op == "read" and t.address == 43143]) >= 6
+    assert export_writes(native_transport) == []
+
     native_transport.traffic.clear()
     result = await writer._async_dispatch_command(apply_command(
-        writer, [window_intent()], sequence=2))
-    assert (result.intents[0].outcome, result.intents[0].reason) == ("refused", "not_supervised")
-    assert export_writes(native_transport) == []
+        writer, [window_intent()], sequence=3))
+    assert result.intents[0].outcome == "applied"
+    assert block_writes(native_transport) == [(0, 0, 0, 0, 14, 0, 15, 0)]
+    state = writer.authority.state
+    assert state is not None and state.export_supervisions == (supervision,)
+    assert state.export_records[-1].state == "armed"
+    assert state.export_records[-1].supervision_id == supervision.id
 
 
 async def test_a_reprobe_with_a_changed_identity_drops_the_bound(

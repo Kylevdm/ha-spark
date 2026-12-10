@@ -16,10 +16,12 @@ from tests_ha.test_flexibility_events import admin as admin_fixture
 from tests_ha.test_flexibility_events import submit, switch
 from tests_ha.test_native_export import (
     EVENT,
+    NONE_INTENT,
     NOW,
     allow_export,
     apply_command,
     block_writes,
+    charge_intents,
     command,
     window_intent,
 )
@@ -152,6 +154,52 @@ async def test_untrusted_preserves_and_trusted_cancel_clears(
     assert all(native_transport.holding[address] == 0 for address in range(43147, 43151))
     assert len([t for t in native_transport.traffic
                 if t.op == "read" and t.address == 43143]) >= 6
+
+
+async def test_a_malformed_none_keeps_automatic_supervision(
+    writer: SparkCoordinator, native_transport: FakeSolisDevice,
+    monkeypatch: pytest.MonkeyPatch, admin: None,
+) -> None:
+    await enable(writer)
+    allow_export(writer, monkeypatch, native_transport)
+    result = await writer._async_dispatch_command(apply_command(writer, [window_intent()]))
+    assert result.intents[0].outcome == "applied"
+    state = writer.authority.state
+    assert state is not None
+    [row] = state.export_supervisions
+    assert row.provenance == "automatic"
+    native_transport.traffic.clear()
+
+    result = await writer._async_dispatch_command(apply_command(
+        writer, [{**NONE_INTENT, "event": EVENT}], sequence=2))
+    assert (result.intents[0].outcome, result.intents[0].reason) == ("refused", "invalid_intent")
+    assert writer.authority.state is not None
+    assert writer.authority.state.export_supervisions == (row,)
+    assert block_writes(native_transport) == [(0,) * 8]
+
+
+async def test_a_failed_automatic_supervision_drop_refuses_the_whole_group(
+    writer: SparkCoordinator, native_transport: FakeSolisDevice,
+    monkeypatch: pytest.MonkeyPatch, admin: None,
+) -> None:
+    await enable(writer)
+    allow_export(writer, monkeypatch, native_transport)
+    result = await writer._async_dispatch_command(apply_command(writer, [window_intent()]))
+    assert result.intents[0].outcome == "applied"
+    await switch(writer, False)  # Exercise the grouped apply, not the opt-in reconciler.
+    state = writer.authority.state
+    assert state is not None
+    [row] = state.export_supervisions
+    assert row.provenance == "automatic"
+    native_transport.traffic.clear()
+
+    with patch.object(writer.authority, "async_save", return_value=False) as save:
+        result = await writer._async_dispatch_command(apply_command(
+            writer, [*charge_intents(), NONE_INTENT], sequence=2))
+        save.assert_awaited_once()
+    assert [(r.outcome, r.reason) for r in result.intents] == [("refused", "authority_unknown")] * 3
+    assert writer.authority.state == state
+    assert not [t for t in native_transport.traffic if t.op == "write"]
 
 
 async def test_manual_row_is_never_replaced(
