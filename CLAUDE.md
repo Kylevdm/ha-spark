@@ -130,9 +130,12 @@ security and prefer the safe default. Hard rules:
   started with protection off and `override_soc_trust`, the owner's own charge
   edits and guard restores up to the owner's edited current on that inverter,
   ADR-0014; owner discharge edits are not SoC-gated);
-  always read back; isolate failures per action. A config or accepted-limits
-  change between planning and the write refuses every write for that tick,
-  holds and clock sync included; the next tick re-plans. Writes that don't
+  always read back; isolate failures per action. On an add-on-owned site, a
+  config or accepted-limits change between planning and the write refuses every
+  write for that tick, holds and clock sync included; the next tick re-plans. On
+  an integration-owned site, a plan already sent keeps running under the
+  integration's own checks (authority, limits, the guard clamp) until the next
+  tick's replan replaces it. Writes that don't
   depend on SoC keep their own safeguards: holds (discharge prevention), authorised
   clock sync, and the Solis fallback charging schedule in Optimise. On the
   add-on it starts after `soc_failure_threshold` failed SoC checks and
