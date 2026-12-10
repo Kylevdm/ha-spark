@@ -82,7 +82,7 @@ async def async_entity(boundary: "NativeChargeBoundary", inverter_id: str, contr
                             publish(boundary, device, 43141, [native_write.current_word(amps)])
                         return result
                     try:
-                        result, attempted = await boundary._async_transaction(
+                        result, keep = await boundary._async_transaction(
                             guard, inverter, ChargeCurrentLimit(kind="charge_current_limit",
                                 inverter_id=inverter.id, current_a=current), epoch, mismatches,
                             commit=commit)
@@ -90,9 +90,11 @@ async def async_entity(boundary: "NativeChargeBoundary", inverter_id: str, contr
                         boundary._restore(guard, inverter.id, previous)
                         _restore_edit(boundary, inverter.id, edit)
                         raise
-                    if not attempted or result.outcome == "refused":
+                    if not keep:
                         boundary._restore(guard, inverter.id, previous)
                         _restore_edit(boundary, inverter.id, edit)
+                    else:
+                        guard.manual_current_edited(inverter.id)
                     if result.outcome not in ("applied", "unchanged") or target is None:
                         return result
                 assert target is not None

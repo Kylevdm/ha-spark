@@ -192,7 +192,7 @@ class NativeSlots:
         permission = await self.boundary._read(transport, self.inverter, input_=True)
         results: list[IntentResult] = []
         current_result = IntentResult(outcome="refused", reason="grid_charge_not_permitted")
-        attempted = False
+        attempted = keep = False
         if permission is not None and permission & native_write.GRID_CHARGE_PERMITTED_BIT:
             async def commit(device: Inverter, current: float) -> IntentResult:
                 nonlocal attempted
@@ -218,7 +218,7 @@ class NativeSlots:
                     policy=native_write.slot_policy(
                         fallback=self.fallback, transition=self.transition, cleanup=False))
 
-            current_result, _ = await self.boundary._async_transaction(
+            current_result, keep = await self.boundary._async_transaction(
                 guard, self.inverter, ChargeCurrentLimit(kind="charge_current_limit",
                     inverter_id=request.inverter_id, current_a=request.current_a),
                 self.epoch, self.mismatches, commit=commit)
@@ -253,5 +253,4 @@ class NativeSlots:
             else:
                 self.boundary.verified_windows[self.inverter.id] = (self.epoch, block)
         # Whether the current stays counted is judged on the current alone.
-        return (worst(results, written_a=current_result.written_a),
-                attempted and current_result.outcome != "refused")
+        return worst(results, written_a=current_result.written_a), attempted and keep

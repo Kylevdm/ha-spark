@@ -11,7 +11,7 @@ from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
 from custom_components.ha_spark import native_write
-from custom_components.ha_spark.commands import Command
+from custom_components.ha_spark.commands import ChargeCurrentLimit, ChargeWindow, Command
 from custom_components.ha_spark.coordinator import SparkCoordinator
 from tests_ha.fake_solis import FakeSolisDevice, WriteFault
 from tests_ha.test_native_device import native_entry
@@ -341,6 +341,56 @@ async def test_peers_reclamped_reductions_before_increases(
         assert result.intents[0].written_a == 8  # requested device, not its increasing peer
         writes = [t for t in native_transport.traffic if t.op == "write"]
         assert [(t.device_id, t.payload) for t in writes] == [(1, (80,)), (2, (321,))]
+
+
+@pytest.mark.parametrize("writer", [True], indirect=True)
+@pytest.mark.parametrize("entry_point", ["current", "window", "entity"])
+async def test_later_peer_refusal_keeps_requested_current_counted(
+    writer: SparkCoordinator, native_transport: FakeSolisDevice,
+    monkeypatch: pytest.MonkeyPatch, entry_point: str,
+) -> None:
+    guard = writer.guard
+    state = writer.authority.state
+    assert guard is not None and state is not None
+    second = FakeSolisDevice()
+    second.set_identity()
+    second.set_input(33132, [32])
+    second.set_holding(43141, [0])
+    second.traffic = native_transport.traffic
+    for address in (43143, 43153, 43163):
+        native_transport.set_holding(address, [0] * 8)
+    monkeypatch.setattr(writer.native, "transport", lambda inv: (
+        native_transport if inv.gateway_unit_id == 1 else second))
+    await writer.async_reprobe("inv2")
+    monkeypatch.setattr(guard, "allowance_for", lambda bank: 2.01 / 0.949)
+    for inverter_id in ("inv1", "inv2"):
+        initial = await writer.writes.async_current(ChargeCurrentLimit(
+            kind="charge_current_limit", inverter_id=inverter_id, current_a=40), epoch=state.epoch)
+        assert initial.outcome == "applied"
+    assert native_transport.holding[43141] == second.holding[43141] == 200
+    assert guard.last_requested_a == {"inv1": 40, "inv2": 40}
+
+    second.set_input(33132, [0])
+    native_transport.traffic.clear()
+    if entry_point == "entity":
+        assert await writer.authority.async_save(state.model_copy(update={
+            "committed_mode": "protect",
+        }))
+        result = await writer.writes.async_entity("inv1", "charge", 10, epoch=state.epoch)
+    elif entry_point == "window":
+        result = await writer.writes.async_current(ChargeWindow(
+            kind="charge_window", inverter_id="inv1", current_a=10,
+            start="23:30", end="05:30"), epoch=state.epoch)
+    else:
+        result = await writer.writes.async_current(ChargeCurrentLimit(
+            kind="charge_current_limit", inverter_id="inv1", current_a=10), epoch=state.epoch)
+    assert (result.outcome, result.reason, result.written_a) == (
+        "refused", "grid_charge_not_permitted", 8)
+    assert native_transport.holding[43141] == 80
+    assert second.holding[43141] == 200
+    assert guard.last_requested_a == {"inv1": 10, "inv2": 40}
+    if entry_point == "entity":
+        assert writer.writes.owner_currents["inv1"] == (state.epoch, 10)
 
 
 @pytest.mark.parametrize("confirmed", [True, False])
