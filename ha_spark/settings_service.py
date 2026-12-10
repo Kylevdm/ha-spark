@@ -732,6 +732,7 @@ class SettingsService:
                 "revision": self.revision,
                 "status": "pending_restart" if self.pending_restart else "live",
                 "pending_restart_fields": sorted(self._pending_restart_fields),
+                "save_failed": self.save_failed,
                 "settings": out,
                 "inputs": sorted(self._inputs.keys() | self._secrets.keys()),
                 "metadata": field_metadata(),

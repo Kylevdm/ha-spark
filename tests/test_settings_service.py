@@ -377,11 +377,15 @@ def test_pending_marker_write_failure_refuses_save(service, monkeypatch):
 
     before = pair(service)
     snapshot = service.settings
+    assert service.read_view()["save_failed"] is False
     monkeypatch.setattr(os, "replace", fail_marker)
     with pytest.raises(ConfigError, match="Configuration save failed; restart required") as error:
         save(service, {"solis_modbus_slave": 2})
     assert "secret-canary" not in str(error.value)
     assert service.save_failed
+    view = service.read_view()
+    assert view["save_failed"] is True
+    assert view["status"] == "live"
     assert pair(service) == before
     assert service.settings is snapshot
     assert not (service.data_dir / "ha_spark_config.pending").exists()

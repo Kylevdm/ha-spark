@@ -2,6 +2,7 @@
   "revision": 0,
   "status": "live",
   "pending_restart_fields": [],
+  "save_failed": false,
   "settings": {
     "carbon_region": 10,
     "date_format": "dmy_dash",

@@ -74,7 +74,7 @@ export function conflictRows(fields, config, draft, reenter = []) {
 }
 
 export function settingsEditable(config, {busy = false, needsReload = false, blocked = false} = {}) {
-    return config?.status === "live" && !busy && !needsReload && !blocked;
+    return config?.status === "live" && config.save_failed !== true && !busy && !needsReload && !blocked;
 }
 
 async function readConfig() {
@@ -189,6 +189,7 @@ export function SettingsSection({section, onConfig, onBusy, config: initialConfi
     const [needsReload, setNeedsReload] = useState(true);
     const [busy, setBusy] = useState(true);
     const active = useRef(false);
+    const saveInFlight = useRef(false);
     const form = useRef(null);
     const pendingConfig = useRef(config);
 
@@ -232,7 +233,8 @@ export function SettingsSection({section, onConfig, onBusy, config: initialConfi
     }, []);
 
     const pending = config?.status === "pending_restart";
-    const editable = settingsEditable(config, {busy, needsReload, blocked: restartRequired});
+    const blocked = restartRequired || config?.save_failed === true;
+    const editable = settingsEditable(config, {busy, needsReload, blocked});
     // Metadata is authoritative for ownership and secrecy; the table only selects controls.
     const fields = config ? section.fields.filter(({key, control}) => config.metadata[key]?.owner === "addon"
         && config.metadata[key].secret === (control === "secret") && Object.hasOwn(config.settings, key)) : [];
@@ -265,37 +267,42 @@ export function SettingsSection({section, onConfig, onBusy, config: initialConfi
 
     async function save(event) {
         event.preventDefault();
-        if (!editable || !count || invalidChoice) return;
-        const changes = draftDiff(fields, config, draft, takeSecrets(event.currentTarget));
-        const keysToReenter = fields.filter(({key, control}) => control === "secret"
-            && typeof changes[key] === "string").map(({key}) => key);
-        if (!Object.keys(changes).length) return;
-        const submitted = Object.fromEntries(Object.entries(draft).filter(([key]) => Object.hasOwn(changes, key)));
-        setBusy(true);
-        onBusy(true);
-        setMessage(null);
-        const reply = saveSection(config, submitted, changes);
-        for (const key of keysToReenter) delete changes[key];
-        const outcome = await reply;
-        if (!active.current) return;
-        onBusy(false);
-        setBusy(false);
-        setDraft(outcome.draft);
-        if (outcome.config) publish(outcome.config);
-        setReenter(outcome.kind === "saved" ? [] : [...new Set([...reenter, ...keysToReenter])]);
-        if (outcome.kind === "conflict" || outcome.kind === "unknown") {
-            setReview(outcome.kind);
-            setNeedsReload(!outcome.config);
-        }
-        if (outcome.kind === "saved") {
-            setReview(null);
-            const labels = fields.filter(({key}) => outcome.result.changed.includes(key)).map(f => f.label);
-            const displayOnly = outcome.result.changed.every(key => config.metadata[key].display_only);
-            setMessage({kind: "status", text: labels.length
-                ? `Saved: ${labels.join(", ")}. ${displayOnly ? "Display only." : "Replan requested (best effort)."}`
-                : "No settings changed."});
-        } else if (outcome.message) {
-            setMessage({kind: "error", text: outcome.message});
+        if (saveInFlight.current || !editable || !count || invalidChoice) return;
+        saveInFlight.current = true;
+        try {
+            const changes = draftDiff(fields, config, draft, takeSecrets(event.currentTarget));
+            const keysToReenter = fields.filter(({key, control}) => control === "secret"
+                && typeof changes[key] === "string").map(({key}) => key);
+            if (!Object.keys(changes).length) return;
+            const submitted = Object.fromEntries(Object.entries(draft).filter(([key]) => Object.hasOwn(changes, key)));
+            setBusy(true);
+            onBusy(true);
+            setMessage(null);
+            const reply = saveSection(config, submitted, changes);
+            for (const key of keysToReenter) delete changes[key];
+            const outcome = await reply;
+            if (!active.current) return;
+            onBusy(false);
+            setBusy(false);
+            setDraft(outcome.draft);
+            if (outcome.config) publish(outcome.config);
+            setReenter(outcome.kind === "saved" ? [] : [...new Set([...reenter, ...keysToReenter])]);
+            if (outcome.kind === "conflict" || outcome.kind === "unknown") {
+                setReview(outcome.kind);
+                setNeedsReload(!outcome.config);
+            }
+            if (outcome.kind === "saved") {
+                setReview(null);
+                const labels = fields.filter(({key}) => outcome.result.changed.includes(key)).map(f => f.label);
+                const displayOnly = outcome.result.changed.every(key => config.metadata[key].display_only);
+                setMessage({kind: "status", text: labels.length
+                    ? `Saved: ${labels.join(", ")}. ${displayOnly ? "Display only." : "Replan requested (best effort)."}`
+                    : "No settings changed."});
+            } else if (outcome.message) {
+                setMessage({kind: "error", text: outcome.message});
+            }
+        } finally {
+            saveInFlight.current = false;
         }
     }
 
@@ -303,13 +310,13 @@ export function SettingsSection({section, onConfig, onBusy, config: initialConfi
         ${pending ? html`<section class="mode-card settings-warning" role="status">
             <h3>Saved, restart needed</h3><p>These are the running values. Restart the add-on in Home Assistant before editing.</p>
         </section>` : null}
-        ${restartRequired ? html`<section class="mode-card settings-warning" role="alert">
+        ${blocked ? html`<section class="mode-card settings-warning" role="alert">
             <h3>${RESTART_REQUIRED}</h3><p>Restart the add-on in Home Assistant, then reload this page.</p>
         </section>` : null}
-        ${message && !restartRequired && (!pending || message.kind === "error")
+        ${message && !(blocked && message.text === RESTART_REQUIRED) && (!pending || message.kind === "error")
             ? html`<p class="mode-card" role=${message.kind === "error" ? "alert" : "status"}>${message.text}</p>` : null}
-        ${!config && !message && !restartRequired ? html`<p role="status">Loading settings…</p>` : null}
-        ${needsReload && !restartRequired && !busy ? html`<button type="button" onClick=${() => reload()}>Reload settings</button>` : null}
+        ${!config && !message && !blocked ? html`<p role="status">Loading settings…</p>` : null}
+        ${needsReload && !blocked && !busy ? html`<button type="button" onClick=${() => reload()}>Reload settings</button>` : null}
         ${rows.length && editable ? html`<section class="mode-card settings-warning" role="alert">
             <h3>Review before saving</h3>
             ${review === "unknown" ? html`<p>The previous save could not be confirmed. Compare your draft with the values now saved.</p>` : null}
