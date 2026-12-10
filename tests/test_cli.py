@@ -806,11 +806,36 @@ async def test_solis_sync_clock_without_a_daemon_only_reads_the_clock(
     writes = respx.post(url__regex=r"http://ha/api/services/.*").mock(
         return_value=httpx.Response(200, json=[])
     )
-    assert await cli._cmd_solis_sync_clock(Settings(ha_url="http://ha", ha_token="t")) == 1
+    settings = Settings(ha_url="http://ha", ha_token="t", solis_control_hub="solis")
+    assert await cli._cmd_solis_sync_clock(settings) == 1
     out = capsys.readouterr().out
     assert "inverter clock: unreadable" in out
     assert "[REFUSED]" in out
     assert reads.called and not writes.called
+    assert "sensor.solis_inverter_clock" in str(reads.calls.last.request.url)
+
+
+@respx.mock
+async def test_solis_sync_clock_without_a_daemon_or_legacy_hub_reads_nothing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#895: no legacy hub -> no legacy sensor read; the integration owns the clock."""
+    async def no_daemon(s: Settings, op: Op) -> None:
+        return None
+
+    monkeypatch.setattr(cli, "submit_socket", no_daemon)
+    reads = respx.get(url__regex=r"http://ha/api/states/.*").mock(
+        return_value=httpx.Response(404)
+    )
+    writes = respx.post(url__regex=r"http://ha/api/services/.*").mock(
+        return_value=httpx.Response(200, json=[])
+    )
+    assert await cli._cmd_solis_sync_clock(Settings(ha_url="http://ha", ha_token="t")) == 1
+    out = capsys.readouterr().out
+    assert "inverter clock: managed by the ha-spark integration" in out
+    assert "unreadable" not in out
+    assert "[REFUSED]" in out
+    assert not reads.called and not writes.called
 
 
 async def test_repair_stats_prints_the_result_line(
