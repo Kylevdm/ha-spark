@@ -252,3 +252,25 @@ async def test_an_unconfirmed_request_never_releases_an_owner_off(tmp_path, mode
     lines = await _reconcile(device, _intent())
     assert _options(rest) == []
     assert any("[SKIP]" in line and "owner" in line for line in lines)
+
+
+@pytest.mark.parametrize("confirmed", [False, True])
+async def test_safe_state_never_releases_an_unconfirmed_off(tmp_path, confirmed):
+    """#446: the relinquish safe state writes On only for a confirmed owned hold."""
+    from datetime import UTC, datetime
+
+    from ha_spark.authority import HoldDevice, HoldRecord
+
+    rest = FakeRest(switch="Off")
+    device = _device(rest, tmp_path, authority_mode="protect")
+    device._execution.authority.save_holds((HoldRecord(
+        cause="dispatch", started_at=datetime.now(UTC) - timedelta(hours=2),
+        trusted_end=datetime.now(UTC) - timedelta(hours=1), confirmed=confirmed,
+        device=HoldDevice(
+            driver="solis", power_switch=_SWITCH, hub=device._settings.solis_control_hub,
+            slave=device._settings.solis_modbus_slave,
+        ),
+    ),))
+    lines = await device.write_safe_state()
+    assert _options(rest) == (["On"] if confirmed else [])
+    assert any("[SKIP]" in line and "owner" in line for line in lines) is not confirmed

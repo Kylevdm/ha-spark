@@ -1787,6 +1787,16 @@ class SolisDevice:
                     f"[WARNING] {desc} refused: state unreadable or not on/off",
                     ActionOutcome.REFUSED,
                 )
+            store = self._execution.authority
+            records = [h for h in store.state.holds if h.device.power_switch == entity] if (
+                store is not None and store.state is not None
+            ) else []
+            if records and not any(h.owned and h.confirmed for h in records):
+                # #446: an Off held only by unconfirmed requests may be the owner's.
+                return ActionLine(
+                    "[SKIP] owner-Off switch has no confirmed owned hold; left as-is",
+                    ActionOutcome.UNVERIFIED,
+                )
             mismatch = await self._select_option(entity, "On")
         except Exception:  # noqa: BLE001 - isolate this action's failure
             log.error("[FAILED] %s", desc)
