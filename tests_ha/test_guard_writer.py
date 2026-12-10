@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -17,8 +18,9 @@ from pytest_homeassistant_custom_component.test_util.aiohttp import (
     AiohttpClientMockResponse,
 )
 
-from custom_components.ha_spark import native_write
+from custom_components.ha_spark import guard_loop, native_write, supply_guard
 from custom_components.ha_spark.commands import ChargeCurrentLimit, IntentResult
+from custom_components.ha_spark.const import DOMAIN
 from custom_components.ha_spark.coordinator import SparkCoordinator
 from custom_components.ha_spark.guard_loop import SupplyGuardLoop
 from custom_components.ha_spark.solis_frames import Reading
@@ -43,6 +45,7 @@ async def guarded(
     freezer.move_to("2026-10-29T12:00:00Z")
     topology = deepcopy(STORED_TOPOLOGY)
     topology["connections"][0]["grid_power_entity"] = "sensor.grid"
+    topology["inverters"][0]["grid_port_power_entity"] = "sensor.inverter_power"
     param = getattr(request, "param", 0.949)
     two_connections = param == "two_connections"
     topology["banks"][0]["one_way_charge_efficiency"] = 0.949 if two_connections else param
@@ -154,6 +157,13 @@ async def test_native_efficiency_units(
     amps = native_transport.holding[43141] / 10
     assert amps == int(1000 * eta / 50 * 10) / 10
     assert amps * 50 / eta <= 1000
+
+
+def manual_cut_issue(guard: SupplyGuardLoop) -> ir.IssueEntry | None:
+    connection_id = guard.topology.connections[0].id
+    return ir.async_get(guard.hass).async_get_issue(
+        DOMAIN, f"guard_manual_cut_{guard.entry.entry_id}_{connection_id}",
+    )
 
 
 @pytest.mark.parametrize("resident", [10, 40])
@@ -284,16 +294,22 @@ async def test_manual_ceiling_follows_fresh_resident_before_poll(
     assert native_transport.holding[43141] == 120
 
 
+@pytest.mark.parametrize(("pre_start", "clear_by"), [
+    (True, "edit"), (True, "restore"), (True, "resume"), (True, "stop"), (False, None),
+])
 async def test_manual_start_does_not_seed_a_cut_inverter(
-    guarded: SparkCoordinator, native_transport: FakeSolisDevice, freezer: FrozenDateTimeFactory,
+    guarded: SparkCoordinator, live_addon: None, native_transport: FakeSolisDevice,
+    freezer: FrozenDateTimeFactory, monkeypatch: pytest.MonkeyPatch,
+    pre_start: bool, clear_by: str | None,
 ) -> None:
     guard = guarded.guard
     state = guarded.authority.state
     assert guard is not None and state is not None
-    result = await guarded.writes.async_current(ChargeCurrentLimit(
-        kind="charge_current_limit", inverter_id="inv1", current_a=40), epoch=state.epoch)
-    assert result.outcome == "unchanged"
-    assert guard.last_requested_a == {"inv1": 40}
+    if pre_start:
+        result = await guarded.writes.async_current(ChargeCurrentLimit(
+            kind="charge_current_limit", inverter_id="inv1", current_a=40), epoch=state.epoch)
+        assert result.outcome == "unchanged"
+    assert guard.last_requested_a == ({"inv1": 40} if pre_start else {})
     await cut(guarded, freezer)
     assert guard.limiting and native_transport.holding[43141] == 189
 
@@ -301,10 +317,89 @@ async def test_manual_start_does_not_seed_a_cut_inverter(
         now=datetime.now(UTC), zone=ZoneInfo("Europe/London"))
     assert decision.refusal is None
     assert not guard.last_requested_a
+    issue = manual_cut_issue(guard)
+    assert issue is not None and not issue.is_fixable
+    assert issue.severity == ir.IssueSeverity.WARNING
+    assert issue.translation_key == "guard_manual_cut" and not issue.translation_placeholders
+
+    # The fake has no export slot registers, so finish cancel_export in the store.
+    state = guarded.authority.state
+    assert state is not None and state.transition is not None
+    assert await guarded.authority.async_save(state.model_copy(update={"transition": None}))
+    native_transport.traffic.clear()
     for _ in range(11):
         freezer.tick(timedelta(seconds=30))
-        await report(guarded, grid_w=1000)
+        await evaluate_once(guarded, grid_w=1000)
+    assert not guard.last_requested_a
     assert guard.limiting and native_transport.holding[43141] == 189
+    assert not [t for t in native_transport.traffic if t.op == "write" and t.address == 43141]
+    assert manual_cut_issue(guard) is not None
+
+    state = guarded.authority.state
+    assert state is not None
+    if clear_by == "edit":
+        native_transport.set_input(33132, [0])
+        result = await guarded.writes.async_entity("inv1", "charge", 12, epoch=state.epoch)
+        assert result.outcome == "refused" and result.reason == "grid_charge_not_permitted"
+        assert not guard.last_requested_a and manual_cut_issue(guard) is not None
+        native_transport.set_input(33132, [32])
+        result = await guarded.writes.async_entity("inv1", "charge", 12, epoch=state.epoch)
+        assert result.outcome == "applied" and native_transport.holding[43141] == 120
+        assert guard.limiting and guard.last_requested_a == {"inv1": 12}
+    elif clear_by == "restore":
+        # An unverified owner write still counts as a request, but only the later
+        # verified restore should clear the cut and its warning.
+        async def fail_readback(*args: Any, **kwargs: Any) -> bool:
+            return False
+
+        with monkeypatch.context() as edit:
+            edit.setattr(native_write, "confirm", fail_readback)
+            result = await guarded.writes.async_entity("inv1", "charge", 12, epoch=state.epoch)
+        assert result.outcome == "unverified" and guard.last_requested_a == {"inv1": 12}
+        assert manual_cut_issue(guard) is not None and guard.limiting
+        for _ in range(11):
+            freezer.tick(timedelta(seconds=30))
+            await evaluate_once(guarded, grid_w=1000)
+        assert not guard.limiting and native_transport.holding[43141] == 120
+    elif clear_by == "resume":
+        decision = await guarded.control.async_request(TransitionRequest(target="resume"),
+            now=datetime.now(UTC), zone=ZoneInfo("Europe/London"))
+        assert decision.refusal is None
+        await evaluate_once(guarded, grid_w=1000)
+        assert guard.limiting
+    elif clear_by == "stop":
+        await guard.async_stop()
+        assert manual_cut_issue(guard) is None
+
+        async def read_after_stop() -> dict[str, float]:
+            pytest.fail("stopped guard read residents to seed a manual start")
+
+        monkeypatch.setattr(guarded.writes, "async_residents_locked", read_after_stop)
+        await guard.async_manual_start()
+        assert not guard.last_requested_a
+    if clear_by is not None:
+        assert manual_cut_issue(guard) is None
+
+
+async def test_manual_restart_does_not_warn_about_saved_cut(
+    guarded: SparkCoordinator, native_transport: FakeSolisDevice, freezer: FrozenDateTimeFactory,
+) -> None:
+    decision = await guarded.control.async_request(TransitionRequest(target="manual"),
+        now=datetime.now(UTC), zone=ZoneInfo("Europe/London"))
+    assert decision.refusal is None
+    await cut(guarded, freezer)
+    previous = guarded.guard
+    assert previous is not None and previous.limiting
+    await previous.async_stop()
+    guard = SupplyGuardLoop(guarded.hass, guarded.entry, guarded, previous.topology)
+    guarded.guard = guard
+    await guard.async_start()
+    await report(guarded, grid_w=1000)
+    state = guarded.authority.state
+    assert state is not None and state.manual_session is not None
+    assert guard._manual_epoch == state.epoch  # seed=False established the baseline.
+    assert guard.limiting and native_transport.holding[43141] in (188, 189)
+    assert not guard.last_requested_a and manual_cut_issue(guard) is None
 
 
 @pytest.mark.parametrize("session_stays_live", [False, True])
@@ -380,6 +475,8 @@ async def evaluate_once(
         transport.set_input(33132, words)
         coordinator.native.readings[inv.id]["input_33132"] = Reading(
             now, words, transport.connection_epoch)
+        if not coordinator.control.owned() and inv.grid_port_power_entity is not None:
+            readings[inv.grid_port_power_entity] = (2000, now)
     await guard.async_evaluate(readings)
     # Publish afterwards, so this call (not a listener's) makes the tick's decision.
     for entity_id, (value, _) in readings.items():
@@ -608,6 +705,180 @@ async def test_guard_reclamps_peers_reductions_first(
         [(1, (200,))] if fail_reduction else [(1, (200,)), (2, (200,))])
     assert result.outcome == ("unverified" if fail_reduction else "applied")
     assert not guard.last_requested_a
+
+
+async def test_unowned_guard_keeps_saved_cut_latch_and_budget(
+    guarded: SparkCoordinator, live_addon: None, native_transport: FakeSolisDevice,
+    freezer: FrozenDateTimeFactory, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    guard = guarded.guard
+    assert guard is not None
+    await cut(guarded, freezer)
+    key = guard.topology.connections[0].id
+    old = guard.states[key]
+    assert old.cut_kw is not None and native_transport.holding[43141] == 189
+    old = replace(old, latched=True, restores_used=7)
+    async with guard.lock:
+        guard.states[key] = old
+        await guard._save()
+    monkeypatch.setattr(guarded.control, "owned", lambda: False)
+    native_transport.traffic.clear()
+
+    for _ in range(12):
+        freezer.tick(timedelta(seconds=30))
+        await evaluate_once(guarded, grid_w=1000)
+    assert not guard.simulated
+    assert guard.states[key].last_good_at == datetime.now(UTC)
+    saved = await Store[dict[str, dict[str, object]]](guarded.hass, 1, guard.store.key).async_load()
+    assert saved is not None
+    assert saved[key]["cut_kw"] == old.cut_kw
+    assert saved[key]["latched"] is True
+    assert saved[key]["restores_used"] == old.restores_used
+    assert saved[key]["restore_day"] == old.restore_day.isoformat()
+
+    freezer.tick(timedelta(days=1))
+    await evaluate_once(guarded, grid_w=1000)
+    saved = await Store[dict[str, dict[str, object]]](guarded.hass, 1, guard.store.key).async_load()
+    assert saved is not None
+    assert saved[key]["cut_kw"] == old.cut_kw
+    assert saved[key]["latched"] is True
+    assert saved[key]["restores_used"] == 0
+    assert saved[key]["restore_day"] == (old.restore_day + timedelta(days=1)).isoformat()
+    assert not [t for t in native_transport.traffic if t.op == "write"]
+
+
+@pytest.mark.parametrize("same_epoch", [True, False])
+async def test_unowned_tightening_keeps_native_cut_epoch_for_reload(
+    guarded: SparkCoordinator, live_addon: None, native_transport: FakeSolisDevice,
+    freezer: FrozenDateTimeFactory, monkeypatch: pytest.MonkeyPatch, same_epoch: bool,
+) -> None:
+    previous = guarded.guard
+    assert previous is not None
+    await cut(guarded, freezer)
+    key = previous.topology.connections[0].id
+    old = replace(previous.states[key], latched=True, restores_used=7)
+    assert old.cut_kw == 1.0 and old.epoch is not None
+    async with previous.lock:
+        previous.states[key] = old
+        await previous._save()
+
+    native_transport.traffic.clear()
+    with monkeypatch.context() as unowned:
+        unowned.setattr(guarded.control, "owned", lambda: False)
+        unowned.setattr(guard_loop, "mirror_from", lambda coordinator: supply_guard.AuthorityMirror(
+            "optimise", old.epoch + 1, False, False, None))
+        limit_w = previous.limits.connections[0].import_kw * 1000
+        for _ in range(3):  # The listener needs a published grid-port state too.
+            freezer.tick(timedelta(seconds=1))
+            await evaluate_once(guarded, grid_w=limit_w + 1500)
+        saved = await Store[dict[str, dict[str, object]]](
+            guarded.hass, 1, previous.store.key).async_load()
+        assert saved is not None
+        assert saved[key]["cut_kw"] == 0.5 and saved[key]["epoch"] == old.epoch
+        assert saved[key]["display_only"] is False
+        assert saved[key]["latched"] is True and saved[key]["restores_used"] == 7
+        assert not [t for t in native_transport.traffic if t.op == "write"]
+        await previous.async_stop()
+
+    state = guarded.authority.state
+    assert state is not None and state.epoch == old.epoch
+    if not same_epoch:
+        updated = state.model_copy(update={"epoch": state.epoch + 1})
+        assert await guarded.authority.async_save(updated)
+    guard = SupplyGuardLoop(guarded.hass, guarded.entry, guarded, previous.topology)
+    guarded.guard = guard
+    await guard.async_start()
+    if same_epoch:
+        assert guard.states[key].cut_kw == 0.5 and guard.states[key].latched
+        assert guard.states[key].restores_used == 7
+    else:
+        assert not guard.limiting and not guard.states[key].latched
+        assert guard.states[key].restores_used == 0
+        assert not [t for t in native_transport.traffic if t.op == "write"]
+
+
+@pytest.mark.parametrize("origin", ["native", "native_legacy", "display"])
+async def test_addon_all_clear_uses_cut_provenance_not_epoch(
+    guarded: SparkCoordinator, live_addon: None, native_transport: FakeSolisDevice,
+    freezer: FrozenDateTimeFactory, monkeypatch: pytest.MonkeyPatch, origin: str,
+) -> None:
+    previous = guarded.guard
+    assert previous is not None
+    key = previous.topology.connections[0].id
+    store = Store[dict[str, dict[str, object]]](guarded.hass, 1, previous.store.key)
+    native_origin = origin != "display"
+    if native_origin:
+        await cut(guarded, freezer)
+    native_epoch = previous.states[key].epoch
+    monkeypatch.setattr(guarded.control, "owned", lambda: False)
+    monkeypatch.setattr(guard_loop, "authority_owner", lambda entry: (
+        "pending_integration" if origin == "display" else "addon"))
+    # A warn-only tighten can carry a mirror epoch or None; neither is provenance.
+    epoch = 19 if origin == "display" else None
+    monkeypatch.setattr(guard_loop, "mirror_from", lambda coordinator: supply_guard.AuthorityMirror(
+        "optimise", epoch, False, False, None))
+    limit_w = previous.limits.connections[0].import_kw * 1000
+    native_transport.traffic.clear()
+    # The first tick's listener evaluation sees no grid-port state yet and resets
+    # the over-limit count, so it takes three ticks to count two in a row.
+    for _ in range(3):
+        freezer.tick(timedelta(seconds=1))
+        await evaluate_once(guarded, grid_w=limit_w + 1500)
+    assert previous.states[key].cut_kw == 0.5
+    assert previous.states[key].epoch == (native_epoch if native_origin else epoch)
+    await previous.async_stop()
+    saved = await store.async_load()
+    assert saved is not None
+    assert saved[key]["display_only"] is (not native_origin)
+    if origin == "native_legacy":
+        # An older record with no provenance is deliberately not display-only.
+        del saved[key]["display_only"]
+        await store.async_save(saved)
+
+    monkeypatch.setattr(guard_loop, "authority_owner", lambda entry: "addon")
+    guard = SupplyGuardLoop(guarded.hass, guarded.entry, guarded, previous.topology)
+    guarded.guard = guard
+    await guard.async_start()
+    for _ in range(11):
+        freezer.tick(timedelta(seconds=30))
+        await evaluate_once(guarded, grid_w=1000)
+    saved = await store.async_load()
+    assert saved is not None
+    assert saved[key]["cut_kw"] == (0.5 if native_origin else None)
+    assert not [t for t in native_transport.traffic if t.op == "write"]
+
+
+async def test_leaving_observe_unowned_retains_pre_observe_store(
+    guarded: SparkCoordinator, live_addon: None, native_transport: FakeSolisDevice,
+    freezer: FrozenDateTimeFactory, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    guard = guarded.guard
+    state = guarded.authority.state
+    assert guard is not None and state is not None
+    await cut(guarded, freezer)
+    key = guard.topology.connections[0].id
+    old = replace(guard.states[key], latched=True, restores_used=7)
+    async with guard.lock:
+        guard.states[key] = old
+        await guard._save()
+    state = guarded.authority.state
+    assert state is not None
+    assert await guarded.authority.async_save(state.model_copy(update={
+        "committed_mode": "observe",
+    }))
+    await evaluate_once(guarded, grid_w=1000)
+    assert guard.simulated and not guard.limiting
+
+    monkeypatch.setattr(guarded.control, "owned", lambda: False)
+    native_transport.traffic.clear()
+    # Missing readings change durable bookkeeping on the first unowned evaluation.
+    await guard.async_evaluate({})
+    assert not guard.simulated and guard.limiting
+    saved = await Store[dict[str, dict[str, object]]](guarded.hass, 1, guard.store.key).async_load()
+    assert saved is not None
+    assert saved[key]["cut_kw"] == old.cut_kw
+    assert saved[key]["latched"] is True and saved[key]["restores_used"] == 7
+    assert not [t for t in native_transport.traffic if t.op == "write"]
 
 
 @pytest.mark.parametrize("fence", ["observe", "unknown", "save_failed", "pending", "addon"])

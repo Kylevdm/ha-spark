@@ -69,6 +69,8 @@ class GuardState:
     last_headroom_kw: float | None = None
     last_counted_at: datetime | None = None
     restored: bool = False
+    # Only confirmed add-on display cuts may clear without a native write.
+    display_only: bool = False
 
     @property
     def limiting(self) -> bool:

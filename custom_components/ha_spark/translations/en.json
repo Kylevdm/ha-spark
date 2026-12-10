@@ -60,6 +60,10 @@
       "title": "Site grid reading missing during an export",
       "description": "The whole-site grid power reading has been missing or stale for over two minutes while a supervised export is live. The export continues within the inverter's confirmed bound; the tripwire cannot watch the site export limit until the reading returns."
     },
+    "guard_manual_cut": {
+      "title": "Supply guard is holding a charge cut",
+      "description": "The supply guard has cut the charge current on this connection. During manual control it won't raise the current again by itself. Set the charge current yourself to restore charging."
+    },
     "hold_reclaim_failed": {
       "title": "Protection hold not taken back",
       "description": "A dispatch hold handed the inverter power switch to a daytime charge window and could not turn it off again. Until it does, the battery may feed the car once the window ends. ha-spark retries every 30 seconds, and this repair clears itself once the switch reads off. To stop it now, turn the inverter power switch off."

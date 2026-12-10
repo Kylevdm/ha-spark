@@ -1203,18 +1203,25 @@ On add-on-owned sites this guard only displays; on integration-owned sites it
 cuts and restores charging through the native write boundary, using its own
 authority store. It marks a cut after 2 consecutive readings with site import
 more than 200 W above the supply limit, showing an allowance of the supply limit
-minus measured other load (never below zero), and, on the display-only path,
-clears it after 5 continuous minutes with at least 200 W of supply headroom. Native restores need
-5 continuous minutes with available charging power at least 200 W above the requested
-charge. Clearing a displayed cut on an add-on-owned site spends no restore.
+minus measured other load (never below zero). When the add-on is the confirmed owner,
+the integration clears a display-only cut after 5 continuous minutes with at least 200 W
+of supply headroom, without spending a restore. Native restores need 5 continuous minutes
+with available charging power at least 200 W above the requested charge. Unconfirmed
+ownership cannot clear a saved cut or spend the restore budget. The budget still resets at
+the start of the next household day.
 Native writes run only in Protect or Optimise, with at most 48 restores per household
 day and one latched 50% cut after 2 minutes of missing readings when supply
-headroom was already short. During manual control, restores are capped at the
-owner's latest requested charge current. These are charging safeguards, not
-the export tripwire: missing export readings never cut export.
+headroom was already short. These are charging safeguards, not the export tripwire:
+missing export readings never cut export.
+
+During manual control, restores are capped at the owner's latest requested charge current.
+If a cut is active when you start manual control, the guard won't raise that inverter's
+current on its own. Home Assistant shows a repair on the affected connection. Set the
+charge current yourself to restore charging.
 
 Guard entities are listed under [Entities](#entities). The diagnostics show cuts, restores and
-readings. In native Observe the guard displays a simulated limit without saving a cut. A new
+readings. In native Observe the guard displays a simulated limit without saving a cut, and
+clears that display after 5 continuous minutes with at least 200 W of supply headroom. A new
 active mode starts without that simulated cut. The plan never uses the live allowance.
 
 **Add-on daemon guard.** If an EV dispatch overlaps timed charging on an add-on-owned site,

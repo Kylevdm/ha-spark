@@ -93,6 +93,8 @@ async def async_entity(boundary: "NativeChargeBoundary", inverter_id: str, contr
                     if not keep:
                         boundary._restore(guard, inverter.id, previous)
                         _restore_edit(boundary, inverter.id, edit)
+                    else:
+                        guard.manual_current_edited(inverter.id)
                     if result.outcome not in ("applied", "unchanged") or target is None:
                         return result
                 assert target is not None
