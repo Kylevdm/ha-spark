@@ -61,6 +61,9 @@ class HoldRecord(_Record):
     release_refused_since: AwareDatetime | None = None
     release_refused_reason: Literal["switch_unreadable", "schedule_unverified"] | None = None
     release_refused_notified: bool = False
+    # #446: an unconfirmed request found the switch Off, which may be the owner's
+    # Off; never promoted, and the owner is told once to switch back On.
+    unowned_notified: bool = False
 
     @model_validator(mode="after")
     def validate_cause_fields(self) -> Self:

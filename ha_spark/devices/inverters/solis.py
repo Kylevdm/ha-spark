@@ -1315,14 +1315,16 @@ class SolisDevice:
                 if current == wanted.lower():
                     self._execution.release_backoff.pop(identity, None)
                     if wanted == "Off" and records and store is not None:
-                        # Confirm our existing requests by this read; never open
-                        # a new cause on a switch someone else already turned Off.
-                        # A confirmed record means the Off is ours, so a cause
-                        # that starts under it (EV during a dispatch, or the
+                        # Only a confirmed owned record makes this Off ours: then a
+                        # cause that starts under it (EV during a dispatch, or the
                         # reverse) is recorded and survives the other's release.
+                        # An unconfirmed request is never promoted by finding Off
+                        # (#446): its write may not have landed and the owner
+                        # switched Off since. It stays unconfirmed, so never released.
+                        owned = any(h.owned and h.confirmed for h in records)
                         self._save_hold_request(
-                            store, identity, intent, now, records, confirmed=True,
-                            create=any(h.confirmed for h in records),
+                            store, identity, intent, now, records, confirmed=owned,
+                            create=owned,
                         )
                     elif (
                         wanted == "On" and records and store is not None
@@ -1716,6 +1718,7 @@ class SolisDevice:
                 "confirmed": confirmed,
                 "release_refused_since": None,
                 "release_refused_reason": None,
+                **({"unowned_notified": False} if confirmed else {}),
             }) for h in existing.values())
         )
 

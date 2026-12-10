@@ -77,7 +77,9 @@ async def test_restart_reconciles_before_soc_fallback_or_plan(
     async def checked_reconcile(*args, **kwargs):
         result = await reconcile(*args, **kwargs)
         store = execution_context().authority
-        assert store.state.holds[0].confirmed
+        # #446: an Off found after a restart never promotes a request.
+        assert store.state.holds[0].confirmed is confirmed
+        assert store.state.holds[0].unowned_notified is not confirmed
         assert switch["option"] == "Off"
         paths = [call.request.url.path for call in respx.calls]
         assert paths.index("/api/states/select.solisac_power_switch") < paths.index(
@@ -390,3 +392,46 @@ async def test_refused_release_notice_failure_never_blocks(tmp_path, monkeypatch
     fresh_evidence(NOW + timedelta(minutes=6))
     await scheduler.reconcile_tick(settings, plan, NOW + timedelta(minutes=6))
     assert store.state.holds[0].release_refused_notified
+
+
+@pytest.mark.parametrize("status", [200, 500])
+@respx.mock
+async def test_unowned_off_notifies_once_and_is_never_released(
+    tmp_path, monkeypatch, observed_notices, status,
+):
+    """#446: an unconfirmed request that finds Off is told once and never written On."""
+    settings, store = episode(tmp_path, "protect", cause="dispatch", confirmed=False)
+    switch = _mock_power_switch(monkeypatch, initial="Off")
+    stale_evidence()
+    route = respx.post(f"{settings.ha_rest_url}/services/notify/test").respond(status, json=[])
+    plan = _plan(replace(_INTENT, holds=(), hold_trusted=False))
+    await scheduler.reconcile_tick(settings, plan, NOW)
+    assert route.call_count == 1
+    assert b"will not turn it back On" in route.calls[0].request.content
+    (held,) = store.state.holds
+    assert not held.confirmed and held.unowned_notified
+    restarted = AuthorityStore(settings)
+    execution_context().authority = restarted
+    fresh_evidence(NOW + timedelta(hours=1))
+    ended = _plan(replace(_INTENT, holds=(), hold_trusted=True))
+    await scheduler.reconcile_tick(settings, ended, NOW + timedelta(hours=1))
+    assert route.call_count == 1
+    assert switch["option"] == "Off"
+    assert restarted.state.holds and not restarted.state.holds[0].confirmed
+    assert observed_notices == (["hold_not_released"] if status == 200 else [])
+
+
+@respx.mock
+async def test_unowned_off_notice_failure_never_blocks(tmp_path, monkeypatch):
+    settings, store = episode(tmp_path, "protect", cause="dispatch", confirmed=False)
+    _mock_power_switch(monkeypatch, initial="Off")
+    stale_evidence()
+
+    async def broken(*args):
+        raise RuntimeError("notify down")
+
+    monkeypatch.setattr(scheduler, "send_notification", broken)
+    await scheduler.reconcile_tick(
+        settings, _plan(replace(_INTENT, holds=(), hold_trusted=False)), NOW)
+    assert store.state.holds[0].unowned_notified
+    assert not store.state.holds[0].confirmed

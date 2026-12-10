@@ -119,6 +119,7 @@ from ha_spark.authority import (
     FALLBACK_CAUSE_SOC_INTEGRITY,
     AuthorityStore,
     FallbackState,
+    HoldRecord,
     RequesterKind,
     retirement_status,
 )
@@ -1169,6 +1170,26 @@ async def _release_refused_notice(
             log.warning("Refused-release notification failed")
 
 
+async def _unowned_off_notice(
+    settings: Settings, rest: HomeAssistantRest, records: list[HoldRecord]
+) -> None:
+    """Tell the owner once per device that an Off can't be confirmed as ha-spark's (#446).
+
+    The flag is saved before this runs, so a restart doesn't repeat it. Never blocks.
+    """
+    for device in dict.fromkeys(h.device for h in records):
+        try:
+            await send_notification(
+                settings, rest, "ha-spark hold not released",
+                "A protection hold could not be confirmed as owned: the inverter "
+                "power switch already reads Off. ha-spark will not turn it back On; "
+                "switch it On yourself when the battery may discharge again.",
+                "hold_not_released",
+            )
+        except Exception:  # noqa: BLE001 - notice failure must not block protection
+            log.warning("Unowned-Off notification failed for %s", device.driver)
+
+
 def hold_reconcile_intent(
     intent: ChargeIntent, trusted_holds: tuple[tuple[datetime, datetime], ...] | None
 ) -> ChargeIntent | None:
@@ -1304,16 +1325,27 @@ async def reconcile_tick(
             # durable request whose process died between write and read-back.
             store = execution_context().authority
             if store is not None and store.state is not None:
+                # #446: an Off reading never confirms a request. The write may
+                # not have landed and the owner switched Off since; ha-spark
+                # can't tell the two apart, so it never releases that Off. The
+                # owner is told once per device to switch it back On.
+                owned_devices = {h.device for h in store.state.holds
+                                 if h.owned and h.confirmed}
                 verified = []
+                unowned: list[HoldRecord] = []
                 for record in store.state.holds:
                     try:
                         switch = await rest.get_state(record.device.power_switch)
-                        if switch.state.strip().lower() == "off" and not record.confirmed:
-                            record = record.model_copy(update={"confirmed": True})
+                        if (switch.state.strip().lower() == "off" and not record.confirmed
+                                and not record.unowned_notified
+                                and record.device not in owned_devices):
+                            record = record.model_copy(update={"unowned_notified": True})
+                            unowned.append(record)
                     except Exception:  # noqa: BLE001 - no inferred confirmation
                         pass
                     verified.append(record)
                 store.save_holds(tuple(verified))
+                await _unowned_off_notice(settings, rest, unowned)
                 if trusted_holds is None:
                     recorded = tuple(
                         (h.started_at, h.trusted_end) for h in store.state.holds

@@ -112,9 +112,15 @@ async def test_unconfirmed_record_reread_after_restart(tmp_path, mode):
     loaded = _reload(device)
     device._execution.authority = loaded
     await _reconcile(device, intent)
-    assert loaded.state.holds[0].confirmed
+    # #446: the Off may be the owner's, so finding it never confirms the request.
+    assert not loaded.state.holds[0].confirmed
     assert _options(rest) == ["Off"]
     assert loaded.state.holds[0].trusted_end > _now() - timedelta(seconds=1)
+    # Never released either: the owner switches it back On.
+    lines = await _reconcile(device, _intent())
+    assert _options(rest) == ["Off"]
+    assert loaded.state.holds
+    assert any("[SKIP]" in line and "owner" in line for line in lines)
 
 
 def test_unchanged_holds_save_is_a_no_op_even_without_known_authority(tmp_path) -> None:
@@ -149,8 +155,24 @@ async def test_already_off_switch_never_opens_a_new_owned_cause(tmp_path, mode):
     ),))
     await _reconcile(device, replace(_intent(holds=(_window(-5),)), ev_hold_active=True))
     assert [h.cause for h in store.state.holds] == ["dispatch"]
-    assert store.state.holds[0].confirmed  # our request, re-verified by read
+    assert not store.state.holds[0].confirmed  # #446: never promoted by finding Off
     assert _options(rest) == []
+
+
+@pytest.mark.parametrize("mode", ["protect", "optimise"])
+async def test_confirmed_off_still_records_a_cause_starting_under_it(tmp_path, mode):
+    """A confirmed owned Off is ours, so an EV cause starting under it is recorded."""
+    from dataclasses import replace
+
+    rest = FakeRest()
+    device = _device(rest, tmp_path, authority_mode=mode)
+    store = device._execution.authority
+    await _reconcile(device, _intent(holds=(_window(-10),)))
+    assert store.state.holds[0].confirmed
+    await _reconcile(device, replace(_intent(holds=(_window(-10),)), ev_hold_active=True))
+    assert sorted(h.cause for h in store.state.holds) == ["dispatch", "ev"]
+    assert all(h.confirmed for h in store.state.holds)
+    assert _options(rest) == ["Off"]
 
 
 @pytest.mark.parametrize("mode", ["protect", "optimise"])
