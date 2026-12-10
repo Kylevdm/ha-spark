@@ -514,10 +514,12 @@ class NativeExportWrites:
         if resident is None:
             return IntentResult(outcome="failed")
         if resident == target:
+            # A non-zero target that fails its unchanged confirm is never rewritten blind.
             if await confirm(target, lambda: self._read_export_current(inverter),
                              native_write.verify_sleep, changed=False,
                              mismatch=lambda: mismatches.add(inverter.id)):
                 return IntentResult(outcome="unchanged", written_a=EXPORT_CURRENT_A)
+            return IntentResult(outcome="unverified")
         reason = self._export_write_reason(inverter, epoch, event)
         if reason is not None:
             return IntentResult(outcome="refused", reason=reason)
