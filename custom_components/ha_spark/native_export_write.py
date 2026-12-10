@@ -31,7 +31,7 @@ from .native_export import (
     supervision_for,
 )
 from .native_power import POWER_SWITCH_REG, PowerState, decode_power
-from .native_verify import confirm
+from .native_verify import async_verified_write_locked, confirm
 from .solis_frames import Reading
 from .solis_transport import Transport, valid_words
 from .topology import Inverter, effective_limits
@@ -513,25 +513,17 @@ class NativeExportWrites:
         resident = await self._read_export_current(inverter)
         if resident is None:
             return IntentResult(outcome="failed")
-        if resident == target:
-            # A non-zero target that fails its unchanged confirm is never rewritten blind.
-            if await confirm(target, lambda: self._read_export_current(inverter),
-                             native_write.verify_sleep, changed=False,
-                             mismatch=lambda: mismatches.add(inverter.id)):
-                return IntentResult(outcome="unchanged", written_a=EXPORT_CURRENT_A)
-            return IntentResult(outcome="unverified")
-        reason = self._export_write_reason(inverter, epoch, event)
-        if reason is not None:
-            return IntentResult(outcome="refused", reason=reason)
-        result = await self.coordinator.native.transport(inverter).write(
-            EXPORT_CURRENT_REG, target, device_id=inverter.gateway_unit_id)
-        if not result.ok:
-            return IntentResult(outcome="failed")
-        verified = await confirm(
-            target, lambda: self._read_export_current(inverter), native_write.verify_sleep,
-            changed=True, mismatch=lambda: mismatches.add(inverter.id))
-        return IntentResult(outcome="applied" if verified else "unverified",
-                            written_a=EXPORT_CURRENT_A if verified else None)
+        verified = await async_verified_write_locked(
+            address=EXPORT_CURRENT_REG, unit_id=inverter.gateway_unit_id,
+            get_transport=lambda: self.coordinator.native.transport(inverter),
+            resident=resident, target=target, read=lambda: self._read_export_current(inverter),
+            recheck=lambda: self._export_write_reason(inverter, epoch, event),
+            mismatch=lambda: mismatches.add(inverter.id), sleep=native_write.verify_sleep,
+        )
+        outcome = verified.result.outcome
+        if outcome in ("applied", "unchanged"):
+            return IntentResult(outcome=outcome, written_a=EXPORT_CURRENT_A)
+        return verified.result
 
     async def _cleanup_locked(self, inverter: Inverter, slots: "NativeSlots",
                               now: datetime, *, zero_slots: bool = False) -> IntentResult:

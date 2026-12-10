@@ -13,6 +13,7 @@ from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClien
 from custom_components.ha_spark import native_write
 from custom_components.ha_spark.commands import ChargeCurrentLimit, ChargeWindow, Command
 from custom_components.ha_spark.coordinator import SparkCoordinator
+from custom_components.ha_spark.solis_transport import ReadResult
 from tests_ha.fake_solis import FakeSolisDevice, WriteFault
 from tests_ha.test_native_device import native_entry
 from tests_ha.test_native_entities import settled
@@ -77,11 +78,15 @@ async def test_current_result(
 ) -> None:
     if fault:
         native_transport.inject_write_fault(WriteFault(fault, delay_calls=2), address=43141)
+    if expected == "unverified":
+        writer.writes.written_a["inv1"] = 10
     result = await writer._async_dispatch_command(command(writer))
     assert result.outcome == expected
     assert result.intents[0].outcome == expected
     assert result.intents[0].written_a == (20.9 if expected in ("applied", "unverified") else None)
     assert all(t.address == 43141 for t in native_transport.traffic if t.op == "write")
+    if expected == "unverified":
+        assert "inv1" not in writer.writes.written_a
     if expected == "applied":
         result = await writer._async_dispatch_command(command(writer))
         assert result.outcome == "unchanged"
@@ -233,6 +238,43 @@ async def test_zero_confirmation_and_one_probe_on_mismatch(
     reads = [t for t in native_transport.traffic if t.op == "read" and t.address == 43141]
     assert len(reads) == (3 if spurious else 4)
     assert sum(t.address == 35000 for t in native_transport.traffic) == 7
+
+
+async def test_failed_unchanged_current_confirm_forgets_current_without_writing(
+    writer: SparkCoordinator, native_transport: FakeSolisDevice, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    writer.writes.written_a["inv1"] = 10
+    read_holding = native_transport.read_holding
+
+    async def read(address: int, count: int, *, device_id: int = 1) -> ReadResult:
+        result = await read_holding(address, count, device_id=device_id)
+        if address == 43141:
+            native_transport.set_holding(43141, [90])
+        return result
+
+    monkeypatch.setattr(native_transport, "read_holding", read)
+    result = await writer._async_dispatch_command(command(writer, 10))
+    assert (result.intents[0].outcome, result.intents[0].written_a) == ("unverified", None)
+    assert "inv1" not in writer.writes.written_a
+    assert not [t for t in native_transport.traffic if t.op == "write"]
+
+
+async def test_guard_zero_current_writes_even_if_take_back_fails(
+    writer: SparkCoordinator, native_transport: FakeSolisDevice, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state = writer.authority.state
+    guard = writer.guard
+    assert state is not None and guard is not None
+    take_back = AsyncMock(return_value=False)
+    monkeypatch.setattr(writer.holds, "async_take_back_locked", take_back)
+    async with guard.lock:
+        result = await writer.writes.async_guard_locked({"inv1": 0}, epoch=state.epoch,
+                                                        lower_only=True)
+    take_back.assert_awaited_once()
+    assert (result.outcome, result.written_a) == ("applied", 0)
+    assert [(t.address, t.payload) for t in native_transport.traffic if t.op == "write"] == [
+        (43141, (0,)),
+    ]
 
 
 async def test_caching_after_mismatch_fences_next_write(

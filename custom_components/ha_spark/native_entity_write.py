@@ -9,9 +9,9 @@ from math import isfinite
 from typing import TYPE_CHECKING
 
 from . import native_write
-from .commands import ChargeCurrentLimit, IntentResult
+from .commands import ChargeCurrentLimit, IntentResult, WriteReason
 from .native_slots import NativeSlots
-from .native_verify import confirm
+from .native_verify import async_verified_write_locked
 from .solis_transport import valid_words
 from .topology import Inverter
 
@@ -135,30 +135,26 @@ async def words(boundary: "NativeChargeBoundary", inverter: Inverter, epoch: int
     resident = await read()
     if resident is None:
         return IntentResult(outcome="failed")
-    changed = resident != target
     # Every discharge-half zero carries the sustained-zero rule (W9-3).
     sustained = address == 43143 and not any(target[4:])
-    if not changed:
-        if await confirm(target, read, native_write.verify_sleep, changed=False,
-                         mismatch=mismatch, sustained=sustained):
-            publish(boundary, inverter, address, target)
-            return IntentResult(outcome="unchanged")
-        if any(target):
-            return IntentResult(outcome="unverified")
-    reason = boundary._refusal(inverter, epoch, native_write.EntityPolicy(control))
-    if reason:
-        return IntentResult(outcome="refused", reason=reason)
-    if (control == "charge" and not boundary.coordinator.soc.increases_allowed(inverter.bank_id)
-            and not boundary._owner_soc_override(inverter.id)):
-        return IntentResult(outcome="refused", reason="untrusted_soc")
-    result = await transport.write(address, target, device_id=inverter.gateway_unit_id)
-    if not result.ok:
-        return IntentResult(outcome="failed")
-    verified = await confirm(target, read, native_write.verify_sleep, changed=True,
-                             mismatch=mismatch, sustained=sustained)
-    if verified:
+
+    def recheck() -> WriteReason | None:
+        reason = boundary._refusal(inverter, epoch, native_write.EntityPolicy(control))
+        if reason:
+            return reason
+        if (control == "charge" and not boundary.coordinator.soc.increases_allowed(inverter.bank_id)
+                and not boundary._owner_soc_override(inverter.id)):
+            return "untrusted_soc"
+        return None
+
+    verified = await async_verified_write_locked(
+        address=address, unit_id=inverter.gateway_unit_id, get_transport=lambda: transport,
+        resident=resident, target=target, read=read, recheck=recheck, mismatch=mismatch,
+        sleep=native_write.verify_sleep, sustained=sustained,
+    )
+    if verified.result.outcome in ("applied", "unchanged"):
         publish(boundary, inverter, address, target)
-    return IntentResult(outcome="applied" if verified else "unverified")
+    return verified.result
 
 
 def publish(boundary: "NativeChargeBoundary", inverter: Inverter,

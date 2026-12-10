@@ -5,8 +5,12 @@ from typing import Any
 import pytest
 from freezegun.api import FrozenDateTimeFactory
 
-from custom_components.ha_spark.commands import Command
+from custom_components.ha_spark.commands import Command, WriteReason
 from custom_components.ha_spark.coordinator import SparkCoordinator
+from custom_components.ha_spark.native_export_write import SLOT1_REG, SLOT2_REG
+from custom_components.ha_spark.native_slots import NativeSlots
+from custom_components.ha_spark.native_write import Policy
+from custom_components.ha_spark.topology import Inverter
 from tests_ha.fake_solis import FakeSolisDevice, WriteFault
 from tests_ha.test_native_write import hass_config_dir, hass_storage  # noqa: F401
 from tests_ha.test_native_write import writer as current_writer
@@ -32,6 +36,65 @@ def window(c: SparkCoordinator, **changes: Any) -> Command:
 def writes(fake: FakeSolisDevice) -> list[tuple[int, tuple[int, ...]]]:
     return [(t.address, t.payload) for t in fake.traffic
             if t.op == "write" and isinstance(t.payload, tuple)]
+
+
+@pytest.mark.parametrize("take_back_ok", [False, True])
+async def test_slot_2_marks_attempt_before_take_back_and_rechecks_after_success(
+    writer: SparkCoordinator, native_transport: FakeSolisDevice, monkeypatch: pytest.MonkeyPatch,
+    take_back_ok: bool,
+) -> None:
+    guard = writer.guard
+    state = writer.authority.state
+    assert guard is not None and state is not None
+    block = NativeSlots(writer.writes, writer.native.inverters["inv1"], state.epoch, set())
+    native_transport.set_holding(SLOT2_REG, [1] * 8)
+    checks: list[str] = []
+
+    def refusal(inverter: Inverter, epoch: int, policy: Policy) -> WriteReason | None:
+        checks.append("refusal")
+        return "stale_epoch" if "take_back" in checks else None
+
+    async def take_back(inverter: Inverter, mismatches: set[str]) -> bool:
+        assert checks == ["refusal"]
+        assert block.write_attempted
+        checks.append("take_back")
+        return take_back_ok
+
+    monkeypatch.setattr(writer.writes, "_refusal", refusal)
+    monkeypatch.setattr(writer.holds, "async_take_back_locked", take_back)
+    async with guard.lock, writer.native.lock:
+        result = await block.block(SLOT2_REG, [0] * 8)
+    assert block.write_attempted
+    assert writes(native_transport) == []
+    if take_back_ok:
+        assert checks == ["refusal", "take_back", "refusal"]
+        assert (result.outcome, result.reason) == ("refused", "stale_epoch")
+    else:
+        assert checks == ["refusal", "take_back"]
+        assert (result.outcome, result.reason) == ("failed", None)
+
+
+@pytest.mark.parametrize("outcome", ["unchanged", "applied", "unverified"])
+async def test_slot_1_tracks_confirmed_zero_discharge_half(
+    writer: SparkCoordinator, native_transport: FakeSolisDevice, outcome: str,
+) -> None:
+    guard = writer.guard
+    state = writer.authority.state
+    assert guard is not None and state is not None
+    block = NativeSlots(writer.writes, writer.native.inverters["inv1"], state.epoch, set())
+    target = [23, 30, 5, 30, 0, 0, 0, 0]
+    block.zero_half_confirmed = outcome == "unverified"
+    if outcome == "unchanged":
+        native_transport.set_holding(SLOT1_REG, target)
+    elif outcome == "unverified":
+        native_transport.inject_write_fault(WriteFault("silent_noop"), address=SLOT1_REG)
+    async with guard.lock, writer.native.lock:
+        result = await block.block(SLOT1_REG, target)
+    assert result.outcome == outcome
+    assert block.zero_half_confirmed is (outcome != "unverified")
+    assert writes(native_transport) == ([] if outcome == "unchanged" else [
+        (SLOT1_REG, tuple(target)),
+    ])
 
 
 async def test_window_block_current_and_steady_state(

@@ -42,7 +42,7 @@ from .native_export import (
     event_from_raw,
     fixed_export_refusal,
 )
-from .native_verify import confirm
+from .native_verify import async_verified_write_locked
 from .solis_frames import Reading
 from .solis_transport import Transport, valid_words
 from .topology import Inverter, effective_limits, validate_topology
@@ -808,41 +808,37 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
         def mismatch() -> None:
             mismatches.add(inverter.id)
 
-        changed = resident != target
-        if not changed and target == 0:
-            # A transient zero must not skip the correcting write.
-            changed = not await confirm([target], read, verify_sleep, changed=False,
-                                        mismatch=mismatch)
-            if not changed:
-                self.written_a[inverter.id] = current
-                self.written_at[inverter.id] = dt_util.utcnow()
-                self.written_connection[inverter.id] = transport.connection_epoch
-                return IntentResult(outcome="unchanged", written_a=current)
-        if changed and target == 0:
+        async def prepare() -> IntentResult | None:
             # Zero current ends a handed-over window's charging: the switch goes Off first.
             # A supply-guard cut still proceeds; a plan's zero waits for the Off.
             if (not await self.coordinator.holds.async_take_back_locked(inverter, mismatches)
                     and policy is not WritePolicy.GUARD):
                 return IntentResult(outcome="failed")
-        if changed:
-            # Every await above may have revoked authority or changed limits.
-            # No await sits between this recheck and the write.
+            return None
+
+        def recheck() -> WriteReason | None:
             reason = self._refusal(inverter, epoch, policy)
             if reason is not None:
-                return IntentResult(outcome="refused", reason=reason)
+                return reason
             if untrusted():
-                return IntentResult(outcome="refused", reason="untrusted_soc")
+                return "untrusted_soc"
             self.written_a.pop(inverter.id, None)
-            result = await transport.write(
-                CHARGE_CURRENT_REG, [target], device_id=inverter.gateway_unit_id)
-            if not result.ok:
-                return IntentResult(outcome="failed")
-        verified = await confirm([target], read, verify_sleep, changed=changed, mismatch=mismatch)
-        if not verified:
+            return None
+
+        verified = await async_verified_write_locked(
+            address=CHARGE_CURRENT_REG, unit_id=inverter.gateway_unit_id,
+            get_transport=lambda: transport, resident=[resident], target=[target], read=read,
+            recheck=recheck, mismatch=mismatch, sleep=verify_sleep,
+            prepare=prepare if target == 0 else None,
+        )
+        outcome = verified.result.outcome
+        if outcome in ("unchanged", "applied"):
+            self.written_a[inverter.id] = current
+            self.written_at[inverter.id] = dt_util.utcnow()
+            self.written_connection[inverter.id] = transport.connection_epoch
+            return IntentResult(outcome=outcome, written_a=current)
+        if outcome == "unverified":
             self.written_a.pop(inverter.id, None)
             mismatches.add(inverter.id)
-            return IntentResult(outcome="unverified", written_a=current if changed else None)
-        self.written_a[inverter.id] = current
-        self.written_at[inverter.id] = dt_util.utcnow()
-        self.written_connection[inverter.id] = transport.connection_epoch
-        return IntentResult(outcome="applied" if changed else "unchanged", written_a=current)
+            return IntentResult(outcome=outcome, written_a=current if verified.wrote else None)
+        return verified.result

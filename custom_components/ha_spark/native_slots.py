@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 from . import native_write
 from .commands import ChargeCurrentLimit, ChargeWindow, IntentResult, WriteReason
 from .native_export_write import SLOT1_REG, SLOT2_REG, SLOT3_REG
-from .native_verify import confirm
+from .native_verify import async_verified_write_locked, confirm
 from .solis_transport import valid_words
 from .topology import Inverter
 
@@ -88,42 +88,47 @@ class NativeSlots:
         async def read() -> list[int] | None:
             return await self.read(address)
 
-        if resident == target:
-            if await confirm(target, read, native_write.verify_sleep,
-                             changed=False, mismatch=self.mismatch, sustained=sustained):
-                if address == SLOT1_REG:
-                    self.zero_half_confirmed = sustained
-                return IntentResult(outcome="unchanged")
-            if any(target):
-                return IntentResult(outcome="unverified")
-        if self.soc_required and self.soc_untrusted():
-            return IntentResult(outcome="refused", reason="untrusted_soc")
-        reason = self.boundary._refusal(self.inverter, self.epoch, self.policy())
-        if reason is None and address == SLOT1_REG and any(target[4:]):
-            reason = self.discharge_check() if self.discharge_check is not None else "mode"
-        if reason is None and address == SLOT2_REG and any(target[:4]):
-            reason = self.charge_check() if self.charge_check is not None else "mode"
-        if reason is not None:
-            return IntentResult(outcome="refused", reason=reason)
-        self.write_attempted = True
-        if address == SLOT2_REG:
+        def boundary_refusal() -> WriteReason | None:
+            return self.boundary._refusal(self.inverter, self.epoch, self.policy())
+
+        def gate() -> WriteReason | None:
+            if self.soc_required and self.soc_untrusted():
+                return "untrusted_soc"
+            reason = boundary_refusal()
+            if reason is None and address == SLOT1_REG and any(target[4:]):
+                reason = self.discharge_check() if self.discharge_check is not None else "mode"
+            if reason is None and address == SLOT2_REG and any(target[:4]):
+                reason = self.charge_check() if self.charge_check is not None else "mode"
+            if reason is None:
+                self.write_attempted = True
+            return reason
+
+        async def prepare() -> IntentResult | None:
+            reason = gate()
+            if reason is not None:
+                return IntentResult(outcome="refused", reason=reason)
             # A handed-over switch goes Off before the window standing in for it changes;
             # while that Off fails and a hold is wanted, the window stays.
             if not await self.boundary.coordinator.holds.async_take_back_locked(
                     self.inverter, self.mismatches):
                 return IntentResult(outcome="failed")
-            reason = self.boundary._refusal(self.inverter, self.epoch, self.policy())
-            if reason is not None:
-                return IntentResult(outcome="refused", reason=reason)
-        result = await self.boundary.coordinator.native.transport(self.inverter).write(
-            address, target, device_id=self.inverter.gateway_unit_id)
-        if not result.ok:
-            return IntentResult(outcome="failed")
-        verified = await confirm(target, read, native_write.verify_sleep,
-                                 changed=True, mismatch=self.mismatch, sustained=sustained)
+            return None
+
+        slot2 = address == SLOT2_REG
+        verified = await async_verified_write_locked(
+            address=address, unit_id=self.inverter.gateway_unit_id,
+            get_transport=lambda: self.boundary.coordinator.native.transport(self.inverter),
+            resident=resident, target=target, read=read,
+            recheck=boundary_refusal if slot2 else gate, prepare=prepare if slot2 else None,
+            mismatch=self.mismatch, sleep=native_write.verify_sleep, sustained=sustained,
+        )
+        outcome = verified.result.outcome
         if address == SLOT1_REG:
-            self.zero_half_confirmed = verified and sustained
-        return IntentResult(outcome="applied" if verified else "unverified")
+            if outcome in ("unchanged", "applied"):
+                self.zero_half_confirmed = sustained
+            elif outcome == "unverified" and verified.wrote:
+                self.zero_half_confirmed = False
+        return verified.result
 
     async def clear_discharge(self) -> IntentResult:
         """Zero the discharge half, keeping the charge half from a trusted read."""
