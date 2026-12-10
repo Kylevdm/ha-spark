@@ -133,7 +133,7 @@ from ha_spark.energy.solar_source import (
     save_solar_source_kind,
 )
 from ha_spark.energy.stats import Resolution, range_bounds, summarise
-from ha_spark.energy.topology_record import for_site, load_topology_record
+from ha_spark.energy.topology_record import TOPOLOGY_SAVE_FAILED, for_site, load_topology_record
 from ha_spark.ha.rest import HomeAssistantRest
 from ha_spark.integration_discovery import IntegrationDiscovery
 from ha_spark.logging import get_logger
@@ -1751,6 +1751,13 @@ def _integration_app(state: AppState, integration: IntegrationDiscovery) -> Fast
                     if (v4.owner == "pending_integration" and not native
                             or v4.owner == "pending_addon" and native):
                         return invalid
+                # Pairing and handover must not proceed on an unsaved topology.
+                topology, changed = accept_topology(
+                    state.settings, previous.topology, payload.get("topology"),
+                )
+                if topology.reason == TOPOLOGY_SAVE_FAILED:
+                    log.warning("Refusing heartbeat: topology save failed")
+                    return invalid
                 if paired_site is None and not save_pairing(state.settings, snapshot.site_id):
                     return invalid
                 if pending and store.can_handover(v4.owner):
@@ -1763,11 +1770,11 @@ def _integration_app(state: AppState, integration: IntegrationDiscovery) -> Fast
             # Missing v2 is a field-local schema violation, never a legacy fallback.
             raw = payload.get("solar_forecast", {}) if version >= 2 else None
             parsed = parse_native_forecast(raw, received_at=now)
-            previous = state.integration_link
-            topology, changed = accept_topology(
-                state.settings, previous.topology,
-                payload.get("topology") if version >= 3 else None,
-            )
+            if version < 4:
+                topology, changed = accept_topology(
+                    state.settings, previous.topology,
+                    payload.get("topology") if version >= 3 else None,
+                )
             readings, readings_reason = parse_major_loads(
                 payload.get("major_loads") if version >= 3 else None, topology,
             )
