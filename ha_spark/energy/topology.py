@@ -271,7 +271,7 @@ class InverterLimits(FrozenModel):
 class InverterAllocation(FrozenModel):
     """One inverter's share of its bank's charging current.
 
-    ``charge_a`` is a whole-driver-step setpoint, never above the inverter's own
+    ``charge_a`` is a rounded-down setpoint, never above the inverter's own
     effective limit; ``None`` is a driver with no settable charge rate.
     """
 
@@ -388,10 +388,12 @@ def charge_setpoint_a(
     caps = driver_capabilities(inverter.driver_kind)
     if caps.setpoint_step_a is None:
         return None
+    # The native bus carries tenths (62.5 A is word 625); the legacy overlay does not.
+    step = 0.1 if inverter.transport == "native" else caps.setpoint_step_a
     ceiling = min(limits.charge_a, inverter.charge_limit_a) if inverter.confirmed else 0
     if caps.charge_ceiling_a is not None:
         ceiling = min(ceiling, caps.charge_ceiling_a)
-    return setpoint_a(requested_a, ceiling, caps.setpoint_step_a)
+    return setpoint_a(requested_a, ceiling, step)
 
 
 def split_bank_allocation(
@@ -399,11 +401,11 @@ def split_bank_allocation(
 ) -> tuple[InverterAllocation, ...]:
     """Divide a bank's charging current across its inverters, in topology order.
 
-    Shares are proportional to the inverters' effective charge limits, then
-    rounded down to each driver's setpoint step and capped at its own limit, so
-    they never sum above ``bank_a``. A driver with no settable charge rate gets
-    ``None``: no charge command exists for it. A bank whose inverters together
-    have no effective limit splits nothing.
+    Shares are proportional to the inverters' effective charge limits, capped
+    at each inverter's limit and rounded down to tenths for native inverters or
+    to the driver's step for legacy inverters, so they never sum above ``bank_a``.
+    A driver with no settable charge rate gets ``None``: no charge command exists
+    for it. A bank whose inverters together have no effective limit splits nothing.
     """
     if not isfinite(bank_a) or bank_a < 0:
         raise ValueError("invalid_allocation_input")
