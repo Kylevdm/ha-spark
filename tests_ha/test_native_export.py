@@ -1052,8 +1052,13 @@ async def test_a_failed_cleanup_is_logged_only_against_an_uncleared_record(
     assert state is not None
     assert (state.export_records[0].state == "cleared") is cleared
     if cleared:
-        # Acknowledged rows are pruned once their event has ended.
-        await writer.authority.async_save(state.model_copy(update={"export_transitions": ()}))
+        # Acknowledged rows are pruned once their event has ended. Under the
+        # control lock, from fresh state, so the expiry tick can't resave old rows.
+        async with writer.control.lock:
+            current = writer.authority.state
+            assert current is not None
+            await writer.authority.async_save(
+                current.model_copy(update={"export_transitions": ()}))
     allow_export(writer, monkeypatch, native_transport)
     if path == "apply":
         result = await writer._async_dispatch_command(apply_command(writer, none, sequence=4))
