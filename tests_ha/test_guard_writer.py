@@ -10,8 +10,12 @@ import pytest
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
+from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
-from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
+from pytest_homeassistant_custom_component.test_util.aiohttp import (
+    AiohttpClientMocker,
+    AiohttpClientMockResponse,
+)
 
 from custom_components.ha_spark import native_write
 from custom_components.ha_spark.commands import ChargeCurrentLimit, IntentResult
@@ -23,6 +27,8 @@ from tests_ha import test_native_device
 from tests_ha.fake_solis import FakeSolisDevice, WriteFault
 from tests_ha.test_native_write import hass_config_dir, hass_storage  # noqa: F401
 from tests_ha.test_native_write import writer as writer_fixture
+from tests_ha.test_ownership import peer_body
+from tests_ha.test_polling import URL
 from tests_ha.test_topology_flow import STORED_TOPOLOGY
 
 writer = writer_fixture
@@ -340,20 +346,45 @@ async def test_epoch_changes_while_manual_start_reads_residents(
         assert guard.last_requested_a == {"inv1": 30}
 
 
+@pytest.fixture
+def live_addon(guarded: SparkCoordinator, aioclient_mock: AiohttpClientMocker) -> None:
+    """Answer each heartbeat with a current loop tick, so a long run keeps the add-on live."""
+    guard = guarded.guard
+    assert guard is not None
+    body = peer_body(active="retired")
+    body["legacy_overlay"] = {i.id: False for i in guard.topology.inverters}
+
+    async def reply(method: str, url: Any, data: Any) -> AiohttpClientMockResponse:
+        return AiohttpClientMockResponse(
+            method, url, json=body | {"loop_tick": dt_util.utcnow().isoformat()})
+
+    aioclient_mock.clear_requests()
+    aioclient_mock.post(URL, side_effect=reply)
+
+
 async def evaluate_once(
     coordinator: SparkCoordinator, *, grid_w: float, second_grid_w: float | None = None,
 ) -> None:
-    """Drive a fresh report without publishing an HA event that queues a replay."""
+    """Drive one fresh report, mirrored into HA state so timer evaluations agree."""
     guard = coordinator.guard
     assert guard is not None
     now = datetime.now(UTC)
     readings: dict[str, tuple[float | None, datetime | None]] = {"sensor.grid": (grid_w, now)}
-    power = Reading(now, (0,) * 20 + (2000,), 0)
-    coordinator.native.readings["inv1"]["input_33132"] = power
     if second_grid_w is not None:
         readings["sensor.grid2"] = (second_grid_w, now)
-        coordinator.native.readings["inv2"]["input_33132"] = power
+    for inv in guard.topology.inverters:
+        # Keep the device's status word and give a poll the same 2 kW frame.
+        transport = coordinator.native.transport(inv)
+        assert isinstance(transport, FakeSolisDevice)
+        words = (transport.input.get(33132, 0),) + (0,) * 19 + (2000,)
+        transport.set_input(33132, words)
+        coordinator.native.readings[inv.id]["input_33132"] = Reading(
+            now, words, transport.connection_epoch)
     await guard.async_evaluate(readings)
+    # Publish afterwards, so this call (not a listener's) makes the tick's decision.
+    for entity_id, (value, _) in readings.items():
+        coordinator.hass.states.async_set(entity_id, str(value), {"unit_of_measurement": "W"})
+    await coordinator.hass.async_block_till_done(wait_background_tasks=True)
 
 
 async def test_refused_new_epoch_request_cannot_restore_old_target(
@@ -402,7 +433,7 @@ async def test_refused_restore_retains_ceiling(
 
 @pytest.mark.parametrize("already_at_target", [False, True])
 async def test_lower_only_replay_must_verify_restore_target(
-    guarded: SparkCoordinator, native_transport: FakeSolisDevice,
+    guarded: SparkCoordinator, live_addon: None, native_transport: FakeSolisDevice,
     freezer: FrozenDateTimeFactory, monkeypatch: pytest.MonkeyPatch, already_at_target: bool,
 ) -> None:
     guard = guarded.guard
@@ -421,9 +452,16 @@ async def test_lower_only_replay_must_verify_restore_target(
 
     # Refuse the first restore, then refuse each cut replay as headroom builds again.
     native_transport.set_input(33132, [0])
-    for _ in range(21):
+    for _ in range(40):
         freezer.tick(timedelta(seconds=30))
         await evaluate_once(guarded, grid_w=1000)
+        held = guard.states[connection]
+        # Stop one tick before the second restore is due.
+        if (held.restored and held.headroom_since is not None
+                and datetime.now(UTC) - held.headroom_since >= timedelta(seconds=270)):
+            break
+    else:
+        pytest.fail("headroom never built again after the refused restore")
     assert guard.states[connection].restored and guard.states[connection].latched
     assert guard.states[connection].restores_used == 0
     assert guard.states[connection].cut_kw == old_cut
@@ -441,7 +479,9 @@ async def test_lower_only_replay_must_verify_restore_target(
     native_transport.set_input(33132, [32])
     freezer.tick(timedelta(seconds=30))
     await evaluate_once(guarded, grid_w=1000)
-    assert len(replays) == 1 and replays[0]["lower_only"] and replays[0]["require_target"]
+    # The restore is lower-only and verified; later calls only replay the retained cut.
+    assert replays[0]["lower_only"] and replays[0]["require_target"]
+    assert all(r["lower_only"] and not r["require_target"] for r in replays[1:])
     assert native_transport.holding[43141] == (400 if already_at_target else 189)
     expected_cut = None if already_at_target else old_cut
     assert guard.states[connection].cut_kw == expected_cut
@@ -459,7 +499,7 @@ async def test_lower_only_replay_must_verify_restore_target(
 @pytest.mark.parametrize("guarded", ["two_connections"], indirect=True)
 @pytest.mark.parametrize("write_outcome", ["failed", "cancelled", "raises", "applied"])
 async def test_restore_persists_cut_until_verified(
-    guarded: SparkCoordinator, native_transport: FakeSolisDevice,
+    guarded: SparkCoordinator, live_addon: None, native_transport: FakeSolisDevice,
     freezer: FrozenDateTimeFactory, monkeypatch: pytest.MonkeyPatch, write_outcome: str,
 ) -> None:
     guard = guarded.guard
