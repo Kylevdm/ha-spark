@@ -77,7 +77,10 @@ def test_cli_manual_and_resume_submit_once_with_seen_epoch(tmp_path, monkeypatch
     replies = [Reply(authority={"epoch": 4})]
     if target == "manual":
         args.append("--yes")
-        replies.append(Reply(manual_preview={"duration": "one_hour", "local_time": None}))
+        replies.append(Reply(manual_preview={
+            "duration": "one_hour", "deadline": "2026-01-16T13:00:00Z", "local_time": None,
+            "local_date": None, "day": None, "zone": None, "reason": None,
+        }))
     replies.append(Reply(error="pending"))
     submit = AsyncMock(side_effect=replies)
     monkeypatch.setattr(cli, "submit_socket", submit)

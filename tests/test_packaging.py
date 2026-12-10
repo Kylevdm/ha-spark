@@ -14,12 +14,14 @@ import ast
 import json
 import os
 import tomllib
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
 import yaml
 
 from ha_spark.api.contract import API_VERSION, SUPPORTED_API_VERSIONS
+from ha_spark.api.static_assets import MANIFEST, packaged_assets
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ADDON_DIR = "ha_spark_addon"
@@ -142,6 +144,14 @@ def test_wheel_still_packages_only_the_addon_package() -> None:
     pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text("utf-8"))
     wheel = pyproject["tool"]["hatch"]["build"]["targets"]["wheel"]
     assert wheel["packages"] == ["ha_spark"]
+
+
+def test_packaged_ingress_assets_match_manifest_hashes() -> None:
+    assets = packaged_assets()
+    manifest = assets.pop(MANIFEST).decode()
+    assert manifest == "".join(
+        f"{sha256(data).hexdigest()}  {name}\n" for name, data in sorted(assets.items())
+    )
 
 
 def test_manifest_stays_a_bare_custom_integration() -> None:

@@ -1,5 +1,5 @@
 import {html, useEffect, useRef, useState} from "./vendor/htm-3.1.1-preact-standalone.module.js";
-import {formatDate, formatDateTime} from "./dates.js";
+import {formatDate, formatDateTime, utcToHousehold} from "./dates.js";
 import {fallbackSentence, headerStatus, modeWord, transitionSentence} from "./header.js";
 
 const TARGETS = ["observe", "protect", "optimise"];
@@ -11,8 +11,9 @@ const CONFIRM_MODE = {
         + "Before enabling, disable any pre-existing automations or manual schedules that write "
         + "the same devices.",
 };
+const MORNING = "until_tomorrow";
 const MANUAL_DURATIONS = {
-    one_hour: "One hour", until_tomorrow: "Until tomorrow", until_resumed: "Until resumed",
+    one_hour: "One hour", [MORNING]: "Until the morning time", until_resumed: "Until resumed",
 };
 const MANUAL_REASONS = {
     integration_update_required: "Update the Home Assistant integration to preview this end time.",
@@ -162,7 +163,9 @@ function StatusDeck({view, readOnly, disabled, arm, end, dates, startManual, cho
                 <li class="mode-timeline-current"><strong>You took control</strong></li>
                 <li class="mode-timeline-current"><strong>Now</strong><span>The inverter is yours.
                     Battery-to-car protection ${manual.keep_protection ? "stays on" : "is off"} during the session.</span></li>
-                <li><strong>${manual.deadline ? when(manual.deadline, dates) : "Until you resume"}</strong>
+                <li><strong>${manual.deadline
+                    ? when(utcToHousehold(manual.deadline, dates?.timeZone), dates)
+                    : "Until you resume"}</strong>
                     <span>Returns to ${modeWord(manual.return_to)}</span></li>
             </ol>
             ${manual.override_soc_trust ? html`<p>Charge edits are allowed while SoC is untrusted.</p>` : null}
@@ -245,17 +248,10 @@ function manualEnd(preview) {
     return `${preview.local_time} ${preview.day}`;
 }
 
-function ManualSheet({draft, dates, disabled, submit, cancel}) {
-    const dialog = useRef(null);
-    const [choice, setChoice] = useState({duration: "until_tomorrow"});
+function useManualPreview(choice) {
     const [result, setResult] = useState(null);
-    const [keepProtection, setKeepProtection] = useState(true);
     useEffect(() => {
-        const modal = dialog.current;
-        modal.showModal();
-        return () => modal.close();
-    }, []);
-    useEffect(() => {
+        if (!choice) return;
         const controller = new AbortController();
         async function load() {
             try {
@@ -263,7 +259,7 @@ function ManualSheet({draft, dates, disabled, submit, cancel}) {
                     {cache: "no-store", signal: controller.signal});
                 if (!response.ok) throw new Error("preview unavailable");
                 const preview = await response.json();
-                if (preview.duration !== choice.duration || (choice.duration === "until_tomorrow"
+                if (preview.duration !== choice.duration || (choice.duration === MORNING
                     && !preview.reason && (!preview.local_time || !preview.day
                         || !Number.isFinite(Date.parse(preview.deadline))))) throw new Error("invalid preview");
                 if (!controller.signal.aborted) setResult({choice, preview});
@@ -275,7 +271,24 @@ function ManualSheet({draft, dates, disabled, submit, cancel}) {
         return () => controller.abort();
     }, [choice]);
 
-    const current = result?.choice === choice ? result : null;
+    return result?.choice === choice ? result : null;
+}
+
+function ManualSheet({draft, dates, disabled, submit, cancel}) {
+    const dialog = useRef(null);
+    const [choice, setChoice] = useState({duration: MORNING});
+    const [morningChoice, setMorningChoice] = useState(choice);
+    const [keepProtection, setKeepProtection] = useState(true);
+    useEffect(() => {
+        const modal = dialog.current;
+        modal.showModal();
+        return () => modal.close();
+    }, []);
+    // The morning label needs its own read, even when the owner chooses another duration.
+    const morning = useManualPreview(morningChoice);
+    const other = useManualPreview(choice.duration === MORNING ? null : choice);
+    const current = choice.duration === MORNING ? morning : other;
+    const morningEnd = morning?.preview && !morning.preview.reason ? manualEnd(morning.preview) : null;
     const preview = current?.preview;
     const ready = preview && !preview.reason;
     const end = ready ? manualEnd(preview) : null;
@@ -284,12 +297,17 @@ function ManualSheet({draft, dates, disabled, submit, cancel}) {
     const label = !ready ? "Take control" : choice.old ? `Confirm new end: ${end}`
         : end ? `Take control until ${end}` : "Take control for one hour";
 
+    function select(next) {
+        setChoice(next);
+        if (next.duration === MORNING) setMorningChoice(next);
+    }
+
     async function confirm() {
         if (disabled || !ready) return;
         const body = {...draft.body, duration: preview.duration, keep_protection: keepProtection};
-        if (preview.duration === "until_tomorrow") body.expected_deadline = preview.deadline;
+        if (preview.duration === MORNING) body.expected_deadline = preview.deadline;
         const changed = await submit({...draft, body});
-        if (changed) setChoice({...choice, old: preview});
+        if (changed) select({...choice, old: preview});
         else if (changed === false) cancel();
     }
 
@@ -304,8 +322,8 @@ function ManualSheet({draft, dates, disabled, submit, cancel}) {
         <div class="mode-duration" role="group" aria-label="Duration">
             ${Object.entries(MANUAL_DURATIONS).map(([duration, name]) => html`<button key=${duration}
                 type="button" aria-pressed=${choice.duration === duration} disabled=${disabled}
-                onClick=${() => setChoice({duration, old: duration === choice.duration ? choice.old : null})}>
-                ${duration === "until_tomorrow" && preview?.duration === duration && end ? `Until ${end}` : name}
+                onClick=${() => select({duration, old: duration === choice.duration ? choice.old : null})}>
+                ${duration === MORNING && morningEnd ? `Until ${morningEnd}` : name}
             </button>`)}
         </div>
         <ol class="mode-timeline">
@@ -329,21 +347,31 @@ function ManualSheet({draft, dates, disabled, submit, cancel}) {
 }
 
 function modeReply(response, body) {
-    if (response.status === 409) return {text: "Conflict: " + body.error
-        + ". Status reloaded. Review it and click again; nothing is retried automatically."};
-    if (response.status === 504) return {text: "Request queued; the outcome is not yet known. Reloading status."};
+    if (response.status === 409) return {
+        text: `Conflict: ${body.error}. Nothing is retried automatically.`,
+        reloadedText: `Conflict: ${body.error}. Status reloaded. Review it and click again; nothing is retried automatically.`,
+    };
+    if (response.status === 504) return {
+        text: "Request queued; the outcome is not yet known.",
+        reloadedText: "Request queued; the outcome is not yet known. Reloading status.",
+    };
     if (!response.ok) return {text: "Refused: " + body.error, reasons: list(body.reasons), detail: body.detail};
     return {text: "Request accepted. Hardware state is shown by the transition and failures below."};
 }
 
-export function Mode({health, refresh, dates}) {
+export function Mode({health, healthFailed, refresh, dates}) {
     const daemonRunning = health.daemon === "running";
     const repair = health.configuration?.status === REPAIR;
-    // Drop the old read and any pending confirmation when these gates change.
-    return html`<${ModePanel} key=${`${daemonRunning}:${repair}`} ...${{health, refresh, daemonRunning, repair, dates}}/>`;
+    // Keep the POST outcome even when a health change drops the old read and confirmations.
+    const [outcome, setOutcome] = useState(null);
+    const [reloaded, setReloaded] = useState(null);
+    return html`<${ModePanel} key=${`${daemonRunning}:${repair}`} ...${{
+        health, healthFailed, refresh, daemonRunning, repair, dates, outcome, setOutcome, reloaded, setReloaded,
+    }}/>`;
 }
 
-function ModePanel({health, refresh, daemonRunning, repair, dates}) {
+function ModePanel({health, healthFailed, refresh, daemonRunning, repair, dates,
+    outcome, setOutcome, reloaded, setReloaded}) {
     const [view, setView] = useState(null);
     const [busy, setBusy] = useState(false);
     const [pending, setPending] = useState(null);
@@ -353,13 +381,14 @@ function ModePanel({health, refresh, daemonRunning, repair, dates}) {
     // soon as a read starts. Only the displayed view can originate a request.
     const state = useRef({active: true, locked: false, view: null}).current;
     const readOnly = repair || view?.suspended === REPAIR;
-    const displayed = daemonRunning ? view : health.authority;
-    const disabled = busy || !daemonRunning || readOnly;
+    const displayed = healthFailed ? null : daemonRunning ? view : health.authority;
+    const disabled = busy || healthFailed || reloaded === false || !daemonRunning || !view || readOnly;
+    const notice = outcome ?? message;
 
     async function read({afterRequest = false} = {}) {
         state.view = null;
         setView(null);
-        if (!daemonRunning) return;
+        if (!daemonRunning) return false;
         try {
             const response = await fetch("api/mode", {cache: "no-store"});
             if (!response.ok) throw new Error("status unavailable");
@@ -371,6 +400,7 @@ function ModePanel({health, refresh, daemonRunning, repair, dates}) {
                 if (body.suspended === REPAIR || body.mode === "authority_unknown") setPending(null);
                 state.view = body;
                 setView(body);
+                return true;
             }
         } catch {
             if (state.active) {
@@ -378,6 +408,7 @@ function ModePanel({health, refresh, daemonRunning, repair, dates}) {
                 if (!afterRequest) setMessage({text: READ_FAILED});
             }
         }
+        return false;
     }
 
     async function reload(updateHealth = false) {
@@ -385,8 +416,15 @@ function ModePanel({health, refresh, daemonRunning, repair, dates}) {
         state.locked = true;
         setBusy(true);
         setMessage({text: "Loading…"});
-        await read();
-        if (state.active && updateHealth) await refresh();
+        if (outcome && updateHealth) setReloaded(null);
+        const loaded = await read();
+        if (state.active && updateHealth) {
+            const healthy = await refresh();
+            if (outcome) setReloaded(loaded && healthy);
+        } else if (state.active && outcome && loaded && !healthFailed) {
+            // A health gate change replaces the panel and requires a fresh mode read.
+            setReloaded(true);
+        }
         if (state.active) {
             if (state.view) setMessage({text: "Review status before requesting a change."});
             state.locked = false;
@@ -402,7 +440,8 @@ function ModePanel({health, refresh, daemonRunning, repair, dates}) {
 
     function allowed(request) {
         const current = state.view;
-        return state.active && !state.locked && daemonRunning && !repair && current
+        return state.active && !state.locked && !healthFailed && reloaded !== false
+            && daemonRunning && !repair && current
             && current.suspended !== REPAIR && (current.mode !== "authority_unknown"
                 || (request.kind === "mode" && request.body.target === "observe"));
     }
@@ -411,8 +450,10 @@ function ModePanel({health, refresh, daemonRunning, repair, dates}) {
         if (!allowed(request)) return;
         state.locked = true;
         setBusy(true);
-        setMessage({text: "Waiting for the daemon…"});
+        setOutcome({text: "Waiting for the daemon…"});
+        setReloaded(null);
         let deadlineChanged = false;
+        let refreshed = false;
         try {
             const response = await fetch(request.path, {
                 method: "POST",
@@ -422,26 +463,28 @@ function ModePanel({health, refresh, daemonRunning, repair, dates}) {
             const body = await response.json();
             deadlineChanged = request.body.target === "manual" && response.status === 409
                 && body.error === "deadline_changed";
-            if (state.active) setMessage(request.kind === "mode" ? modeReply(response, body) : {
+            if (state.active) setOutcome(request.kind === "mode" ? modeReply(response, body) : {
                 text: response.ok
                     ? "Supervision request accepted. Verify the record and device state below."
                     : "Refused: " + body.error,
             });
         } catch {
-            if (state.active) setMessage({text: request.kind === "mode"
+            if (state.active) setOutcome({text: request.kind === "mode"
                 ? "Request outcome unknown. Reload status before deciding whether to try again."
                 : "Request outcome unknown. Reload status before trying again."});
         } finally {
             if (state.active) {
-                await read({afterRequest: true});
-                if (state.active) await refresh();
+                const loaded = await read({afterRequest: true});
+                const healthy = state.active && await refresh();
+                refreshed = loaded && healthy;
+                setReloaded(refreshed);
                 if (state.active) {
                     state.locked = false;
                     setBusy(false);
                 }
             }
         }
-        return deadlineChanged && state.active && canStartManual(state.view);
+        return deadlineChanged && refreshed && state.active && canStartManual(state.view);
     }
 
     function canStartManual(current) {
@@ -490,11 +533,13 @@ function ModePanel({health, refresh, daemonRunning, repair, dates}) {
         <h1>Site operating mode</h1>
         <p class="mode-note">Home Assistant administrators only. Settings and agents cannot change authority.</p>
         <div class="mode-status" role="status" aria-live="polite">
-            ${daemonRunning ? message.text : "daemon not running"}
-            ${message.reasons?.length ? html`<ul>${message.reasons.map((reason, index) =>
+            ${outcome || daemonRunning ? (reloaded && notice.reloadedText) || notice.text : "daemon not running"}
+            ${notice.reasons?.length ? html`<ul>${notice.reasons.map((reason, index) =>
                 html`<li key=${index}>${reason}</li>`)}</ul>` : null}
-            ${message.detail ? html`<p>${message.detail}</p>` : null}
+            ${notice.detail ? html`<p>${notice.detail}</p>` : null}
         </div>
+        <div aria-live="polite">${reloaded === false ? "Status could not be reloaded" : null}</div>
+        ${outcome && !daemonRunning ? html`<p>daemon not running</p>` : null}
         <button type="button" disabled=${busy} onClick=${() => reload(true)}>Refresh status</button>
         ${readOnly ? html`<p>Configuration needs repair: protection and optimisation are
             suspended until a valid configuration is imported.</p>` : null}

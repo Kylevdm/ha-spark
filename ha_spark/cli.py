@@ -1146,6 +1146,16 @@ examples:
 """
 
 
+class _ModeActionParser(argparse.ArgumentParser):
+    def _get_option_tuples(
+        self, option_string: str,
+    ) -> list[tuple[argparse.Action, str, str | None]]:
+        # Keep existing abbreviations for other options, but require the full prompt bypass.
+        if option_string.partition("=")[0] in ("--y", "--ye"):
+            return []
+        return super()._get_option_tuples(option_string)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="ha-spark",
@@ -1197,7 +1207,8 @@ def build_parser() -> argparse.ArgumentParser:
     pair.add_argument("--to", dest="to_site", required=True)
 
     p_mode = sub.add_parser("mode", help="Show or change operating-mode authority")
-    mode_sub = p_mode.add_subparsers(dest="mode_command", required=True)
+    mode_sub = p_mode.add_subparsers(dest="mode_command", required=True,
+                                     parser_class=_ModeActionParser)
     mode_sub.add_parser("show")
     mode_sub.add_parser("set").add_argument("target", choices=("observe", "protect", "optimise"))
     manual = mode_sub.add_parser("manual")
@@ -1639,6 +1650,31 @@ async def _cmd_pair_replace(settings: Settings, from_site: str, to_site: str) ->
     return 0
 
 
+def _manual_preview_words(
+    duration: Duration, preview: dict[str, str | None] | None,
+) -> tuple[str, datetime | None]:
+    if preview is None or preview["duration"] != duration or preview["reason"] is not None:
+        raise ValueError("invalid preview")
+    instant = preview["deadline"]
+    local_time = preview["local_time"]
+    if duration == "until_resumed":
+        if instant is not None or local_time is not None:
+            raise ValueError("unexpected end time")
+        return "until you resume", None
+    deadline = datetime.fromisoformat(instant or "")
+    if deadline.tzinfo is None:
+        raise ValueError("missing deadline offset")
+    if local_time is not None and time.fromisoformat(local_time).strftime("%H:%M") != local_time:
+        raise ValueError("invalid local time")
+    if duration == "one_hour":
+        return f"for 1 hour (until about {local_time})" if local_time else "for 1 hour", None
+    day, local_date, zone = preview["day"], preview["local_date"], preview["zone"]
+    if not local_time or day not in ("today", "tomorrow") or not local_date or not zone:
+        raise ValueError("missing morning preview")
+    date.fromisoformat(local_date)
+    return f"until {local_time} {day} ({local_date}, {zone})", deadline
+
+
 async def _cmd_mode_set(
     settings: Settings, target: ModeTarget, *, confirm: bool = False,
     duration: Duration = "one_hour", keep_protection: bool = True, yes: bool = False,
@@ -1653,29 +1689,27 @@ async def _cmd_mode_set(
             print(REFUSED if status is None else f"[REFUSED] {status.error}")
             return 1
         epoch = status.authority.get("epoch")
-        if status.authority.get("mode") in ("protect", "optimise"):
-            return_mode = status.authority["mode"].capitalize()
+        mode = status.authority.get("mode")
+        if target == "manual" and mode == "observe":
+            print("[REFUSED] manual control needs Protect or Optimise; nothing was sent")
+            return 2
+        if mode in ("protect", "optimise"):
+            return_mode = mode.capitalize()
     if target == "manual":
-        preview_reply = await submit_socket(settings, "manual_preview", duration=duration)
-        if preview_reply is None or preview_reply.error or preview_reply.manual_preview is None:
-            print(REFUSED if preview_reply is None else
-                  f"[REFUSED] {preview_reply.error or 'preview unavailable'}; nothing was sent")
-            return 1
-        preview = preview_reply.manual_preview
-        if duration == "until_tomorrow":
-            if preview["reason"] or not preview["deadline"]:
-                print(f"[REFUSED] {preview['reason'] or 'deadline_unknown'}; nothing was sent")
-                return 2
-            deadline = datetime.fromisoformat(preview["deadline"])
-            end = (f"until {preview['local_time']} {preview['day']} "
-                   f"({preview['local_date']}, {preview['zone']})")
-        elif duration == "one_hour":
-            end = "for 1 hour"
-            if preview["local_time"]:
-                end += f" (until about {preview['local_time']})"
-        else:
-            end = "until you resume"
-        print(f"Manual control {end}. Then ha-spark returns to {return_mode}.")
+        reply = await submit_socket(settings, "manual_preview", duration=duration)
+        preview = reply.manual_preview if reply is not None and not reply.error else None
+        if (duration == "until_tomorrow" and preview and preview.get("duration") == duration
+                and preview.get("reason") in ("integration_update_required", "deadline_unknown")):
+            print(f"[REFUSED] {preview['reason']}; nothing was sent")
+            return 2
+        try:
+            end, deadline = _manual_preview_words(duration, preview)
+        except (KeyError, ValueError):
+            print("[REFUSED] preview unavailable; nothing was sent")
+            return 2
+        protection = "stays on" if keep_protection else "is off"
+        print(f"Manual control {end}. Then ha-spark returns to {return_mode}. "
+              f"Car protection {protection}.")
         if not yes:
             try:
                 answer = await asyncio.to_thread(input, "Start manual control? [y/N] ")

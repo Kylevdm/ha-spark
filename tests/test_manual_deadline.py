@@ -4,6 +4,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -17,7 +18,13 @@ from ha_spark.api.contract import IntegrationLink, SiteSnapshot, manual_clock
 from ha_spark.api.manual_deadline import manual_deadline, manual_preview
 from ha_spark.api.server import AppState, build_app
 from ha_spark.config import Settings
-from ha_spark.daemon_channel import DaemonChannel, Request, submit_socket
+from ha_spark.daemon_channel import (
+    RESPONSE_UNAVAILABLE,
+    DaemonChannel,
+    Reply,
+    Request,
+    submit_socket,
+)
 from tests.api_helpers import outside_ingress_client
 
 FIXTURES = Path(__file__).parent / "fixtures" / "contract"
@@ -325,13 +332,68 @@ async def test_cli_manual_yes_sends_previewed_deadline_only_for_tomorrow(
 
     monkeypatch.setattr("builtins.input", no_prompt)
     assert await cli._cmd_mode_set(native.settings, "manual", duration=duration, yes=True) == 0
-    assert f"Manual control {label}. Then ha-spark returns to Protect." in capsys.readouterr().out
+    assert (f"Manual control {label}. Then ha-spark returns to Protect. Car protection stays on."
+            in capsys.readouterr().out)
     (payload,) = sent(native)
     assert payload["duration"] == duration
     if duration == "until_tomorrow":
         assert payload["expected_deadline"] == manual_preview(link(), duration, NOW)["deadline"]
     else:
         assert "expected_deadline" not in payload
+
+
+async def test_cli_manual_no_keep_protection_is_previewed(native, monkeypatch, capsys):
+    native.integration_link = link()
+    args = cli.build_parser().parse_args(["mode", "manual", "--no-keep-protection"])
+
+    def confirm(_):
+        assert "Car protection is off." in capsys.readouterr().out
+        return "y"
+
+    monkeypatch.setattr("builtins.input", confirm)
+    assert await cli._cmd_mode_set(native.settings, "manual",
+                                   keep_protection=not args.no_keep_protection) == 0
+    (payload,) = sent(native)
+    assert payload["keep_protection"] is False
+
+
+async def test_cli_manual_in_observe_does_not_preview_or_prompt(native, monkeypatch, capsys):
+    submit = AsyncMock(return_value=Reply(authority={"mode": "observe", "epoch": 4}))
+    monkeypatch.setattr(cli, "submit_socket", submit)
+    monkeypatch.setattr("builtins.input", lambda _: pytest.fail("unexpected confirmation"))
+    assert await cli._cmd_mode_set(native.settings, "manual") == 2
+    assert capsys.readouterr().out == (
+        "[REFUSED] manual control needs Protect or Optimise; nothing was sent\n"
+    )
+    submit.assert_awaited_once_with(native.settings, "authority_status")
+    assert sent(native) == []
+
+
+@pytest.mark.parametrize("bad", [
+    {}, {"duration": "until_tomorrow", "deadline": "soon", "reason": None, "local_time": "07:00"},
+    {"duration": "until_tomorrow", "deadline": "2026-10-25T07:00:00", "reason": None,
+     "local_time": "07:00", "day": "tomorrow", "local_date": "2026-10-25", "zone": "Europe/London"},
+    {**manual_preview(link(), "until_tomorrow", NOW), "duration": "one_hour"},
+    {**manual_preview(link(), "until_tomorrow", NOW), "local_time": ""},
+])
+async def test_cli_manual_malformed_preview_sends_no_command(native, monkeypatch, capsys, bad):
+    monkeypatch.setattr(native.executor, "manual_preview", lambda _: bad)
+    monkeypatch.setattr("builtins.input", lambda _: pytest.fail("unexpected confirmation"))
+    assert await cli._cmd_mode_set(native.settings, "manual", duration="until_tomorrow") == 2
+    assert capsys.readouterr().out == "[REFUSED] preview unavailable; nothing was sent\n"
+    assert sent(native) == []
+
+
+@pytest.mark.parametrize("lost", [None, Reply(error=RESPONSE_UNAVAILABLE)])
+async def test_cli_manual_lost_preview_is_read_only(native, monkeypatch, capsys, lost):
+    submit = AsyncMock(side_effect=[Reply(authority={"mode": "protect", "epoch": 4}), lost])
+    monkeypatch.setattr(cli, "submit_socket", submit)
+    monkeypatch.setattr("builtins.input", lambda _: pytest.fail("unexpected confirmation"))
+    assert await cli._cmd_mode_set(native.settings, "manual") == 2
+    assert capsys.readouterr().out == "[REFUSED] preview unavailable; nothing was sent\n"
+    assert [call.args[1] for call in submit.await_args_list] == [
+        "authority_status", "manual_preview",
+    ]
 
 
 async def test_cli_manual_end_changed_does_not_retry(native, monkeypatch, capsys):

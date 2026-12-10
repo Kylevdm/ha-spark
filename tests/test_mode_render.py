@@ -204,11 +204,12 @@ def test_manual_sheet_previews_and_confirms_a_changed_deadline(mode_page, previe
     pw.expect(sheet.get_by_role("button", name="Take control until about 13:00")).to_be_enabled()
     sheet.get_by_role("button", name="Until resumed", exact=True).click()
     pw.expect(sheet.get_by_role("button", name="Take control until I resume")).to_be_enabled()
-    sheet.get_by_role("button", name="Until tomorrow", exact=True).click()
+    sheet.get_by_role("button", name="Until 18:45 today", exact=True).click()
     sheet.get_by_label("Keep car protection on").uncheck()
     sheet.get_by_role("button", name=old_label).click()
     new_button = sheet.get_by_role("button", name="Confirm new end: 07:15 tomorrow")
     pw.expect(new_button).to_be_enabled()
+    pw.expect(sheet.get_by_role("button", name="Until 07:15 tomorrow", exact=True)).to_be_visible()
     notice = sheet.get_by_role("alert")
     assert "The end time changed. Manual control has not started." in notice.inner_text()
     assert "18:45 today" in notice.locator("s").inner_text()
@@ -240,6 +241,36 @@ def test_manual_sheet_refuses_an_unknown_end(mode_page, preview_origin):
     pw.expect(sheet.get_by_text("The household clock or end time is not available.", exact=False)
               ).to_be_visible()
     assert sheet.get_by_role("button", name="Take control", exact=True).is_disabled()
+    assert sheet.get_by_role("button", name="Until the morning time", exact=True).is_visible()
+
+
+@pytest.mark.parametrize("preview_origin", ["mode-manual-ready"], indirect=True)
+def test_morning_label_loads_while_another_duration_is_selected(mode_page, preview_origin):
+    scenario, origin = preview_origin
+    pending = []
+
+    def hold_morning(route):
+        if route.request.url.endswith("duration=until_tomorrow"):
+            pending.append(route)
+        else:
+            route.continue_()
+
+    mode_page.route("**/api/mode/manual-preview?*", hold_morning)
+    main = open_mode(mode_page, origin)
+    main.get_by_role("button", name="Take manual control…").click()
+    sheet = mode_page.get_by_role("dialog", name="Take manual control")
+    morning_button = sheet.get_by_role("button", name="Until the morning time", exact=True)
+    pw.expect(morning_button).to_be_visible()
+    sheet.get_by_role("button", name="One hour", exact=True).click()
+    pw.expect(sheet.get_by_role("button", name="Take control until about 13:00")).to_be_enabled()
+    (morning,) = pending
+    morning.fulfill(json=fixture_payload(scenario, "manual-preview")["until_tomorrow"])
+    pw.expect(sheet.get_by_role("button", name="Until 18:45 today", exact=True)).to_have_attribute(
+        "aria-pressed", "false",
+    )
+    pw.expect(sheet.get_by_role("button", name="One hour", exact=True)).to_have_attribute(
+        "aria-pressed", "true",
+    )
 
 
 @pytest.mark.parametrize("preview_origin", ["mode-manual"], indirect=True)
@@ -247,8 +278,10 @@ def test_manual_sheet_refuses_an_unknown_end(mode_page, preview_origin):
 def test_manual_session_timeline_and_resume(mode_page, preview_origin, timed):
     scenario, origin = preview_origin
     view = fixture_payload(scenario, "mode")
-    if not timed:
-        view["manual_session"]["deadline"] = None
+    view["manual_session"]["deadline"] = "2026-01-16T23:30:00Z" if timed else None
+    config = fixture_payload(scenario, "configuration")
+    config["settings"].update(timezone="Asia/Tokyo", date_format="dmy_slash")
+    mode_page.route("**/api/config", lambda route: route.fulfill(json=config))
     requests = []
 
     def route_mode(route):
@@ -261,7 +294,9 @@ def test_manual_session_timeline_and_resume(mode_page, preview_origin, timed):
     main = open_mode(mode_page, origin)
     card = main.locator(".mode-manual-active")
     assert "You took control" in card.inner_text()
-    assert ("16-01-2026 at 13:00 UTC" if timed else "Until you resume") in card.inner_text()
+    pw.expect(card.locator(".mode-timeline li").last.locator("strong")).to_have_text(
+        "17/01/2026 at 08:30" if timed else "Until you resume",
+    )
     assert main.get_by_role("button", name="Stop and go to Observe").is_enabled()
     assert main.get_by_role("button", name="Return to Optimise instead").is_enabled()
     assert main.get_by_text("Returns here when manual control ends.").is_visible()
@@ -379,6 +414,63 @@ def test_mode_confirm_captures_displayed_epoch_even_after_refresh(
     expected_body = f'{{"target":"{target.lower()}","expected_epoch":{epoch}}}'
     assert requests == [("POST", "mode", expected_body)]
     pw.expect(main.get_by_role("button", name=f"Request {target}")).to_be_enabled()
+
+
+@pytest.mark.parametrize("preview_origin", ["base"], indirect=True)
+@pytest.mark.parametrize(("code", "outcome"), [
+    (409, "Conflict: stale_epoch. Nothing is retried automatically."),
+    (504, "Request queued; the outcome is not yet known."),
+    (None, "Request outcome unknown. Reload status before deciding whether to try again."),
+])
+@pytest.mark.parametrize("health_fails", [False, True])
+def test_post_outcome_survives_failed_status_reload(mode_page, preview_origin, code, outcome,
+                                                   health_fails):
+    scenario, origin = preview_origin
+    requests = []
+    recovered = False
+    view = fixture_payload(scenario, "mode")
+
+    def route_mode(route):
+        if route.request.method == "POST":
+            if code is None:
+                requests.append(route.request.post_data)
+                route.abort()
+            else:
+                record_post(route, requests, status=code, body={"error": "stale_epoch"})
+        elif requests and not recovered:
+            route.fulfill(status=503, json={"error": "unavailable"})
+        else:
+            route.fulfill(json=view)
+
+    def route_health(route):
+        if health_fails and requests and not recovered:
+            route.fulfill(status=503, json={"error": "unavailable"})
+        else:
+            route.continue_()
+
+    mode_page.route("**/api/mode", route_mode)
+    mode_page.route("**/api/health", route_health)
+    main = open_mode(mode_page, origin)
+    action = main.get_by_role("button", name="Request Protect")
+    action.click()
+    main.get_by_role("button", name="Confirm change").click()
+    notice = main.get_by_role("status")
+    pw.expect(notice).to_have_text(outcome)
+    failure = main.get_by_text("Status could not be reloaded", exact=True)
+    pw.expect(failure).to_be_visible()
+    pw.expect(action).to_have_count(0)
+    refresh = main.get_by_role("button", name="Refresh status")
+    with mode_page.expect_response(f"{origin}/api/health"):
+        refresh.click()
+    pw.expect(refresh).to_be_enabled()
+    pw.expect(failure).to_be_visible()
+    pw.expect(notice).to_have_text(outcome)
+    pw.expect(action).to_have_count(0)
+    recovered = True
+    refresh.click()
+    pw.expect(action).to_be_enabled()
+    pw.expect(failure).to_have_count(0)
+    assert len(requests) == 1
 
 
 @pytest.mark.parametrize("preview_origin", ["mode-unknown"], indirect=True)
