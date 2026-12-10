@@ -215,6 +215,25 @@ def test_split_is_proportional_within_each_inverters_own_limit() -> None:
     assert sum(allocation.charge_a or 0 for allocation in allocations) <= 130
 
 
+@pytest.mark.parametrize(("bank_a", "limits_a", "expected_a"), [
+    (45.14, (62.5, 62.5), [22.5, 22.5]),
+    (3.9, (1.3, 2.6), [1.3, 2.6]),
+])
+def test_split_native_bank_rounds_to_tenths_within_budget(
+    bank_a: float, limits_a: tuple[float, float], expected_a: list[float],
+) -> None:
+    raw = _two_inverter_topology().model_dump()
+    for inverter, limit in zip(raw["inverters"], limits_a, strict=True):
+        inverter.update(transport="native", gateway_host=f"{inverter['id']}.test",
+                        charge_limit_a=limit)
+    topology = Topology.model_validate(raw)
+    allocations = split_bank_allocation(bank_a, topology, effective_limits(topology), "bank")
+    assert [allocation.inverter_id for allocation in allocations] == ["one", "two"]
+    assert [allocation.charge_a for allocation in allocations] == expected_a
+    # Shares floor in decimal; their float sum may exceed bank_a by an ULP (3.9).
+    assert sum(allocation.charge_a or 0 for allocation in allocations) <= bank_a + 1e-9
+
+
 def test_split_gives_alphaess_no_charge_command() -> None:
     case = json.loads((FIXTURES / "alphaess_no_charge_command.json").read_text())
     topology = validate_topology(case["topology"])

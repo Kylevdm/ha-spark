@@ -758,10 +758,10 @@ one bank. Do not remove a referenced item or the last connection, bank or invert
 | Major loads (up to 12) | Connected EV charger or heat pump, optional power sensor. EV demand over 0 to 50 kW (form default 7.4 kW); at most one **The one dispatches drive**. Heat pumps need heating demand over 0 to 50 kW and cooling demand 0 to 50 kW, with no default. Set 0 if it doesn't cool. The larger demand is used. |
 
 The **effective limit** is the confirmed owner limit narrowed by the device ceiling. For Solis
-this is at most 62.5 A; charge current rounds down to whole amps. AlphaESS declares no settable
-charge rate. A bank's DC limits cannot exceed its inverters' combined limits. Site import power
-is supply voltage times import current; the site export limit is the smaller of DNO permission
-and supply voltage times export current.
+this is at most 62.5 A; charge setpoints round down to 0.1 A on native transport and to whole
+amps on legacy transport. AlphaESS declares no settable charge rate. A bank's DC limits cannot
+exceed its inverters' combined limits. Site import power is supply voltage times import current;
+the site export limit is the smaller of DNO permission and supply voltage times export current.
 
 | Limits source in `ha-spark health` and `ha-spark plan` | Meaning |
 |---|---|

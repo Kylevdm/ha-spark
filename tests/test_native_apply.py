@@ -327,8 +327,8 @@ def test_charge_intent_golden():
     (True, 0, True, {"inverter": 54, "second": 36}),
     (True, 60, True, {"inverter": 0, "second": 0}),
     # 0.1 kWh short: 4 A delivers it within one replan interval, not the 90 A bank
-    # limit; the split rounds each inverter down to whole amps.
-    (True, 59, True, {"inverter": 2, "second": 1}),
+    # limit; the split rounds each native inverter down to tenths.
+    (True, 59, True, {"inverter": 2.4, "second": 1.6}),
     (False, 0, True, {"inverter": 12, "second": 8}),
     (True, 0, False, {}),
 ])
@@ -517,7 +517,7 @@ async def test_snapshot_owner_alone_never_selects_native_path(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize(("first_target", "second_kwh", "expected_a"),
-                         [(100, 0, 62), (100, 2, 62), (90, 2, 20)])
+                         [(100, 0, 62.5), (100, 2, 62.5), (90, 2, 20)])
 def test_merged_happy_hour_window_current(first_target, second_kwh, expected_a):
     # A window targeting 100 % (a Happy Hour filling to full or holding) takes
     # the bank limit for the whole merged Slot 2, so its hold never sizes ~0 A.
@@ -530,7 +530,7 @@ def test_merged_happy_hour_window_current(first_target, second_kwh, expected_a):
     next_window = _window(1, 2, second_kwh)
     [dated] = _dated(_build(_intent(hold, next_window), api_version=6))
     assert dated["request"] == "window"
-    assert dated["current_a"] == expected_a  # allocation rounds down to whole amps
+    assert dated["current_a"] == expected_a
     assert dated["target_soc_pct"] == max(first_target, next_window.target_soc_pct)
     assert dated["start"] == START.isoformat().replace("+00:00", "Z")
     assert dated["end"] == (START + timedelta(hours=2)).isoformat().replace("+00:00", "Z")
