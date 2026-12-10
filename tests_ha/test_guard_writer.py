@@ -18,7 +18,7 @@ from pytest_homeassistant_custom_component.test_util.aiohttp import (
     AiohttpClientMockResponse,
 )
 
-from custom_components.ha_spark import guard_loop, native_write, supply_guard
+from custom_components.ha_spark import guard_loop, native_verify, native_write, supply_guard
 from custom_components.ha_spark.commands import ChargeCurrentLimit, IntentResult
 from custom_components.ha_spark.const import DOMAIN
 from custom_components.ha_spark.coordinator import SparkCoordinator
@@ -353,7 +353,7 @@ async def test_manual_start_does_not_seed_a_cut_inverter(
             return False
 
         with monkeypatch.context() as edit:
-            edit.setattr(native_write, "confirm", fail_readback)
+            edit.setattr(native_verify, "confirm", fail_readback)
             result = await guarded.writes.async_entity("inv1", "charge", 12, epoch=state.epoch)
         assert result.outcome == "unverified" and guard.last_requested_a == {"inv1": 12}
         assert manual_cut_issue(guard) is not None and guard.limiting
