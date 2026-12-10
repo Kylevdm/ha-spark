@@ -28,6 +28,7 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import os
 import re
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
@@ -632,6 +633,23 @@ _INVALID_CLIENT_NAME = "invalid client name"
 _UNKNOWN_CLIENT = "unknown API client"
 _DUPLICATE_CLIENT = "client name already exists"
 
+
+def _table_genuinely_missing(path: str) -> bool:
+    """Whether a false ``table_present`` really means no data, not a broken path (#903).
+
+    ``db_exists`` counts a parent that is a regular file as missing, so the
+    remove and revoke routes must not answer 404 for it. Other I/O errors
+    propagate, so the caller reports the store as unavailable.
+    """
+    try:
+        os.stat(path)
+    except FileNotFoundError:
+        return True
+    except NotADirectoryError:
+        return False
+    return True
+
+
 _METER_HISTORY_PATHS = frozenset(("/api/meter-history", "/api/meter-history/pull"))
 _METER_HISTORY_HEADERS = {"Cache-Control": "no-store"}
 
@@ -1128,6 +1146,8 @@ def build_app(
                 if await asyncio.to_thread(table_present, path, "context"):
                     async with ContextStore(path) as store:
                         removed = await store.remove(fact_id)
+                elif not await asyncio.to_thread(_table_genuinely_missing, path):
+                    return _facts_response({"error": "facts unavailable"}, 503)
             except Exception:  # noqa: BLE001 - never log input or store errors
                 return _facts_response({"error": "facts unavailable"}, 503)
             if not removed:
@@ -1176,7 +1196,9 @@ def build_app(
             path = _state_of(request).settings.db_path
             try:
                 if not await asyncio.to_thread(table_present, path, "api_clients"):
-                    return _api_client_response({"error": _UNKNOWN_CLIENT}, 404)
+                    if await asyncio.to_thread(_table_genuinely_missing, path):
+                        return _api_client_response({"error": _UNKNOWN_CLIENT}, 404)
+                    return _api_client_response({"error": _API_CLIENT_UNAVAILABLE}, 503)
                 await ApiClientStore(path).revoke(name)
             except Exception as exc:  # noqa: BLE001 - fixed responses only
                 if isinstance(exc, ApiClientStoreError) and exc.args == (_UNKNOWN_CLIENT,):

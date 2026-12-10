@@ -129,6 +129,34 @@ async def test_case_changed_selector_or_non_string_token_is_denied(tmp_path: Pat
     assert await store.authenticate(token) is not None
 
 
+async def test_duplicate_and_revoked_names_stay_taken(tmp_path: Path):
+    store = ApiClientStore(str(tmp_path / "test.db"))
+    await store.create("dashboard")
+    with pytest.raises(ApiClientStoreError, match="^client name already exists$"):
+        await store.create("dashboard")
+    await store.revoke("dashboard")
+    with pytest.raises(ApiClientStoreError, match="^client name already exists$"):
+        await store.create("dashboard")
+
+
+async def test_create_on_a_broken_table_is_unavailable_not_a_duplicate(tmp_path: Path):
+    # An extra NOT NULL column without a default: the store is broken, the name is free.
+    path = tmp_path / "test.db"
+    with sqlite3.connect(path) as db:
+        db.execute(
+            "CREATE TABLE api_clients ("
+            "id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, selector TEXT NOT NULL UNIQUE,"
+            " salt BLOB NOT NULL, token_hash BLOB NOT NULL, level TEXT NOT NULL,"
+            " created_at INTEGER NOT NULL, last_authenticated_at INTEGER, revoked_at INTEGER,"
+            " extra BLOB NOT NULL)"
+        )
+    store = ApiClientStore(str(path))
+    with pytest.raises(ApiClientStoreError, match="^API client store unavailable$"):
+        await store.create("dashboard")
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT 1 FROM api_clients").fetchone() is None
+
+
 def test_credential_store_has_no_path_to_device_writes():
     tree = ast.parse(Path(api_clients.__file__).read_text())
     for node in ast.walk(tree):

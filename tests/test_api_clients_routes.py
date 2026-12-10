@@ -1,6 +1,7 @@
 """Owner credential management is separate from the published read surface."""
 
 import logging
+import sqlite3
 from pathlib import Path
 from unittest.mock import AsyncMock, call
 
@@ -182,6 +183,42 @@ def test_owner_check_precedes_body_read(state, monkeypatch, path, headers, statu
         response = client.post(path, headers=headers, content="not JSON")
         assert check(response, status) == {"error": error}
     assert not Path(state.settings.db_path).exists()
+
+
+def test_broken_client_table_answers_unavailable_not_duplicate(state, caplog):
+    # A real table with an extra NOT NULL column without a default: only a
+    # name conflict is a duplicate, so the route must not answer 409 (#902).
+    caplog.set_level(logging.DEBUG)
+    db = Path(state.settings.db_path)
+    with sqlite3.connect(db) as con:
+        con.execute(
+            "CREATE TABLE api_clients ("
+            "id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, selector TEXT NOT NULL UNIQUE,"
+            " salt BLOB NOT NULL, token_hash BLOB NOT NULL, level TEXT NOT NULL,"
+            " created_at INTEGER NOT NULL, last_authenticated_at INTEGER, revoked_at INTEGER,"
+            " extra BLOB NOT NULL)"
+        )
+    with owner_client(state) as client:
+        response = client.post(PATH, headers=HEADERS, json=NAME)
+    assert check(response, 503) == UNAVAILABLE
+    with sqlite3.connect(db) as con:
+        assert con.execute("SELECT 1 FROM api_clients").fetchone() is None
+    assert "NOT NULL" not in response.text + caplog.text
+
+
+def test_revoke_on_unusable_db_path_is_unavailable(state, tmp_path, caplog):
+    # A parent that is a regular file is an unusable store, not an unknown client (#903).
+    caplog.set_level(logging.DEBUG)
+    blocker = tmp_path / "blocker.db"
+    blocker.touch()
+    state.settings = state.settings.model_copy(update={"db_path": str(blocker / "ha.db")})
+    before = {entry.name for entry in tmp_path.iterdir()}
+    with owner_client(state) as client:
+        response = client.post(REVOKE, headers=HEADERS, json=NAME)
+    assert check(response, 503) == UNAVAILABLE
+    assert {entry.name for entry in tmp_path.iterdir()} == before
+    assert blocker.read_bytes() == b""
+    assert "NotADirectory" not in response.text + caplog.text
 
 
 @pytest.mark.parametrize("method,path,operation", [

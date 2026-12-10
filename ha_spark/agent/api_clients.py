@@ -106,13 +106,17 @@ class ApiClientStore:
         try:
             with closing(self._connect("rwc")) as db, db:
                 db.execute(_SCHEMA)
+                # Only a name conflict is a duplicate (#902); check it in the same
+                # transaction rather than guessing from an integrity failure, which
+                # can also mean a damaged or mismatched table or a selector collision.
+                if db.execute("SELECT 1 FROM api_clients WHERE name = ?",
+                              (name,)).fetchone() is not None:
+                    raise ApiClientStoreError("client name already exists")
                 db.execute(
                     "INSERT INTO api_clients (name, selector, salt, token_hash, level, created_at)"
                     " VALUES (?, ?, ?, ?, ?, ?)",
                     (name, selector, salt, _digest(salt, secret), "read", time_ns()),
                 )
-        except sqlite3.IntegrityError:
-            raise ApiClientStoreError("client name already exists") from None
         except (OSError, sqlite3.Error):
             raise ApiClientStoreError("API client store unavailable") from None
         return f"{selector}.{secret}"
