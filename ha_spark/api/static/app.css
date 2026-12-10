@@ -525,6 +525,24 @@ dialog { max-width: min(36rem, 95vw); background: var(--surface); color: var(--t
 .settings-detail .settings-primary { background: var(--accent); color: var(--surface); font-weight: bold; }
 .settings-detail button:disabled, .settings-menu button:disabled { opacity: .65; }
 .settings-hint { display: none; }
+.meter-pull-heading { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
+.meter-pull-chip {
+    padding: .1rem .55rem;
+    border: 1px solid var(--border);
+    border-radius: 1rem;
+    font-size: .9rem;
+    white-space: nowrap;
+}
+.meter-pull-chip[data-status="Running"] { border-color: #ca8a04; }
+.meter-pull-chip[data-status="Failed"] { border-color: #dc2626; }
+.meter-pull-chip[data-status="Up to date"] { border-color: var(--accent); color: var(--accent); }
+.meter-pull button {
+    display: block;
+    width: 100%;
+    min-height: 2.75rem;
+    margin: .6rem 0 0;
+    font: inherit;
+}
 .settings-section { display: grid; gap: .75rem; min-width: 0; overflow-wrap: anywhere; }
 .settings-section .mode-card { margin: 0; }
 .settings-section button { margin: 0; }

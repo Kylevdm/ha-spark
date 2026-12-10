@@ -163,7 +163,6 @@ from ha_spark.energy.forecast import forecast_model_tag, load_timezone
 from ha_spark.energy.horizon import HorizonGeometry
 from ha_spark.energy.ledger import ForecastLedger
 from ha_spark.energy.ledger_backfill import backfill_energy_ledger
-from ha_spark.energy.meter_pull import MeterPullOutcome, pull_meter_history
 from ha_spark.energy.models import ChargeIntent, ChargePlan, DispatchSlot, FreeSession, LoadForecast
 from ha_spark.energy.native_export_notices import notify_export_transitions
 from ha_spark.energy.plan_run import PlanRun, StoredPlanRun, current_plan
@@ -2270,7 +2269,6 @@ async def _run_paired(
     backfill_task: asyncio.Task[bool] | None = None
     backfill_retry_at: datetime | None = None
     ledger_fill_task: asyncio.Task[None] | None = None
-    meter_task: asyncio.Task[MeterPullOutcome] | None = None
     axle_task: asyncio.Task[None] | None = None
     axle_recorder = AxleEventRecorder(read_retirement=retirement_status)
     carbon = CarbonRefresher(settings.db_path, lambda: state.settings.carbon_region)
@@ -2867,8 +2865,7 @@ async def _run_paired(
                 backfill_task = asyncio.create_task(backfill_energy_ledger(settings))
             if ledger_fill_task is None or ledger_fill_task.done():
                 ledger_fill_task = asyncio.create_task(fill_closed_days(settings, now))
-            if meter_task is None or meter_task.done():
-                meter_task = asyncio.create_task(pull_meter_history(settings, now))
+            state.start_meter_pull(settings, now, pressed=False)
             if replanned:
                 axle_recorder.capture_read(settings, last_revision)
             if axle_task is None or axle_task.done():
@@ -2888,8 +2885,6 @@ async def _run_paired(
             backfill_task.cancel()
         if ledger_fill_task is not None:
             ledger_fill_task.cancel()
-        if meter_task is not None:
-            meter_task.cancel()
         if axle_task is not None:
             axle_task.cancel()
         if readiness_task is not None:
@@ -2901,15 +2896,19 @@ async def _run_paired(
             await asyncio.gather(backfill_task, return_exceptions=True)
         if ledger_fill_task is not None:
             await asyncio.gather(ledger_fill_task, return_exceptions=True)
-        if meter_task is not None:
-            await asyncio.gather(meter_task, return_exceptions=True)
         if axle_task is not None:
             await asyncio.gather(axle_task, return_exceptions=True)
         state.executor = None
         if pending is not None and not pending.future.done():
             pending.future.set_result(Reply(error="daemon stopped during request"))
-        if serve_task is not None:
-            await stop_server(server, serve_task)
+        try:
+            if serve_task is not None:
+                await stop_server(server, serve_task)
+        finally:
+            # Once ingress closes, no owner request can claim a replacement task.
+            if state.meter_pull_task is not None:
+                state.meter_pull_task.cancel()
+                await asyncio.gather(state.meter_pull_task, return_exceptions=True)
         if port_server is not None and port_task is not None:
             try:
                 await stop_server(port_server, port_task)

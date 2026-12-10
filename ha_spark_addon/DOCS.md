@@ -264,7 +264,7 @@ the add-on in Home Assistant.
 - **Display → Date format** (`date_format`) changes only how dates are shown: `16-01-2026`
   (`dmy_dash`, default), `16/01/2026` (`dmy_slash`), `2026-01-16` (`iso`) or `Friday 16 January`
   (`long`, adds a year for other years).
-- **Meter history → Repair data** repairs the ledger, not the hardware. See [Repair data](#repair-data).
+- **Meter history** shows the stored Octopus reading range and lets an owner [pull now](#meter-history) or [repair data](#repair-data).
 
 ## Companion integration
 
@@ -1481,6 +1481,13 @@ With `octopus_api_key`, `octopus_mpan` and `octopus_meter_serial`, the add-on fe
 grid-import intervals. It fills incomplete days in the last seven days, or catches up from the
 newest stored interval after a longer gap. Failure appears in **Meter history** in health and
 retries hourly. The meter store reconciles `stats`; it never feeds the load forecast.
+
+In the Home Assistant add-on page, **Settings → Meter history → Pull now** lets an owner
+check for new readings without waiting for the next hourly retry. The button won't contact
+Octopus if readings are up to date, meter details are missing, or the last attempt was less
+than a minute ago. Only one add-on pull can run at a time. You can leave the page while it
+runs; return to see the stored range and pull result. If the request outcome is unknown,
+reload the page before trying again. Pulling changes no settings, operating mode or device.
 
 `ha-spark pull-consumption [--days N]` fetches from the newest stored interval, or N days back
 when empty (default 30). `ha-spark import-csv PATH [PATH ...]` imports Octopus half-hour CSV

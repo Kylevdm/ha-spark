@@ -111,7 +111,9 @@ async def _save_status(
         await db.commit()
 
 
-async def pull_meter_history(settings: Settings, now: datetime) -> MeterPullOutcome:
+async def pull_meter_history(
+    settings: Settings, now: datetime, *, pressed: bool = False,
+) -> MeterPullOutcome:
     """Attempt a due pull through yesterday; never raise a recording failure into control."""
     try:
         if not meter_history_configured(settings):
@@ -146,7 +148,8 @@ async def pull_meter_history(settings: Settings, now: datetime) -> MeterPullOutc
                 start = history.latest_start if start is None else min(start, history.latest_start)
         if start is None and history.latest_end is not None and history.latest_end >= midnight:
             return MeterPullOutcome.UP_TO_DATE
-        if history.last_attempt is not None and now - history.last_attempt < METER_RETRY_INTERVAL:
+        retry_interval = timedelta(minutes=1) if pressed else METER_RETRY_INTERVAL
+        if history.last_attempt is not None and now - history.last_attempt < retry_interval:
             return MeterPullOutcome.NOT_DUE
         start = start or yesterday
         # A restart or cancelled request must not bypass the retry interval.

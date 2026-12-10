@@ -80,6 +80,29 @@ async def test_pull_refetches_partial_yesterday_from_household_midnight(
     ]
 
 
+@respx.mock
+async def test_press_only_shortens_the_retry_interval(settings: Settings) -> None:
+    route = respx.get(URL).mock(side_effect=[page(), page(), page()])
+    assert await pull_meter_history(settings, NOW) == MeterPullOutcome.AWAITING_PUBLICATION
+    assert await pull_meter_history(
+        settings, NOW + timedelta(seconds=59), pressed=True,
+    ) == MeterPullOutcome.NOT_DUE
+    assert route.call_count == 1
+    assert await pull_meter_history(settings, NOW + SLOT) == MeterPullOutcome.NOT_DUE
+    assert await pull_meter_history(
+        settings, NOW + timedelta(minutes=1), pressed=True,
+    ) == MeterPullOutcome.AWAITING_PUBLICATION
+    assert await pull_meter_history(
+        settings, NOW + timedelta(seconds=119), pressed=True,
+    ) == MeterPullOutcome.NOT_DUE
+    assert route.call_count == 2
+    assert await pull_meter_history(settings, NOW + 2 * SLOT) == MeterPullOutcome.NOT_DUE
+    assert await pull_meter_history(
+        settings, NOW + timedelta(minutes=61),
+    ) == MeterPullOutcome.AWAITING_PUBLICATION
+    assert route.call_count == 3
+
+
 @pytest.mark.parametrize(("midnight", "slots"), [
     pytest.param(MIDNIGHT, 48, id="ordinary"),
     pytest.param(datetime(2026, 3, 29, 23, tzinfo=UTC), 46, id="spring-forward"),
@@ -95,6 +118,7 @@ async def test_complete_household_day_needs_no_request(
         await store.upsert(intervals(first, slots), "api", now=now)
 
     assert await pull_meter_history(settings, now) == MeterPullOutcome.UP_TO_DATE
+    assert await pull_meter_history(settings, now, pressed=True) == MeterPullOutcome.UP_TO_DATE
     assert not respx.calls
 
 
@@ -329,6 +353,7 @@ async def test_pagination_cannot_leave_configured_endpoint(
 async def test_unconfigured_meter_pull_never_requests(settings: Settings) -> None:
     settings.octopus_meter_serial = " "
     assert await pull_meter_history(settings, NOW) == MeterPullOutcome.NOT_CONFIGURED
+    assert await pull_meter_history(settings, NOW, pressed=True) == MeterPullOutcome.NOT_CONFIGURED
     assert not respx.calls
     assert not await asyncio.to_thread(Path(settings.db_path).exists)
 

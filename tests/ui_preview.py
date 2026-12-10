@@ -38,6 +38,7 @@ _GET_FIXTURES = {
     "/api/config": "configuration",
     "/api/facts": "facts",
     "/api/api-clients": "api-clients",
+    "/api/meter-history": "meter-history",
     "/api/statistics/repair": "statistics-repair",
 }
 

@@ -47,6 +47,7 @@ ROUTES = {
     "/api/config": "configuration",
     "/api/facts": "facts",
     "/api/api-clients": "api-clients",
+    "/api/meter-history": "meter-history",
     "/api/statistics/repair": "statistics-repair",
     "/api/history?" + urlencode({"resolution": "slot", "to": FIXED_TIME.isoformat()}):
         "history-slot",
@@ -116,7 +117,7 @@ def test_base_plan_and_history_use_the_same_clock() -> None:
 
 def test_preview_refuses_without_touching_disk(tmp_path: Path) -> None:
     paths = ["mode", "export/supervise", "export/end", "replan", "statistics/repair",
-             "config", "config/import", "unknown"]
+             "meter-history/pull", "config", "config/import", "unknown"]
     # Sentinels catch both mutation and replacement. Construction should not create files either.
     expected = {"options.json": b"{}\n", "preview.db": b"test database sentinel"}
     for name, contents in expected.items():
