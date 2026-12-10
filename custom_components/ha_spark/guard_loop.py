@@ -195,13 +195,18 @@ class SupplyGuardLoop:
         state = self.coordinator.authority.state
         if not self.coordinator.control.owned() or state is None or state.manual_session is None:
             return
-        self.last_requested_a.clear()
         residents = await self.native_writer.async_residents_locked()
-        if self.coordinator.authority.state != state or not self.coordinator.control.owned():
+        state = self.coordinator.authority.state
+        if not self.coordinator.control.owned() or state is None or state.manual_session is None:
             return
+        self.last_requested_a.clear()
         self._manual_baseline = residents
         if seed:
-            self.last_requested_a.update(residents)
+            cut_banks = {b.id for b in self.topology.banks
+                         if (saved := self.states.get(b.connection_id)) is not None
+                         and saved.cut_kw is not None}
+            self.last_requested_a.update({i.id: residents[i.id] for i in self.topology.inverters
+                                          if i.id in residents and i.bank_id not in cut_banks})
         self._request_epoch = self._manual_epoch = state.epoch
         self._manual_read_at = dt_util.utcnow()
 
@@ -487,6 +492,7 @@ class SupplyGuardLoop:
             requests = await self._requests_locked()
             writes: set[str] = set()
             replay: set[str] = set()
+            restores: dict[str, GuardState] = {}
             for connection in self.topology.connections:
                 banks = [b for b in self.topology.banks if b.connection_id == connection.id]
                 bank_ids = {b.id for b in banks}
@@ -552,23 +558,34 @@ class SupplyGuardLoop:
                         self.writer is None and not self.owns_connection(connection.id)),
                     restore_allowed=any(i.id in self.last_requested_a for i in inverters),
                 ), now)
+                previous = before[connection.id]
+                if (decision.write and self.writer is None and previous.cut_kw is not None
+                        and (state.cut_kw is None or state.cut_kw > previous.cut_kw)):
+                    restores[connection.id] = state
+                    # Keep the old ceiling and budget durable until the restore verifies.
+                    state = replace(state, cut_kw=previous.cut_kw, latched=previous.latched,
+                                    restores_used=(previous.restores_used
+                                                   if state.restore_day == previous.restore_day
+                                                   else 0), headroom_since=None, restored=True)
                 self.states[connection.id] = state
                 self.decisions[connection.id] = decision
                 if decision.write:
                     writes.update(i.id for i in inverters)
                     if before[connection.id].restored:
                         replay.update(i.id for i in inverters)
-            if not self._simulated and any(any(getattr(before[key], field) != getattr(state, field)
-                       for field in _DURABLE_FIELDS) for key, state in self.states.items()):
+            if not self._simulated and (restores or any(
+                any(getattr(before[key], field) != getattr(state, field)
+                    for field in _DURABLE_FIELDS) for key, state in self.states.items()
+            )):
                 await self._save()
                 if self._save_failed:
                     # A failed restore save must not remove the retained ceiling
                     # at the clamp boundary. New cuts are still kept in memory.
                     for key, previous in before.items():
                         current = self.states[key]
-                        if previous.cut_kw is not None and (
+                        if key in restores or (previous.cut_kw is not None and (
                             current.cut_kw is None or current.cut_kw > previous.cut_kw
-                        ):
+                        )):
                             self.states[key] = replace(current, cut_kw=previous.cut_kw,
                                                        latched=previous.latched,
                                                        dormant_reason="guard_save_failed")
@@ -584,31 +601,44 @@ class SupplyGuardLoop:
                     selected = {i.id: requests[i.id] for i in self.topology.inverters
                                 if i.bank_id in member_banks and i.id in writes
                                 and i.id in requests}
-                    if not selected:
+                    if not selected or self._save_failed:
                         continue
+                    key = connection.id
+                    restore = restores.get(key)
+                    retained = self.states[key]
+                    if restore is not None:
+                        # Only this locked transaction may use the proposed allowance.
+                        self.states[key] = restore
                     try:
                         result = await self.native_writer.async_guard_locked(
                             selected, epoch=mirror.epoch or 0,
                             lower_only=bool(replay.intersection(selected)),
-                            cut_only=set(selected).difference(self.last_requested_a))
+                            cut_only=set(selected).difference(self.last_requested_a),
+                            require_target=restore is not None)
                         failed = result.outcome not in ("applied", "unchanged")
                     except Exception:
                         failed = True
+                    except BaseException:
+                        if restore is not None:
+                            self.states[key] = retained
+                        raise
                     if failed:
-                        self.decisions[connection.id] = replace(
-                            self.decisions[connection.id], write=False,
-                            warn_reason="guard_write_failed")
-                        current = self.states[connection.id]
-                        previous = before[connection.id]
-                        # A refused/unverified restore is not an all-clear. Keep
-                        # the old ceiling and require fresh headroom again.
-                        if previous.cut_kw is not None and (
-                            current.cut_kw is None or current.cut_kw > previous.cut_kw
-                        ):
-                            current = replace(current, cut_kw=previous.cut_kw,
-                                              latched=previous.latched, headroom_since=None)
-                        self.states[connection.id] = replace(current, restored=True)
-                        await self._save()
+                        self.decisions[key] = replace(self.decisions[key], write=False,
+                                                      warn_reason="guard_write_failed")
+                        self.states[key] = replace(retained, restored=True)
+                        if restore is None:
+                            await self._save()
+                    elif restore is not None:
+                        try:
+                            await self._save()
+                        finally:
+                            if self._save_failed:
+                                self.states[key] = replace(
+                                    retained, restores_used=restore.restores_used,
+                                    dormant_reason="guard_save_failed")
+                                self.decisions[key] = replace(
+                                    self.decisions[key], write=False,
+                                    warn_reason="guard_save_failed")
             if self.writer is not None and not self._save_failed:
                 for inv in self.topology.inverters:
                     requested_a = self.last_requested_a.get(inv.id, 0)

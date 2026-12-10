@@ -3,15 +3,17 @@ import asyncio
 from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.storage import Store
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
 from custom_components.ha_spark import native_write
-from custom_components.ha_spark.commands import ChargeCurrentLimit
+from custom_components.ha_spark.commands import ChargeCurrentLimit, IntentResult
 from custom_components.ha_spark.coordinator import SparkCoordinator
 from custom_components.ha_spark.guard_loop import SupplyGuardLoop
 from custom_components.ha_spark.solis_frames import Reading
@@ -34,14 +36,35 @@ async def guarded(
     freezer.move_to("2026-10-29T12:00:00Z")
     topology = deepcopy(STORED_TOPOLOGY)
     topology["connections"][0]["grid_power_entity"] = "sensor.grid"
-    topology["banks"][0]["one_way_charge_efficiency"] = getattr(request, "param", 0.949)
+    param = getattr(request, "param", 0.949)
+    two_connections = param == "two_connections"
+    topology["banks"][0]["one_way_charge_efficiency"] = 0.949 if two_connections else param
+    if two_connections:
+        topology["connections"].append({
+            **topology["connections"][0], "id": "grid2", "grid_power_entity": "sensor.grid2",
+        })
+        topology["banks"].append({**topology["banks"][0], "id": "bank2", "connection_id": "grid2"})
+        topology["inverters"].append({
+            **topology["inverters"][0], "id": "inv2", "bank_id": "bank2",
+            "transport": "native", "gateway_host": "gateway.invalid", "gateway_unit_id": 2,
+        })
     monkeypatch.setattr(test_native_device, "STORED_TOPOLOGY", topology)
 
     async def sleep(seconds: float) -> None:
         pass
 
     monkeypatch.setattr(native_write, "verify_sleep", sleep)
-    entry = await test_native_device.native_entry(hass, aioclient_mock)
+    entry_factory = test_native_device.MockConfigEntry
+
+    def with_second_claim(**kwargs: Any) -> test_native_device.MockConfigEntry:
+        claims = kwargs["options"]["gateway_claims"]
+        claims.append({**claims[0], "unit_id": 2})
+        return entry_factory(**kwargs)
+
+    with monkeypatch.context() as setup:
+        if two_connections:
+            setup.setattr(test_native_device, "MockConfigEntry", with_second_claim)
+        entry = await test_native_device.native_entry(hass, aioclient_mock)
     coordinator: SparkCoordinator = entry.runtime_data
     state = coordinator.authority.state
     assert state is not None
@@ -254,6 +277,84 @@ async def test_manual_ceiling_follows_fresh_resident_before_poll(
     assert native_transport.holding[43141] == 120
 
 
+async def test_manual_start_does_not_seed_a_cut_inverter(
+    guarded: SparkCoordinator, native_transport: FakeSolisDevice, freezer: FrozenDateTimeFactory,
+) -> None:
+    guard = guarded.guard
+    state = guarded.authority.state
+    assert guard is not None and state is not None
+    result = await guarded.writes.async_current(ChargeCurrentLimit(
+        kind="charge_current_limit", inverter_id="inv1", current_a=40), epoch=state.epoch)
+    assert result.outcome == "unchanged"
+    assert guard.last_requested_a == {"inv1": 40}
+    await cut(guarded, freezer)
+    assert guard.limiting and native_transport.holding[43141] == 189
+
+    decision = await guarded.control.async_request(TransitionRequest(target="manual"),
+        now=datetime.now(UTC), zone=ZoneInfo("Europe/London"))
+    assert decision.refusal is None
+    assert not guard.last_requested_a
+    for _ in range(11):
+        freezer.tick(timedelta(seconds=30))
+        await report(guarded, grid_w=1000)
+    assert guard.limiting and native_transport.holding[43141] == 189
+
+
+@pytest.mark.parametrize("session_stays_live", [False, True])
+async def test_epoch_changes_while_manual_start_reads_residents(
+    guarded: SparkCoordinator, native_transport: FakeSolisDevice, monkeypatch: pytest.MonkeyPatch,
+    session_stays_live: bool,
+) -> None:
+    guard = guarded.guard
+    state = guarded.authority.state
+    assert guard is not None and state is not None
+    result = await guarded.writes.async_current(ChargeCurrentLimit(
+        kind="charge_current_limit", inverter_id="inv1", current_a=30), epoch=state.epoch)
+    assert result.outcome == "applied"
+    assert guard.last_requested_a == {"inv1": 30}
+    native_transport.set_holding(43141, [250])
+    read = guarded.writes.async_residents_locked
+
+    async def read_with_epoch_change() -> dict[str, float]:
+        residents = await read()
+        current = guarded.authority.state
+        assert current is not None and current.manual_session is not None
+        assert await guarded.authority.async_save(current.model_copy(update={
+            "epoch": current.epoch + 1,
+            "manual_session": current.manual_session if session_stays_live else None,
+        }))
+        return residents
+
+    monkeypatch.setattr(guarded.writes, "async_residents_locked", read_with_epoch_change)
+    decision = await guarded.control.async_request(TransitionRequest(target="manual"),
+        now=datetime.now(UTC), zone=ZoneInfo("Europe/London"))
+    assert decision.refusal is None
+    current = guarded.authority.state
+    assert current is not None
+    if session_stays_live:
+        assert (guard._request_epoch, guard._manual_epoch) == (current.epoch, current.epoch)
+        assert guard.last_requested_a == {"inv1": 25}
+    else:
+        assert guard._manual_epoch is None
+        assert guard.last_requested_a == {"inv1": 30}
+
+
+async def evaluate_once(
+    coordinator: SparkCoordinator, *, grid_w: float, second_grid_w: float | None = None,
+) -> None:
+    """Drive a fresh report without publishing an HA event that queues a replay."""
+    guard = coordinator.guard
+    assert guard is not None
+    now = datetime.now(UTC)
+    readings: dict[str, tuple[float | None, datetime | None]] = {"sensor.grid": (grid_w, now)}
+    power = Reading(now, (0,) * 20 + (2000,), 0)
+    coordinator.native.readings["inv1"]["input_33132"] = power
+    if second_grid_w is not None:
+        readings["sensor.grid2"] = (second_grid_w, now)
+        coordinator.native.readings["inv2"]["input_33132"] = power
+    await guard.async_evaluate(readings)
+
+
 async def test_refused_new_epoch_request_cannot_restore_old_target(
     guarded: SparkCoordinator, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -296,6 +397,145 @@ async def test_refused_restore_retains_ceiling(
     await report(guarded, grid_w=limit_w - 100, inverter_w=900)
     assert guard.limiting
     assert native_transport.holding[43141] == ceiling
+
+
+@pytest.mark.parametrize("already_at_target", [False, True])
+async def test_lower_only_replay_must_verify_restore_target(
+    guarded: SparkCoordinator, native_transport: FakeSolisDevice,
+    freezer: FrozenDateTimeFactory, monkeypatch: pytest.MonkeyPatch, already_at_target: bool,
+) -> None:
+    guard = guarded.guard
+    state = guarded.authority.state
+    assert guard is not None and state is not None
+    connection = guard.topology.connections[0].id
+    result = await guarded.writes.async_current(ChargeCurrentLimit(
+        kind="charge_current_limit", inverter_id="inv1", current_a=40), epoch=state.epoch)
+    assert result.outcome == "unchanged"
+    await cut(guarded, freezer)
+    old_cut = guard.states[connection].cut_kw
+    assert old_cut is not None and native_transport.holding[43141] == 189
+    async with guard.lock:
+        guard.states[connection] = replace(guard.states[connection], latched=True)
+        await guard._save()
+
+    # Refuse the first restore, then refuse each cut replay as headroom builds again.
+    native_transport.set_input(33132, [0])
+    for _ in range(21):
+        freezer.tick(timedelta(seconds=30))
+        await evaluate_once(guarded, grid_w=1000)
+    assert guard.states[connection].restored and guard.states[connection].latched
+    assert guard.states[connection].restores_used == 0
+    assert guard.states[connection].cut_kw == old_cut
+
+    write = guarded.writes.async_guard_locked
+    replays: list[dict[str, Any]] = []
+
+    async def observe_replay(requests: dict[str, float], **kwargs: Any) -> IntentResult:
+        replays.append(kwargs)
+        return await write(requests, **kwargs)
+
+    monkeypatch.setattr(guarded.writes, "async_guard_locked", observe_replay)
+    if already_at_target:
+        native_transport.set_holding(43141, [400])
+    native_transport.set_input(33132, [32])
+    freezer.tick(timedelta(seconds=30))
+    await evaluate_once(guarded, grid_w=1000)
+    assert len(replays) == 1 and replays[0]["lower_only"] and replays[0]["require_target"]
+    assert native_transport.holding[43141] == (400 if already_at_target else 189)
+    expected_cut = None if already_at_target else old_cut
+    assert guard.states[connection].cut_kw == expected_cut
+    assert guard.states[connection].latched is not already_at_target
+    assert guard.states[connection].restores_used == int(already_at_target)
+    saved = await Store[dict[str, dict[str, object]]](
+        guarded.hass, 1, guard.store.key,
+    ).async_load()
+    assert saved is not None
+    assert saved[connection]["cut_kw"] == expected_cut
+    assert saved[connection]["latched"] is not already_at_target
+    assert saved[connection]["restores_used"] == int(already_at_target)
+
+
+@pytest.mark.parametrize("guarded", ["two_connections"], indirect=True)
+@pytest.mark.parametrize("write_outcome", ["failed", "cancelled", "raises", "applied"])
+async def test_restore_persists_cut_until_verified(
+    guarded: SparkCoordinator, native_transport: FakeSolisDevice,
+    freezer: FrozenDateTimeFactory, monkeypatch: pytest.MonkeyPatch, write_outcome: str,
+) -> None:
+    guard = guarded.guard
+    state = guarded.authority.state
+    assert guard is not None and state is not None
+    connection = guard.topology.connections[0].id
+    second = FakeSolisDevice()
+    second.set_input(33132, [32])
+    second.set_holding(43141, [400])
+    monkeypatch.setattr(guarded.native, "transport", lambda inv: (
+        native_transport if inv.gateway_unit_id == 1 else second))
+    await guarded.async_reprobe("inv2")
+    result = await guarded.writes.async_current(ChargeCurrentLimit(
+        kind="charge_current_limit", inverter_id="inv1", current_a=40), epoch=state.epoch)
+    assert result.outcome == "unchanged"
+    await cut(guarded, freezer)
+    old_cut = guard.states[connection].cut_kw
+    assert old_cut is not None and native_transport.holding[43141] == 189
+    async with guard.lock:
+        guard.states[connection] = replace(guard.states[connection], latched=True)
+        await guard._save()
+    write = guarded.writes.async_guard_locked
+    checked = False
+
+    async def assert_cut_saved(expected_cut: float | None, restores_used: int) -> None:
+        saved = await Store[dict[str, dict[str, object]]](
+            guarded.hass, 1, guard.store.key,
+        ).async_load()
+        assert saved is not None
+        assert saved[connection]["cut_kw"] == expected_cut
+        assert saved[connection]["latched"] == (expected_cut is not None)
+        assert saved[connection]["restores_used"] == restores_used
+
+    async def restore(requests: dict[str, float], **kwargs: Any) -> IntentResult:
+        nonlocal checked
+        if "inv1" not in requests:
+            return await write(requests, **kwargs)
+        await assert_cut_saved(old_cut, 0)
+        checked = True
+        if write_outcome == "cancelled":
+            raise asyncio.CancelledError
+        if write_outcome == "raises":
+            raise RuntimeError("restore interrupted")
+        if write_outcome == "failed":
+            return IntentResult(outcome="failed")
+        return await write(requests, **kwargs)
+
+    async def headroom(*, overload_second: bool = False) -> None:
+        freezer.tick(timedelta(seconds=30))
+        limit_w = guard.limits.connections[1].import_kw * 1000
+        await evaluate_once(guarded, grid_w=1000,
+                            second_grid_w=limit_w + 1000 if overload_second else 1000)
+
+    monkeypatch.setattr(guarded.writes, "async_guard_locked", restore)
+    for _ in range(9):
+        await headroom()
+    await headroom(overload_second=True)
+    assert not checked
+    assert second.holding[43141] == 400
+    if write_outcome == "cancelled":
+        with pytest.raises(asyncio.CancelledError):
+            await headroom(overload_second=True)
+    else:
+        await headroom(overload_second=True)
+        assert second.holding[43141] == 189
+    assert checked
+    if write_outcome in ("raises", "failed"):
+        assert guard.decisions[connection].warn_reason == "guard_write_failed"
+    verified = write_outcome == "applied"
+    expected_cut = None if verified else old_cut
+    assert guard.states[connection].cut_kw == expected_cut
+    assert guard.states[connection].latched is not verified
+    assert guard.states[connection].restores_used == int(verified)
+    assert native_transport.holding[43141] == (400 if verified else 189)
+    await assert_cut_saved(expected_cut, int(verified))
+    await guard.async_stop()
+    await assert_cut_saved(expected_cut, int(verified))
 
 
 @pytest.mark.parametrize("fail_reduction", [False, True])

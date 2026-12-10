@@ -570,10 +570,12 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
 
     async def async_guard_locked(self, requests: dict[str, float], *, epoch: int,
                                  lower_only: bool = False,
-                                 cut_only: set[str] | None = None) -> IntentResult:
+                                 cut_only: set[str] | None = None,
+                                 require_target: bool = False) -> IntentResult:
         """Clamp all connection peers, reductions first; caller holds guard.lock.
 
         Replay and request-less protection can only lower the fresh resident.
+        A restore requires every clamped target to verify, even during replay.
         Requests here are ephemeral and never become future restore targets.
         """
         guard = self.coordinator.guard
@@ -581,9 +583,10 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
             return IntentResult(outcome="refused", reason="limits")
         mismatches: set[str] = set()
         results: list[IntentResult] = []
+        target_missed = False
         try:
             async with self.coordinator.native.lock:
-                planned: list[tuple[Inverter, float, float]] = []
+                planned: list[tuple[Inverter, float, float, float]] = []
                 banks = {b.id: b for b in guard.topology.banks}
                 connections = {banks[i.bank_id].connection_id for i in guard.topology.inverters
                                if i.id in requests}
@@ -610,20 +613,28 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
                         return IntentResult(outcome="refused", reason="limits")
                     only_lower = lower_only or inverter.id in (cut_only or set())
                     target = min(intent.charge_a, resident / 10) if only_lower else intent.charge_a
-                    planned.append((inverter, target, resident / 10))
+                    planned.append((inverter, target, resident / 10, intent.charge_a))
                 planned.sort(key=lambda item: item[1] >= item[2])
-                for inverter, target, _ in planned:
+                for inverter, target, _, intended in planned:
                     result = await self._async_commit(inverter, target, epoch, mismatches,
                         policy=WritePolicy.GUARD,
                         lower_only=lower_only or inverter.id in (cut_only or set()))
                     results.append(result)
                     if result.outcome not in ("applied", "unchanged"):
                         break
+                    if require_target and (result.written_a is None
+                            or current_word(result.written_a) != current_word(intended)):
+                        target_missed = True
         finally:
             for inverter_id in mismatches:
                 await self.coordinator.native.async_readback_mismatch(inverter_id)
-        return max(results, key=lambda r: _SEVERITY.index(r.outcome)) if results else (
+        result = max(results, key=lambda r: _SEVERITY.index(r.outcome)) if results else (
             IntentResult(outcome="unchanged"))
+        if require_target and (not results or target_missed) and result.outcome in (
+            "applied", "unchanged",
+        ):
+            return IntentResult(outcome="unverified")
+        return result
 
     async def async_current(self, request: ChargeCurrentLimit | ChargeWindow | ExportNone,
                             *, epoch: int) -> IntentResult:
@@ -672,9 +683,8 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
                 result, keep = await slots.window(
                     guard, request, leave_slot2=inverter.id in self.slot2_dated)
             else:
-                result, attempted = await self._async_transaction(
+                result, keep = await self._async_transaction(
                     guard, inverter, request, epoch, mismatches)
-                keep = attempted and result.outcome != "refused"
         except BaseException:
             self._restore(guard, inverter.id, previous)
             raise
@@ -697,7 +707,7 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
                                  mismatches: set[str], *,
                                  commit: Callable[[Inverter, float], Awaitable[IntentResult]] | None
                                  = None) -> tuple[IntentResult, bool]:
-        """The requested device's result, and whether its write was attempted."""
+        """Report the transaction outcome and whether the requested commit was not refused."""
         banks = {b.id: b for b in guard.topology.banks}
         connection = banks[inverter.bank_id].connection_id
         peers = [i for i in guard.topology.inverters
@@ -741,11 +751,12 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
             # A failed peer stopped the transaction before this device:
             # report the peer's outcome without attributing its written current.
             return IntentResult(outcome=result.outcome, reason=result.reason), False
+        keep = requested_result.outcome != "refused"
         if result.outcome in ("applied", "unchanged"):
-            return requested_result, True
-        # A later peer failed: its outcome, never its current.
+            return requested_result, keep
+        # Report the failure without attributing a failed peer's current.
         return IntentResult(outcome=result.outcome, reason=result.reason,
-                            written_a=requested_result.written_a), True
+                            written_a=requested_result.written_a), keep
 
     @staticmethod
     async def _read(transport: Transport, inverter: Inverter, *, input_: bool = False
