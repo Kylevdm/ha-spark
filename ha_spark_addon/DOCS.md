@@ -1382,7 +1382,8 @@ ha-spark stores only a hash of the token. `list` prints a JSON array with
 `name`, `level`, `created_at`, `last_authenticated_at` and `revoked_at` for each
 client, never its token. `revoke` permanently stops that token from working
 without affecting other clients. `revoke` and `set-level` print nothing on
-success. All clients are `read`. Replace obsolete shared credentials with named clients.
+success. If the credential store can't be read or written, commands report it as
+unavailable rather than as a name conflict. All clients are `read`. Replace obsolete shared credentials with named clients.
 
 #### What clients can read
 
