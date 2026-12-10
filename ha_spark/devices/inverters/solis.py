@@ -1408,7 +1408,8 @@ class SolisDevice:
                 ))
             # #446: a request already found on an ambiguous Off is confirmed only
             # by an Off written over a switch that read On, never by a blind write.
-            ambiguous = current != "on" and any(h.unowned_notified for h in records) and not any(
+            ambiguous = wanted == "Off" and current != "on" and any(
+                h.unowned_notified for h in records) and not any(
                 h.owned and h.confirmed for h in records)
             mismatch = await self._select_option(entity, wanted)
             if not mismatch and store is not None and store.state is not None:

@@ -1180,7 +1180,7 @@ async def _unowned_off_notice(
     for device in dict.fromkeys(h.device for h in records):
         try:
             await send_notification(
-                settings, rest, "ha-spark hold not released",
+                settings, rest, "ha-spark hold not confirmed",
                 "A protection hold could not be confirmed as owned: the inverter "
                 f"power switch {device.power_switch} already reads Off. ha-spark will "
                 "not turn it back On; switch it On yourself when the battery may "
@@ -1188,7 +1188,7 @@ async def _unowned_off_notice(
                 "hold_not_released",
             )
         except Exception:  # noqa: BLE001 - notice failure must not block protection
-            log.warning("Unowned-Off notification failed")
+            log.warning("Unowned-Off notification failed for %s", device.power_switch)
 
 
 def hold_reconcile_intent(
@@ -1350,7 +1350,7 @@ async def reconcile_tick(
                     if (record.unowned_notified and not record.confirmed
                             and readings.get(record.device.power_switch) == "on"):
                         continue  # the owner switched On: nothing of ours is held
-                    if record.device in ambiguous and not record.confirmed:
+                    if record.device in ambiguous:
                         if not record.unowned_notified:
                             record = record.model_copy(update={"unowned_notified": True})
                             unowned.append(record)
