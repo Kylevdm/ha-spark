@@ -160,6 +160,21 @@ def test_unreadable_store_is_not_empty_and_changes_fail(state, stats, caplog):
     stats.assert_not_called()
 
 
+def test_remove_on_unusable_db_path_is_unavailable(state, tmp_path, caplog):
+    # A parent that is a regular file is an unusable store, not a missing fact (#903).
+    blocker = tmp_path / "blocker.db"
+    blocker.touch()
+    state.settings = state.settings.model_copy(update={"db_path": str(blocker / "ha.db")})
+    before = {entry.name for entry in tmp_path.iterdir()}
+    with owner_client(state) as client:
+        response = client.post(REMOVE, headers=HEADERS, json={"id": 1})
+    assert check(response, 503) == {"error": "facts unavailable"}
+    assert {entry.name for entry in tmp_path.iterdir()} == before
+    assert blocker.read_bytes() == b""
+    assert "NotADirectory" not in response.text + caplog.text
+    state.executor.submit.assert_not_called()
+
+
 @pytest.mark.parametrize("history", ["learned", "failure", "too thin"])
 def test_away_effect_matches_forecast_learning_or_fallback(state, stats, history, caplog):
     if history == "learned":
