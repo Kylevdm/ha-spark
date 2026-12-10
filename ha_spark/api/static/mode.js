@@ -1,5 +1,5 @@
 import {html, useEffect, useRef, useState} from "./vendor/htm-3.1.1-preact-standalone.module.js";
-import {formatDateTime} from "./dates.js";
+import {formatDate, formatDateTime} from "./dates.js";
 import {fallbackSentence, headerStatus, modeWord, transitionSentence} from "./header.js";
 
 const TARGETS = ["observe", "protect", "optimise"];
@@ -10,6 +10,13 @@ const CONFIRM_MODE = {
         + "supervised: a person must be present for preparation and verified cleanup. "
         + "Before enabling, disable any pre-existing automations or manual schedules that write "
         + "the same devices.",
+};
+const MANUAL_DURATIONS = {
+    one_hour: "One hour", until_tomorrow: "Until tomorrow", until_resumed: "Until resumed",
+};
+const MANUAL_REASONS = {
+    integration_update_required: "Update the Home Assistant integration to preview this end time.",
+    deadline_unknown: "The household clock or end time is not available. Choose another duration or try again later.",
 };
 const CONFIRM_END = "End this export supervision? Check that the battery stops exporting afterwards.";
 const READ_FAILED = "Could not load current authority. Refresh before requesting a change.";
@@ -123,17 +130,18 @@ function ArmExport({event, disabled, onArm}) {
     </section>`;
 }
 
-function StatusDeck({view, readOnly, disabled, arm, end, dates}) {
+function StatusDeck({view, readOnly, disabled, arm, end, dates, startManual, choose}) {
     const deck = modeDeck(view, dates);
     const native = view.authority_owner === "integration";
-    const manual = view.manual_session;
+    const manual = native && view.manual_session;
     const planned = view.planned_export;
     const supervisions = list(view.supervisions);
     const {notices} = headerStatus({authority: {save_failed: view.save_failed}, operating_mode: view.mode});
     return html`<div class="mode-deck">
         <section class="mode-card mode-current">
             <h2>Operating mode: ${deck.mode}</h2>
-            <p>${deck.transition ?? (deck.transitionState === "None" ? "No change in progress."
+            <p>${deck.transition ?? (manual ? "Paused while you have manual control."
+                : deck.transitionState === "None" ? "No change in progress."
                 : `Transition state: ${deck.transitionState.toLowerCase()}.`)}</p>
             <p>${deck.fallback}</p>
             ${notices.map(note => html`<p key=${note}>${note}</p>`)}
@@ -142,7 +150,25 @@ function StatusDeck({view, readOnly, disabled, arm, end, dates}) {
             <p class="mode-note">${view.last_changed_at && !native
                 ? `Last change: ${when(view.last_changed_at, dates)} · Requester: ${deck.requester}.`
                 : `Requester: ${deck.requester}.`}</p>
+            ${native && !manual && !readOnly && (view.mode === "protect" || view.mode === "optimise")
+                ? html`<button type="button" class="mode-wide" disabled=${disabled} onClick=${startManual}>
+                    Take manual control…</button>` : null}
+            ${native && !manual && view.mode === "observe"
+                ? html`<p>Manual control needs Protect or Optimise</p>` : null}
         </section>
+        ${manual ? html`<section class="mode-card mode-manual-active">
+            <h2>You have manual control</h2>
+            <ol class="mode-timeline">
+                <li class="mode-timeline-current"><strong>You took control</strong></li>
+                <li class="mode-timeline-current"><strong>Now</strong><span>The inverter is yours.
+                    Battery-to-car protection ${manual.keep_protection ? "stays on" : "is off"} during the session.</span></li>
+                <li><strong>${manual.deadline ? when(manual.deadline, dates) : "Until you resume"}</strong>
+                    <span>Returns to ${modeWord(manual.return_to)}</span></li>
+            </ol>
+            ${manual.override_soc_trust ? html`<p>Charge edits are allowed while SoC is untrusted.</p>` : null}
+            <button type="button" class="mode-wide mode-primary" disabled=${disabled} onClick=${() => choose("resume")}>
+                Resume automatic control now</button>
+        </section>` : null}
         <section class="mode-card">
             <h2>Battery holds</h2>
             ${deck.holds === null ? html`<p>Hold state is unknown.</p>` : deck.holds.length
@@ -168,13 +194,6 @@ function StatusDeck({view, readOnly, disabled, arm, end, dates}) {
                 </li>`)}</ul>` : html`<p>${deck.mode === "Unknown"
                     ? "Supervision state is unknown." : "No active supervisions."}</p>`}
         </section>` : null}
-        ${manual ? html`<section class="mode-card">
-            <h2>Manual control</h2>
-            <p>Manual control is active ${manual.deadline ? `until ${when(manual.deadline, dates)}`
-                : "until you resume automatic control"}. Return mode: ${modeWord(manual.return_to)}.</p>
-            <p>Battery-to-car protection ${manual.keep_protection ? "stays on" : "is off"} during the session.</p>
-            ${manual.override_soc_trust ? html`<p>Charge edits are allowed while SoC is untrusted.</p>` : null}
-        </section>` : null}
         ${planned && view.mode === "optimise" && !readOnly ? html`<${ArmExport}
             event=${planned} disabled=${disabled} onArm=${arm}/>` : null}
         <${Details} view=${view} deck=${deck} supervisions=${supervisions}/>
@@ -184,6 +203,7 @@ function StatusDeck({view, readOnly, disabled, arm, end, dates}) {
 function EntryChecks({view, disabled, choose}) {
     const {checks} = modeDeck(view);
     const unknown = view.mode === "authority_unknown";
+    const manual = view.authority_owner === "integration" && view.manual_session;
     return html`<section class="mode-card mode-rail" aria-labelledby="mode-change">
         <h2 id="mode-change">Change operating mode</h2>
         <p class="mode-note">Entry preconditions (checked again when requested)</p>
@@ -191,8 +211,11 @@ function EntryChecks({view, disabled, choose}) {
             <h3>${modeWord(target)}</h3>
             <p>${result}</p>
             ${reasons.length ? html`<ul>${reasons.map((reason, index) => html`<li key=${index}>${reason}</li>`)}</ul>` : null}
-            ${!unknown || target === "observe" ? html`<button type="button" disabled=${disabled}
-                onClick=${() => choose(target)}>${unknown ? "Confirm Observe" : `Request ${modeWord(target)}`}</button>` : null}
+            ${manual && manual.return_to === target ? html`<p>Returns here when manual control ends.</p>`
+                : !unknown || target === "observe" ? html`<button type="button" disabled=${disabled}
+                    onClick=${() => choose(target)}>${unknown ? "Confirm Observe" : manual
+                        ? target === "observe" ? "Stop and go to Observe" : `Return to ${modeWord(target)} instead`
+                        : `Request ${modeWord(target)}`}</button>` : null}
         </div>`)}
     </section>`;
 }
@@ -216,6 +239,95 @@ function Confirmation({pending, disabled, confirm, cancel}) {
     </dialog>`;
 }
 
+function manualEnd(preview) {
+    if (preview.duration === "until_resumed") return "I resume";
+    if (preview.duration === "one_hour") return preview.local_time ? `about ${preview.local_time}` : null;
+    return `${preview.local_time} ${preview.day}`;
+}
+
+function ManualSheet({draft, dates, disabled, submit, cancel}) {
+    const dialog = useRef(null);
+    const [choice, setChoice] = useState({duration: "until_tomorrow"});
+    const [result, setResult] = useState(null);
+    const [keepProtection, setKeepProtection] = useState(true);
+    useEffect(() => {
+        const modal = dialog.current;
+        modal.showModal();
+        return () => modal.close();
+    }, []);
+    useEffect(() => {
+        const controller = new AbortController();
+        async function load() {
+            try {
+                const response = await fetch(`api/mode/manual-preview?duration=${choice.duration}`,
+                    {cache: "no-store", signal: controller.signal});
+                if (!response.ok) throw new Error("preview unavailable");
+                const preview = await response.json();
+                if (preview.duration !== choice.duration || (choice.duration === "until_tomorrow"
+                    && !preview.reason && (!preview.local_time || !preview.day
+                        || !Number.isFinite(Date.parse(preview.deadline))))) throw new Error("invalid preview");
+                if (!controller.signal.aborted) setResult({choice, preview});
+            } catch {
+                if (!controller.signal.aborted) setResult({choice, failed: true});
+            }
+        }
+        void load();
+        return () => controller.abort();
+    }, [choice]);
+
+    const current = result?.choice === choice ? result : null;
+    const preview = current?.preview;
+    const ready = preview && !preview.reason;
+    const end = ready ? manualEnd(preview) : null;
+    const localDate = value => formatDate(value?.local_date, dates?.format, dates?.now);
+    const date = ready ? localDate(preview) : null;
+    const label = !ready ? "Take control" : choice.old ? `Confirm new end: ${end}`
+        : end ? `Take control until ${end}` : "Take control for one hour";
+
+    async function confirm() {
+        if (disabled || !ready) return;
+        const body = {...draft.body, duration: preview.duration, keep_protection: keepProtection};
+        if (preview.duration === "until_tomorrow") body.expected_deadline = preview.deadline;
+        const changed = await submit({...draft, body});
+        if (changed) setChoice({...choice, old: preview});
+        else if (changed === false) cancel();
+    }
+
+    return html`<dialog class="mode-dialog mode-manual-sheet" ref=${dialog} aria-labelledby="manual-title"
+        onCancel=${event => { event.preventDefault(); if (!disabled) cancel(); }}>
+        <h2 id="manual-title">Take manual control</h2>
+        ${choice.old ? html`<div class="header-notice" role="alert">
+            <strong>The end time changed. Manual control has not started.</strong>
+            <p>You were shown <s>${manualEnd(choice.old)}, ${localDate(choice.old)}</s>.
+                ${ready ? html` It is now <strong>${end}, ${date}</strong>.` : null}</p>
+        </div>` : null}
+        <div class="mode-duration" role="group" aria-label="Duration">
+            ${Object.entries(MANUAL_DURATIONS).map(([duration, name]) => html`<button key=${duration}
+                type="button" aria-pressed=${choice.duration === duration} disabled=${disabled}
+                onClick=${() => setChoice({duration, old: duration === choice.duration ? choice.old : null})}>
+                ${duration === "until_tomorrow" && preview?.duration === duration && end ? `Until ${end}` : name}
+            </button>`)}
+        </div>
+        <ol class="mode-timeline">
+            <li class="mode-timeline-current"><strong>Now</strong>
+                <span>The plan stops. You set the inverter yourself.</span></li>
+            <li aria-live="polite"><strong>${ready ? (preview.duration === "until_resumed"
+                ? "When you press Resume" : end ?? "In one hour")
+                : current ? "End time unavailable" : "Loading preview…"}</strong>
+                ${date ? html`<span>${date} · ${preview.zone}</span>` : null}
+                ${current && !ready ? html`<span>${Object.hasOwn(MANUAL_REASONS, preview?.reason)
+                    ? MANUAL_REASONS[preview.reason] : "Could not load the preview. Choose a duration to try again."}</span>` : null}
+            </li>
+            <li><strong>Then</strong><span>ha-spark checks conditions and returns to ${draft.returnTo}.</span></li>
+        </ol>
+        <label><input type="checkbox" checked=${keepProtection} disabled=${disabled}
+            onChange=${event => setKeepProtection(event.currentTarget.checked)}/> Keep car protection on</label>
+        <button type="button" class="mode-wide mode-primary" disabled=${disabled || !ready} onClick=${confirm}>
+            ${disabled ? "Waiting for the daemon…" : label}</button>
+        <button type="button" class="mode-wide" disabled=${disabled} autoFocus onClick=${cancel}>Cancel</button>
+    </dialog>`;
+}
+
 function modeReply(response, body) {
     if (response.status === 409) return {text: "Conflict: " + body.error
         + ". Status reloaded. Review it and click again; nothing is retried automatically."};
@@ -235,6 +347,7 @@ function ModePanel({health, refresh, daemonRunning, repair, dates}) {
     const [view, setView] = useState(null);
     const [busy, setBusy] = useState(false);
     const [pending, setPending] = useState(null);
+    const [manualDraft, setManualDraft] = useState(null);
     const [message, setMessage] = useState({text: "Loading…"});
     // The ref takes the lock before a rerender and invalidates old handlers as
     // soon as a read starts. Only the displayed view can originate a request.
@@ -243,7 +356,7 @@ function ModePanel({health, refresh, daemonRunning, repair, dates}) {
     const displayed = daemonRunning ? view : health.authority;
     const disabled = busy || !daemonRunning || readOnly;
 
-    async function read() {
+    async function read({afterRequest = false} = {}) {
         state.view = null;
         setView(null);
         if (!daemonRunning) return;
@@ -262,7 +375,7 @@ function ModePanel({health, refresh, daemonRunning, repair, dates}) {
         } catch {
             if (state.active) {
                 setPending(null);
-                setMessage({text: READ_FAILED});
+                if (!afterRequest) setMessage({text: READ_FAILED});
             }
         }
     }
@@ -299,6 +412,7 @@ function ModePanel({health, refresh, daemonRunning, repair, dates}) {
         state.locked = true;
         setBusy(true);
         setMessage({text: "Waiting for the daemon…"});
+        let deadlineChanged = false;
         try {
             const response = await fetch(request.path, {
                 method: "POST",
@@ -306,6 +420,8 @@ function ModePanel({health, refresh, daemonRunning, repair, dates}) {
                 body: JSON.stringify(request.body),
             });
             const body = await response.json();
+            deadlineChanged = request.body.target === "manual" && response.status === 409
+                && body.error === "deadline_changed";
             if (state.active) setMessage(request.kind === "mode" ? modeReply(response, body) : {
                 text: response.ok
                     ? "Supervision request accepted. Verify the record and device state below."
@@ -317,7 +433,7 @@ function ModePanel({health, refresh, daemonRunning, repair, dates}) {
                 : "Request outcome unknown. Reload status before trying again."});
         } finally {
             if (state.active) {
-                await read();
+                await read({afterRequest: true});
                 if (state.active) await refresh();
                 if (state.active) {
                     state.locked = false;
@@ -325,6 +441,19 @@ function ModePanel({health, refresh, daemonRunning, repair, dates}) {
                 }
             }
         }
+        return deadlineChanged && state.active && canStartManual(state.view);
+    }
+
+    function canStartManual(current) {
+        return current?.authority_owner === "integration" && !current.manual_session
+            && (current.mode === "protect" || current.mode === "optimise");
+    }
+
+    function startManual() {
+        if (view !== state.view || pending || !canStartManual(view)) return;
+        const request = {kind: "mode", path: "api/mode",
+            body: {target: "manual", expected_epoch: view.epoch}, returnTo: modeWord(view.mode)};
+        if (allowed(request)) setManualDraft(request);
     }
 
     function choose(target) {
@@ -335,7 +464,11 @@ function ModePanel({health, refresh, daemonRunning, repair, dates}) {
             expected_epoch: view.mode === "authority_unknown" ? null : view.epoch}};
         if (!allowed(request)) return;
         if (target === "observe") void submit(request);
-        else setPending({...request, text: CONFIRM_MODE[target]});
+        else setPending({...request, text: target === "resume"
+            ? "Resume automatic control now? ha-spark checks current conditions first."
+            : view.authority_owner === "integration" && view.manual_session
+                ? `Return to ${modeWord(target)} instead when manual control ends?`
+                : CONFIRM_MODE[target]});
     }
 
     function arm(body) {
@@ -366,10 +499,13 @@ function ModePanel({health, refresh, daemonRunning, repair, dates}) {
         ${readOnly ? html`<p>Configuration needs repair: protection and optimisation are
             suspended until a valid configuration is imported.</p>` : null}
         ${displayed ? html`<div class="mode-layout">
-            <${StatusDeck} view=${displayed} readOnly=${readOnly} disabled=${disabled} arm=${arm} end=${end} dates=${dates}/>
+            <${StatusDeck} view=${displayed} readOnly=${readOnly} disabled=${disabled} arm=${arm}
+                end=${end} dates=${dates} startManual=${startManual} choose=${choose}/>
             ${!readOnly && displayed.preconditions ? html`<${EntryChecks}
                 view=${displayed} disabled=${disabled} choose=${choose}/>` : null}
         </div>` : null}
+        ${manualDraft ? html`<${ManualSheet} draft=${manualDraft} dates=${dates} disabled=${disabled}
+            submit=${submit} cancel=${() => setManualDraft(null)}/>` : null}
         <${Confirmation} pending=${pending} disabled=${disabled || !view} confirm=${confirm}
             cancel=${() => setPending(null)}/>
     </section>`;

@@ -70,6 +70,9 @@ def test_mode_cli_parser() -> None:
     assert cli.build_parser().parse_args(["mode", "set", "protect"]).target == "protect"
     args = cli.build_parser().parse_args(["mode", "confirm-observe"])
     assert args.mode_command == "confirm-observe"
+    parser = cli.build_parser()
+    assert not parser.parse_args(["mode", "manual"]).yes
+    assert parser.parse_args(["mode", "manual", "--yes"]).yes
 
 
 def test_ingress_panel_stays_admin_only() -> None:

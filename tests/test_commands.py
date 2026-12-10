@@ -73,12 +73,20 @@ def test_batches_reject_out_of_order_or_more_than_sixteen():
 @pytest.mark.parametrize("target", ["manual", "resume"])
 def test_cli_manual_and_resume_submit_once_with_seen_epoch(tmp_path, monkeypatch, target):
     settings = Settings(ha_url="http://ha.test", ha_token="unused", db_path=str(tmp_path / "db"))
-    submit = AsyncMock(side_effect=[Reply(authority={"epoch": 4}), Reply(error="pending")])
+    args = ["mode", target]
+    replies = [Reply(authority={"epoch": 4})]
+    if target == "manual":
+        args.append("--yes")
+        replies.append(Reply(manual_preview={"duration": "one_hour", "local_time": None}))
+    replies.append(Reply(error="pending"))
+    submit = AsyncMock(side_effect=replies)
     monkeypatch.setattr(cli, "submit_socket", submit)
     monkeypatch.setattr(cli, "load_settings", lambda **kwargs: settings)
-    assert cli.main(["mode", target]) == 1
-    assert submit.await_count == 2
-    assert submit.await_args_list[1].kwargs == {
+    assert cli.main(args) == 1
+    ops = [call.args[1] for call in submit.await_args_list]
+    assert ops == (["authority_status", "manual_preview", "mode"] if target == "manual"
+                   else ["authority_status", "mode"])
+    assert submit.await_args_list[-1].kwargs == {
         "target": target, "expected_epoch": 4, "duration": "one_hour", "keep_protection": True,
     }
 

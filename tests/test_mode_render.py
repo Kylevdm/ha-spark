@@ -1,5 +1,6 @@
 """Mode deck snapshots and existing owner requests against the read-only preview."""
 
+import json
 from collections.abc import Iterator
 
 import pytest
@@ -17,7 +18,7 @@ from tests.test_ui_render import preview_origin as preview_origin  # noqa: E402
 
 MODE_SCENARIOS = (
     "base", "native", "mode-supervision", "mode-holds", "mode-transition",
-    "mode-export", "mode-unknown", "mode-manual",
+    "mode-export", "mode-unknown", "mode-manual", "mode-manual-ready",
 )
 
 
@@ -105,9 +106,10 @@ def test_mode_deck_details(mode_page, preview_origin, width):
         assert main.get_by_role("button", name="Confirm Observe").is_enabled()
         assert not main.get_by_role("button", name="Request", exact=False).count()
     elif scenario == "mode-manual":
-        assert "Manual control is active" in main.inner_text()
-        assert main.get_by_role("button", name="Request Protect").is_enabled()
-        assert not main.get_by_role("button", name="Resume").count()
+        assert "You have manual control" in main.inner_text()
+        assert "Returns here when manual control ends." in main.inner_text()
+        assert not main.get_by_role("button", name="Request Protect").count()
+        assert main.get_by_role("button", name="Resume automatic control now").is_enabled()
 
     main.get_by_text("Details", exact=True).click()
     pw.expect(details).to_have_attribute("open", "")
@@ -133,6 +135,144 @@ def record_post(route, requests, status=200, body=None):
     requests.append((request.method, request.headers["x-ha-spark-request"], request.post_data))
     assert request.headers["content-type"] == "application/json"
     route.fulfill(status=status, json={} if body is None else body)
+
+
+@pytest.mark.parametrize(("preview_origin", "mode"), [
+    ("base", "addon"), ("native", "observe"), ("mode-manual-ready", "optimise"),
+    ("mode-manual-ready", "protect"),
+], indirect=["preview_origin"])
+def test_manual_entry_follows_ownership_and_mode(mode_page, preview_origin, mode):
+    scenario, origin = preview_origin
+    if mode == "protect":
+        mode_page.route("**/api/mode", lambda route: route.fulfill(json={
+            **fixture_payload(scenario, "mode"), "mode": "protect",
+        }))
+    main = open_mode(mode_page, origin)
+    start = main.get_by_role("button", name="Take manual control…")
+    observe = main.get_by_text("Manual control needs Protect or Optimise", exact=True)
+    if mode in ("protect", "optimise"):
+        assert start.is_enabled()
+        assert observe.count() == 0
+    else:
+        assert start.count() == 0
+        assert observe.count() == (1 if mode == "observe" else 0)
+        assert main.get_by_text("You have manual control", exact=True).count() == 0
+
+
+@pytest.mark.parametrize("preview_origin", ["mode-manual-ready"], indirect=True)
+@pytest.mark.parametrize("width", [390, 1024, 1280])
+def test_manual_sheet_previews_and_confirms_a_changed_deadline(mode_page, preview_origin, width):
+    scenario, origin = preview_origin
+    mode_page.set_viewport_size({"width": width, "height": 844 if width == 390 else 900})
+    errors = []
+    mode_page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error"
+                 and "409" not in msg.text else None)
+    requests = []
+    previews = []
+    original = fixture_payload(scenario, "manual-preview")["until_tomorrow"]
+    changed = {**original, "deadline": "2026-01-17T07:15:00+00:00", "local_time": "07:15",
+               "local_date": "2026-01-17", "day": "tomorrow"}
+
+    def preview(route):
+        previews.append(route.request.url.split("duration=")[1])
+        if requests:
+            route.fulfill(json=changed)
+        else:
+            route.continue_()
+
+    def mode(route):
+        if route.request.method == "GET":
+            route.continue_()
+        elif not requests:
+            record_post(route, requests, status=409, body={"error": "deadline_changed"})
+        else:
+            record_post(route, requests)
+
+    mode_page.route("**/api/mode/manual-preview?*", preview)
+    mode_page.route("**/api/mode", mode)
+    main = open_mode(mode_page, origin)
+    main.get_by_role("button", name="Take manual control…").click()
+    sheet = mode_page.get_by_role("dialog", name="Take manual control")
+    old_label = "Take control until 18:45 today"
+    pw.expect(sheet.get_by_role("button", name=old_label)).to_be_enabled()
+    assert sheet.get_by_text("16-01-2026 · Europe/London", exact=True).is_visible()
+    assert sheet.get_by_label("Keep car protection on").is_checked()
+    shot = SHOTS / scenario
+    shot.mkdir(parents=True, exist_ok=True)
+    mode_page.screenshot(path=shot / f"manual-confirm-{width}.png")
+    sheet.get_by_role("button", name="One hour", exact=True).click()
+    pw.expect(sheet.get_by_role("button", name="Take control until about 13:00")).to_be_enabled()
+    sheet.get_by_role("button", name="Until resumed", exact=True).click()
+    pw.expect(sheet.get_by_role("button", name="Take control until I resume")).to_be_enabled()
+    sheet.get_by_role("button", name="Until tomorrow", exact=True).click()
+    sheet.get_by_label("Keep car protection on").uncheck()
+    sheet.get_by_role("button", name=old_label).click()
+    new_button = sheet.get_by_role("button", name="Confirm new end: 07:15 tomorrow")
+    pw.expect(new_button).to_be_enabled()
+    notice = sheet.get_by_role("alert")
+    assert "The end time changed. Manual control has not started." in notice.inner_text()
+    assert "18:45 today" in notice.locator("s").inner_text()
+    assert "07:15 tomorrow" in notice.inner_text()
+    assert len(requests) == 1  # The conflict only re-reads; it does not repeat the POST.
+    assert previews == ["until_tomorrow", "one_hour", "until_resumed", "until_tomorrow",
+                        "until_tomorrow"]
+    mode_page.screenshot(path=shot / f"manual-changed-{width}.png")
+    new_button.click()
+    pw.expect(sheet).to_have_count(0)
+    assert [(verb, kind) for verb, kind, _ in requests] == [("POST", "mode")] * 2
+    assert [json.loads(body) for _, _, body in requests] == [
+        {"target": "manual", "expected_epoch": 11, "duration": "until_tomorrow",
+         "keep_protection": False, "expected_deadline": preview["deadline"]}
+        for preview in (original, changed)
+    ]
+    assert not errors
+
+
+@pytest.mark.parametrize("preview_origin", ["mode-manual-ready"], indirect=True)
+def test_manual_sheet_refuses_an_unknown_end(mode_page, preview_origin):
+    _, origin = preview_origin
+    mode_page.route("**/api/mode/manual-preview?*", lambda route: route.fulfill(json={
+        "duration": "until_tomorrow", "deadline": None, "reason": "deadline_unknown",
+    }))
+    main = open_mode(mode_page, origin)
+    main.get_by_role("button", name="Take manual control…").click()
+    sheet = mode_page.get_by_role("dialog", name="Take manual control")
+    pw.expect(sheet.get_by_text("The household clock or end time is not available.", exact=False)
+              ).to_be_visible()
+    assert sheet.get_by_role("button", name="Take control", exact=True).is_disabled()
+
+
+@pytest.mark.parametrize("preview_origin", ["mode-manual"], indirect=True)
+@pytest.mark.parametrize("timed", [False, True])
+def test_manual_session_timeline_and_resume(mode_page, preview_origin, timed):
+    scenario, origin = preview_origin
+    view = fixture_payload(scenario, "mode")
+    if not timed:
+        view["manual_session"]["deadline"] = None
+    requests = []
+
+    def route_mode(route):
+        if route.request.method == "GET":
+            route.fulfill(json=view)
+        else:
+            record_post(route, requests)
+
+    mode_page.route("**/api/mode", route_mode)
+    main = open_mode(mode_page, origin)
+    card = main.locator(".mode-manual-active")
+    assert "You took control" in card.inner_text()
+    assert ("16-01-2026 at 13:00 UTC" if timed else "Until you resume") in card.inner_text()
+    assert main.get_by_role("button", name="Stop and go to Observe").is_enabled()
+    assert main.get_by_role("button", name="Return to Optimise instead").is_enabled()
+    assert main.get_by_text("Returns here when manual control ends.").is_visible()
+    assert main.get_by_role("button", name="Take manual control…").count() == 0
+    card.get_by_role("button", name="Resume automatic control now").click()
+    assert requests == []
+    mode_page.get_by_role("dialog").get_by_role("button", name="Confirm change").click()
+    main.get_by_text("Request accepted.", exact=False).wait_for()
+    assert [(verb, kind, json.loads(body)) for verb, kind, body in requests] == [
+        ("POST", "mode", {"target": "resume", "expected_epoch": 7}),
+    ]
 
 
 @pytest.mark.parametrize("preview_origin", ["mode-supervision"], indirect=True)

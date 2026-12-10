@@ -236,6 +236,60 @@ dialog { max-width: min(36rem, 95vw); background: var(--surface); color: var(--t
 .mode-details dd { margin: .15rem 0 0; }
 .mode-dialog { border: 1px solid var(--border); border-radius: .65rem; }
 .mode-dialog h2 { margin-top: 0; }
+.mode-manual-sheet { box-sizing: border-box; width: 28rem; overflow-wrap: anywhere; }
+.mode-manual-sheet .header-notice { margin-bottom: .75rem; }
+.mode-manual-sheet button, .mode-card button.mode-wide {
+    margin-inline: 0;
+    min-height: 2.75rem;
+    font: inherit;
+    color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: .4rem;
+}
+.mode-wide { display: block; width: 100%; margin-top: .6rem; }
+.mode-screen button.mode-primary {
+    background: var(--accent);
+    color: var(--surface);
+    border-color: var(--accent);
+    font-weight: 600;
+}
+.mode-manual-sheet button:disabled, .mode-card button.mode-wide:disabled { opacity: .6; }
+.mode-duration { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .35rem; }
+.mode-duration button { padding-inline: .25rem; }
+.mode-duration button[aria-pressed="true"] {
+    border-color: var(--accent);
+    box-shadow: inset 0 0 0 1px var(--accent);
+    background: var(--background);
+    font-weight: 600;
+}
+.mode-manual-active { border-color: #ca8a04; }
+.mode-timeline { list-style: none; margin: .85rem 0; padding: 0 0 0 .45rem; }
+.mode-timeline li {
+    display: grid;
+    position: relative;
+    gap: .15rem;
+    border-inline-start: 2px solid var(--border);
+    margin-block-start: 0;
+    padding: 0 0 .85rem .9rem;
+}
+.mode-timeline li:last-child { padding-bottom: 0; }
+.mode-timeline li::before {
+    content: "";
+    position: absolute;
+    inset-inline-start: -.47rem;
+    top: .2rem;
+    box-sizing: border-box;
+    width: .85rem;
+    height: .85rem;
+    border-radius: 50%;
+    border: 2px solid var(--accent);
+    background: var(--surface);
+}
+.mode-timeline .mode-timeline-current::before { background: var(--accent); }
+@media (width < 48rem) {
+    .mode-manual-sheet { width: 100%; max-width: 100%; margin: auto 0 0; border-radius: .65rem .65rem 0 0; }
+}
 @media (width > 64rem) {
     .mode-layout { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); align-items: start; }
 }

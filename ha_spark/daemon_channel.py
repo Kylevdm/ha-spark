@@ -8,7 +8,7 @@ Config requests call the shared settings service inline and never enter the work
 Replan requests that arrive while one is queued and not yet started join it: every
 caller shares one run and one reply (CONTEXT.md "Replan request").
 In configuration repair only ``config_show``, ``config_import`` and a read-only
-``authority_status`` and ``integration_link`` answer; everything else is refused
+``authority_status``, ``integration_link`` and ``manual_preview`` answer; everything else is refused
 with ``configuration_repair``.
 Request lines are capped at 256 KiB, including the JSON envelope and newline.
 """
@@ -48,6 +48,7 @@ log = get_logger(__name__)
 MAX_CONFIG_BYTES = 256 * 1024
 Op = Literal[
     "replan", "apply", "sync_clock", "authority_status", "integration_link", "mode",
+    "manual_preview",
     "supervise_export", "end_supervision", "pair_replace",
     "config_show", "config_export", "config_save", "config_import", "config_set_secret",
     "api_client_create", "api_client_list", "api_client_revoke", "api_client_set_level",
@@ -92,6 +93,8 @@ class Request(BaseModel):
             raise ValueError("mode requires target")
         if self.op != "mode" and self.model_fields_set & {"target", "expected_epoch"}:
             raise ValueError("mode fields require mode operation")
+        if self.op == "manual_preview" and self.model_fields_set != {"op", "duration"}:
+            raise ValueError("manual preview requires only duration")
         allowed = {
             "config_save": {"expected_revision", "changes"},
             "config_import": {"expected_revision", "document"},
@@ -142,6 +145,7 @@ class Reply(BaseModel):
     synced: bool = False
     authority: dict[str, Any] | None = None
     integration_link: dict[str, Any] | None = None
+    manual_preview: dict[str, str | None] | None = None
     config: dict[str, Any] | None = None
     error: str | None = None
     reasons: list[str] = Field(default_factory=list)
@@ -176,6 +180,7 @@ class DaemonChannel:
         self.path = resolve_data_dir(settings) / "ha_spark.sock"
         self.authority: AuthorityStore | None = None
         self.link_view: Callable[[], dict[str, object]] | None = None
+        self.manual_preview: Callable[[Duration], dict[str, str | None] | None] | None = None
         self.authority_observer: Callable[[AuthorityState | None], None] | None = None
         self.native_request: Callable[[Request, str | None], Awaitable[Reply | None]] | None = None
         self.native_status: Callable[[], dict[str, Any] | None] | None = None
@@ -218,6 +223,7 @@ class DaemonChannel:
     async def __aexit__(self, *args: object) -> None:
         # A startup cancelled before its finally ran must not leave a departed AppState bound.
         self.link_view = None
+        self.manual_preview = None
         self.authority_observer = None
         self.native_request = None
         self.native_status = None
@@ -341,6 +347,11 @@ class DaemonChannel:
         if request.op == "integration_link":
             return Reply(integration_link=(self.link_view() if self.link_view else
                          link_view(IntegrationLink(None, None, False), datetime.now(UTC))))
+        if request.op == "manual_preview":
+            preview = self.manual_preview(request.duration) if self.manual_preview else None
+            if preview is None:
+                return Reply(error="not_available")
+            return Reply(manual_preview=preview)
         if self._server is None or not self._server.is_serving():
             return Reply(error="daemon stopped")
         if self._repairing() and request.op not in ("config_show", "config_import"):
@@ -496,10 +507,14 @@ async def submit_socket(
             "from_site": from_site, "to_site": to_site,
             "client_name": client_name, "client_level": client_level,
         }
-        payload = Request.model_validate({
-            "op": op, "duration": duration, "keep_protection": keep_protection,
+        request = Request.model_validate({
+            "op": op, "duration": duration,
+            **({"keep_protection": keep_protection} if op != "manual_preview" else {}),
             **{key: value for key, value in optional.items() if value is not None},
-        }).model_dump_json(exclude_none=True).encode() + b"\n"
+        })
+        payload = request.model_dump_json(
+            exclude_none=True, exclude_unset=op == "manual_preview",
+        ).encode() + b"\n"
         if len(payload) > MAX_CONFIG_BYTES:
             return Reply(error="daemon request too large")
         writer.write(payload)

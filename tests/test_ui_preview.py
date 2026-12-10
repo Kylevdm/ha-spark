@@ -99,6 +99,17 @@ def test_preview_activity_day_query(tmp_path: Path) -> None:
             assert response.json() == {"error": "preview fixture not found"}
 
 
+def test_preview_manual_durations(tmp_path: Path) -> None:
+    scenario = "mode-manual-ready"
+    with TestClient(build_preview(tmp_path, scenario), client=(HOST, 50000)) as client:
+        for duration, preview in fixture_payload(scenario, "manual-preview").items():
+            response = client.get(f"/api/mode/manual-preview?duration={duration}")
+            assert response.status_code == 200
+            assert response.headers["Cache-Control"] == "no-store"
+            assert response.json() == preview
+        assert client.get("/api/mode/manual-preview?duration=unknown").status_code == 404
+
+
 def test_base_plan_and_history_use_the_same_clock() -> None:
     plan = fixture_payload("base", "plan")
     timeline = plan["timeline"]
@@ -232,7 +243,9 @@ def mock_ha(router: respx.MockRouter) -> None:
     )
 
 
-NATIVE_MODE_SCENARIOS = {"native", "mode-supervision", "mode-export", "mode-manual"}
+NATIVE_MODE_SCENARIOS = {
+    "native", "mode-supervision", "mode-export", "mode-manual", "mode-manual-ready",
+}
 
 
 def contract_state(directory: Path, scenario: str) -> AppState:

@@ -1204,6 +1204,7 @@ def build_parser() -> argparse.ArgumentParser:
     manual.add_argument("--duration", choices=("one_hour", "until_tomorrow", "until_resumed"),
                         default="one_hour")
     manual.add_argument("--no-keep-protection", action="store_true")
+    manual.add_argument("--yes", action="store_true", help="Skip the confirmation prompt")
     mode_sub.add_parser("resume")
     mode_sub.add_parser("confirm-observe")
 
@@ -1640,17 +1641,55 @@ async def _cmd_pair_replace(settings: Settings, from_site: str, to_site: str) ->
 
 async def _cmd_mode_set(
     settings: Settings, target: ModeTarget, *, confirm: bool = False,
-    duration: Duration = "one_hour", keep_protection: bool = True,
+    duration: Duration = "one_hour", keep_protection: bool = True, yes: bool = False,
 ) -> int:
     """Submit one owner request with the epoch seen; never retry a conflict."""
     epoch = None
+    deadline = None
+    return_mode = "the previous operating mode"
     if not confirm:
         status = await submit_socket(settings, "authority_status")
         if status is None or status.error or status.authority is None:
             print(REFUSED if status is None else f"[REFUSED] {status.error}")
             return 1
         epoch = status.authority.get("epoch")
-    if target in ("manual", "resume"):
+        if status.authority.get("mode") in ("protect", "optimise"):
+            return_mode = status.authority["mode"].capitalize()
+    if target == "manual":
+        preview_reply = await submit_socket(settings, "manual_preview", duration=duration)
+        if preview_reply is None or preview_reply.error or preview_reply.manual_preview is None:
+            print(REFUSED if preview_reply is None else
+                  f"[REFUSED] {preview_reply.error or 'preview unavailable'}; nothing was sent")
+            return 1
+        preview = preview_reply.manual_preview
+        if duration == "until_tomorrow":
+            if preview["reason"] or not preview["deadline"]:
+                print(f"[REFUSED] {preview['reason'] or 'deadline_unknown'}; nothing was sent")
+                return 2
+            deadline = datetime.fromisoformat(preview["deadline"])
+            end = (f"until {preview['local_time']} {preview['day']} "
+                   f"({preview['local_date']}, {preview['zone']})")
+        elif duration == "one_hour":
+            end = "for 1 hour"
+            if preview["local_time"]:
+                end += f" (until about {preview['local_time']})"
+        else:
+            end = "until you resume"
+        print(f"Manual control {end}. Then ha-spark returns to {return_mode}.")
+        if not yes:
+            try:
+                answer = await asyncio.to_thread(input, "Start manual control? [y/N] ")
+            except EOFError:
+                answer = ""
+            if answer.strip().lower() not in ("y", "yes"):
+                print("[REFUSED] not confirmed; nothing was sent")
+                return 2
+    if deadline is not None:
+        reply = await submit_socket(
+            settings, "mode", target=target, expected_epoch=epoch, duration=duration,
+            keep_protection=keep_protection, expected_deadline=deadline,
+        )
+    elif target in ("manual", "resume"):
         reply = await submit_socket(settings, "mode", target=target, expected_epoch=epoch,
                                     duration=duration, keep_protection=keep_protection)
     else:
@@ -1853,6 +1892,7 @@ def main(argv: list[str] | None = None) -> int:
             confirm=args.mode_command == "confirm-observe",
             duration=getattr(args, "duration", "one_hour"),
             keep_protection=not getattr(args, "no_keep_protection", False),
+            yes=getattr(args, "yes", False),
         ))
 
     if args.command == "health":

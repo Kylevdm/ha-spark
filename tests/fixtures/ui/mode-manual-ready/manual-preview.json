@@ -1,0 +1,29 @@
+{
+  "one_hour": {
+    "duration": "one_hour",
+    "deadline": "2026-01-16T13:00:00+00:00",
+    "zone": "Europe/London",
+    "local_time": "13:00",
+    "local_date": "2026-01-16",
+    "day": "today",
+    "reason": null
+  },
+  "until_tomorrow": {
+    "duration": "until_tomorrow",
+    "deadline": "2026-01-16T18:45:00+00:00",
+    "zone": "Europe/London",
+    "local_time": "18:45",
+    "local_date": "2026-01-16",
+    "day": "today",
+    "reason": null
+  },
+  "until_resumed": {
+    "duration": "until_resumed",
+    "deadline": null,
+    "zone": null,
+    "local_time": null,
+    "local_date": null,
+    "day": null,
+    "reason": null
+  }
+}

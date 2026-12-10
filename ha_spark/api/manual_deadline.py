@@ -7,6 +7,7 @@ integration decides the deadline. Both copies are pinned by
 from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
+from ha_spark.api.contract import IntegrationLink, manual_clock
 from ha_spark.daemon_channel import Duration
 
 
@@ -30,3 +31,34 @@ def manual_deadline(
         if candidate > now:
             return candidate
     raise ValueError("invalid deadline")
+
+
+def manual_preview(
+    link: IntegrationLink | None, duration: Duration, now: datetime,
+) -> dict[str, str | None]:
+    """Preview only; the integration resolves and checks the deadline at transition time."""
+    preview: dict[str, str | None] = dict(
+        duration=duration, deadline=None, zone=None, local_time=None, local_date=None,
+        day=None, reason=None,
+    )
+    if duration == "until_resumed":
+        return preview
+    clock = manual_clock(link, now)
+    deadline: datetime | None
+    if duration == "one_hour":
+        deadline = now.astimezone(UTC) + timedelta(hours=1)
+    elif link and link.snapshot and link.snapshot.api_version < 8:
+        return {**preview, "reason": "integration_update_required"}
+    elif clock is None:
+        return {**preview, "reason": "deadline_unknown"}
+    else:
+        deadline = manual_deadline(duration, now, *clock)
+        assert deadline is not None
+    preview["deadline"] = deadline.isoformat()
+    if clock is not None:
+        zone, _ = clock
+        local = deadline.astimezone(zone)
+        preview.update(zone=zone.key, local_time=local.strftime("%H:%M"),
+                       local_date=local.date().isoformat(),
+                       day="today" if local.date() == now.astimezone(zone).date() else "tomorrow")
+    return preview
