@@ -185,38 +185,52 @@ class NativeExportWrites:
     async def _async_reconcile_one(self, inverter: Inverter, now: datetime,
                                    mismatches: set[str]) -> bool:
         """One inverter's restart re-verification; the caller holds all three locks."""
+        settled, _ = await self._async_reconcile_clear(inverter, now, mismatches)
+        return settled
+
+    async def _async_reconcile_clear(
+        self, inverter: Inverter, now: datetime, mismatches: set[str],
+    ) -> tuple[bool, IntentResult | None]:
+        """Re-verify one record; also return the clear's result when one was attempted."""
         c = self.coordinator
         state = c.authority.state
         if state is None:
-            return False
+            return False, None
         record = latest_record(state.export_records, inverter.id)
         if record is None or record.state == "cleared":
             self.reverified.add(inverter.id)
-            return True
+            return True, None
         if state.fallback.active:
             # Fallback entry's cancel (with slots 2/3) is retried by the cancel loop;
             # a record is never live while fallback is active.
-            return True
+            return True, None
         if await self._async_reconcile_preserve(inverter, now, mismatches):
-            return True
+            return True, None
         if c.native.write_reason(inverter) is not None:
             # An unvalidated device is never written: the record stays unverified
             # and is retried once the device validates.
-            return True
+            return True, None
         result = await self._async_clear_held(
             inverter.id, epoch=state.epoch, now=now, transition=False, cleanup=True,
             removal=False, mismatches=mismatches)
         if result.outcome not in ("applied", "unchanged"):
-            return False
+            return False, result
         self.reverified.add(inverter.id)
-        return True
+        return True, result
 
     async def _async_reconcile_pending(self, inverter: Inverter, now: datetime,
-                                       mismatches: set[str]) -> None:
-        """Re-verification for a record the startup stage could not settle yet."""
+                                       mismatches: set[str]) -> IntentResult | None:
+        """Re-verification for a record the startup stage could not settle yet.
+
+        Returns the clear's result when this call wrote one (applied, failed or
+        unverified), so a later failure can report the hardware, never `refused`.
+        """
         if inverter.id in self.reverified:
-            return
-        await self._async_reconcile_one(inverter, now, mismatches)
+            return None
+        _, result = await self._async_reconcile_clear(inverter, now, mismatches)
+        if result is None or result.outcome not in ("applied", "failed", "unverified"):
+            return None
+        return result
 
     def _export_policy_reason(self, inverter: Inverter, epoch: int) -> WriteReason | None:
         """Export is Optimise-only with no manual session, fallback or other transition."""
@@ -624,11 +638,25 @@ class NativeExportWrites:
                     return {index: IntentResult(outcome="refused", reason="authority_unknown")
                             for _, _, index in entries}
                 # A record loaded from disk is re-verified before any apply uses it.
-                await self._async_reconcile_pending(inverter, now, mismatches)
+                pending_clear = await self._async_reconcile_pending(inverter, now, mismatches)
+
+                def lost_authority() -> dict[int, IntentResult]:
+                    # A clear this call wrote is reported on the export entry as the
+                    # hardware saw it; intents that never ran stay refused.
+                    results = {index: IntentResult(outcome="refused", reason="authority_unknown")
+                               for _, _, index in entries}
+                    if pending_clear is not None:
+                        outcome = pending_clear.outcome
+                        if not isinstance(request, ExportNone):
+                            # The clear is not the window or untrusted read that was asked for.
+                            outcome = "unverified" if outcome == "unverified" else "failed"
+                        results[export_index] = IntentResult(
+                            outcome=outcome, reason="authority_unknown")
+                    return results
+
                 state = c.authority.state
                 if state is None:
-                    return {index: IntentResult(outcome="refused", reason="authority_unknown")
-                            for _, _, index in entries}
+                    return lost_authority()
                 live = self._live_record(inverter.id, now)
                 # 1. An untrusted event read with a live verified record skips the
                 # whole inverter pass: no reads of Slot 1 and no writes at all.
@@ -735,9 +763,7 @@ class NativeExportWrites:
                 if isinstance(request, ExportNone) and not malformed:
                     # Revoke automatic supervision before clearing; keep manual consent.
                     if not await self._drop_automatic_supervisions(inverter.id, now):
-                        return {index: IntentResult(outcome="refused",
-                                                    reason="authority_unknown")
-                                for _, _, index in entries}
+                        return lost_authority()
                 written: list[IntentResult] = []
                 if ready:
                     assert (isinstance(request, ExportWindow) and event is not None
@@ -752,9 +778,7 @@ class NativeExportWrites:
                     )
                     # 10a. Write-ahead: a failed save writes nothing at all.
                     if not await self._save_export_record(inverter.id, record, now):
-                        return {
-                            index: IntentResult(outcome="refused", reason="authority_unknown")
-                            for _, _, index in entries}
+                        return lost_authority()
                     assert event is not None
                     current = await self._async_export_current(
                         inverter, epoch, mismatches, event)

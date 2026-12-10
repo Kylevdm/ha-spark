@@ -495,3 +495,49 @@ async def test_failed_identity_switch_off_still_blocks_acceptance(
     await writer._async_dispatch_command(apply_command(writer, [window_intent()]))
     assert writer.authority.state is not None
     assert not writer.authority.state.export_supervisions
+
+
+@pytest.mark.parametrize("names_both", [False, True])
+async def test_a_trusted_none_ends_only_the_inverters_it_names(
+    writer: SparkCoordinator, native_transport: FakeSolisDevice,
+    monkeypatch: pytest.MonkeyPatch, admin: None, names_both: bool,
+) -> None:
+    """#914: a none for inv1 never drops or clears another inverter's automatic row."""
+    from uuid import uuid4
+
+    from custom_components.ha_spark.commands import (
+        ExportNone,
+        ExportUntrusted,
+        ExportWindow,
+        IntentResult,
+    )
+
+    await enable(writer)
+    allow_export(writer, monkeypatch, native_transport)
+    result = await writer._async_dispatch_command(apply_command(writer, [window_intent()]))
+    assert result.intents[0].outcome == "applied"
+    state = writer.authority.state
+    assert state is not None
+    [row] = state.export_supervisions
+    peer = row.model_copy(update={"inverter_id": "inv2", "id": uuid4()})
+    assert await writer.authority.async_save(state.model_copy(update={
+        "export_supervisions": (row, peer)}))
+
+    intents: list[ExportNone | ExportUntrusted | ExportWindow] = [
+        ExportNone(kind="export", inverter_id="inv1", request="none")]
+    if names_both:
+        intents.append(ExportNone(kind="export", inverter_id="inv2", request="none"))
+    clear = AsyncMock(return_value=IntentResult(outcome="applied"))
+    monkeypatch.setattr(writer.writes, "async_clear_export", clear)
+    await writer.async_supervise_export_intents(
+        apply_command(writer, [], sequence=2), intents, malformed=False)
+
+    state = writer.authority.state
+    assert state is not None
+    cleared = [call.args[0] for call in clear.await_args_list]
+    if names_both:
+        assert state.export_supervisions == ()
+        assert cleared == ["inv1", "inv2"]
+    else:
+        assert state.export_supervisions == (peer,)
+        assert cleared == ["inv1"]
