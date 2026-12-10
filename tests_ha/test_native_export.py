@@ -1507,3 +1507,24 @@ async def test_an_unheld_abort_does_not_block_a_later_arm(
         writer, [window_intent()], sequence=3))
     assert result.intents[0].outcome in ("applied", "unchanged")
     assert ("armed", None) in transition_kinds(writer)
+
+
+async def test_a_failed_unchanged_export_current_confirm_writes_nothing(
+    writer: SparkCoordinator, native_transport: FakeSolisDevice,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#924: a resident 62.5 A that fails its unchanged confirm is not rewritten blind."""
+    allow_export(writer, monkeypatch, native_transport)
+    await arm(writer)
+    native_transport.set_holding(43142, [625])
+    reads = iter([[625]])
+
+    async def flaky(inverter: Any) -> list[int] | None:
+        return next(reads, None)
+
+    monkeypatch.setattr(writer.writes, "_read_export_current", flaky)
+    native_transport.traffic.clear()
+    result = await writer._async_dispatch_command(apply_command(writer, [window_intent()]))
+    assert result.intents[0].outcome == "unverified"
+    assert result.intents[0].written_a is None
+    assert not export_writes(native_transport)
