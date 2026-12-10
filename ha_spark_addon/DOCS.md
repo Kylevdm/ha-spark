@@ -1290,7 +1290,10 @@ fresh dispatch, adjusted rate, charging status and plug evidence can still retai
 
 On add-on-owned Solis sites the daemon reconciles the power switch each minute. It turns Off
 for a hold, and releases only a hold it recorded. It never releases an owner-Off switch as a
-hold. For a new EV hold inside the overnight window, the resident Slot 1 window must read back
+hold. If ha-spark restarts after saving a hold but before confirming its Off write, and then finds
+the switch already Off, it can't tell its own Off from yours. It keeps the hold, never turns that
+switch back On, and sends **ha-spark hold not confirmed** once. Turn the power switch On yourself
+when the battery may discharge again. For a new EV hold inside the overnight window, the resident Slot 1 window must read back
 fresh for the no-discharge exception. Unchanged window readings can use the overlay clock for
 liveness within `battery_power_max_age_seconds`, for up to 12 hours from their own report.
 

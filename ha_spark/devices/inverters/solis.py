@@ -1310,19 +1310,22 @@ class SolisDevice:
             # through to `On` at the per-minute cadence would instead be up to
             # 60 blind, unverifiable releases an hour through an HA outage, each
             # one freeing a battery ha-spark can no longer see to discharge.
+            current: str | None = None
             try:
                 current = (await self._rest.get_state(entity)).state.strip().lower()
                 if current == wanted.lower():
                     self._execution.release_backoff.pop(identity, None)
                     if wanted == "Off" and records and store is not None:
-                        # Confirm our existing requests by this read; never open
-                        # a new cause on a switch someone else already turned Off.
-                        # A confirmed record means the Off is ours, so a cause
-                        # that starts under it (EV during a dispatch, or the
+                        # Only a confirmed owned record makes this Off ours: then a
+                        # cause that starts under it (EV during a dispatch, or the
                         # reverse) is recorded and survives the other's release.
+                        # An unconfirmed request is never promoted by finding Off
+                        # (#446): its write may not have landed and the owner
+                        # switched Off since. It stays unconfirmed, so never released.
+                        owned = any(h.owned and h.confirmed for h in records)
                         self._save_hold_request(
-                            store, identity, intent, now, records, confirmed=True,
-                            create=any(h.confirmed for h in records),
+                            store, identity, intent, now, records, confirmed=owned,
+                            create=owned,
                         )
                     elif (
                         wanted == "On" and records and store is not None
@@ -1403,11 +1406,17 @@ class SolisDevice:
                     h.model_copy(update={"pending_release": True}) if h.device == identity else h
                     for h in store.state.holds
                 ))
+            # #446: a request already found on an ambiguous Off is confirmed only
+            # by an Off written over a switch that read On, never by a blind write.
+            ambiguous = wanted == "Off" and current != "on" and any(
+                h.unowned_notified for h in records) and not any(
+                h.owned and h.confirmed for h in records)
             mismatch = await self._select_option(entity, wanted)
             if not mismatch and store is not None and store.state is not None:
                 if wanted == "Off":
                     self._save_hold_request(
-                        store, identity, intent, now, store.state.holds, confirmed=True
+                        store, identity, intent, now, store.state.holds,
+                        confirmed=not ambiguous,
                     )
                 else:
                     store.save_holds(tuple(h for h in store.state.holds if h.device != identity))
@@ -1716,6 +1725,7 @@ class SolisDevice:
                 "confirmed": confirmed,
                 "release_refused_since": None,
                 "release_refused_reason": None,
+                **({"unowned_notified": False} if confirmed else {}),
             }) for h in existing.values())
         )
 
@@ -1783,6 +1793,16 @@ class SolisDevice:
                 return ActionLine(
                     f"[WARNING] {desc} refused: state unreadable or not on/off",
                     ActionOutcome.REFUSED,
+                )
+            store = self._execution.authority
+            records = [h for h in store.state.holds if h.device.power_switch == entity] if (
+                store is not None and store.state is not None
+            ) else []
+            if records and not any(h.owned and h.confirmed for h in records):
+                # #446: an Off held only by unconfirmed requests may be the owner's.
+                return ActionLine(
+                    "[SKIP] owner-Off switch has no confirmed owned hold; left as-is",
+                    ActionOutcome.UNVERIFIED,
                 )
             mismatch = await self._select_option(entity, "On")
         except Exception:  # noqa: BLE001 - isolate this action's failure
