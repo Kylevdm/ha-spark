@@ -253,8 +253,11 @@ class ExportSupervisor:
             # A changed device cannot inherit consent; a trip still retires its peers.
             if not tripped and set(options.export_ratings_w) & self.native.identity_changed:
                 return
+            # A trusted none ends only the inverters it names; others keep their rows.
+            named = {intent.inverter_id for intent in intents}
             dropped = tuple(row for row in state.export_supervisions
-                            if row.provenance == "automatic" and (row.event != event or tripped))
+                            if row.provenance == "automatic" and (row.event != event or tripped)
+                            and (event is not None or row.inverter_id in named))
             if dropped:
                 kept = tuple(row for row in state.export_supervisions if row not in dropped)
                 if not await self.authority.async_save(state.model_copy(update={

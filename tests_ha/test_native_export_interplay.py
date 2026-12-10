@@ -7,6 +7,7 @@ register effect, a store state or a fixed outcome code.
 
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -713,3 +714,27 @@ async def test_a_restart_never_preserves_from_an_unvalidated_read(
     assert state is not None
     assert state.export_records[-1].state != "preserved"
     assert "inv1" not in restored.writes.reverified
+
+
+async def test_a_pending_clear_is_never_reported_refused(
+    writer: SparkCoordinator, native_transport: FakeSolisDevice,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#914: a restart clear written in this call is reported, even when the drop save fails."""
+    await armed_window(writer, native_transport, monkeypatch)
+    restored = await restart(writer)
+    assert "inv1" not in restored.writes.reverified
+    # The resident discharge half no longer matches the record, so re-verification clears it.
+    native_transport.holding[43147] = (native_transport.holding[43147] + 1) % 24
+    native_transport.traffic.clear()
+    drop = AsyncMock(return_value=False)
+    monkeypatch.setattr(restored.writes, "_drop_automatic_supervisions", drop)
+    result = await restored._async_dispatch_command(apply_command(restored, [
+        {"kind": "charge_current_limit", "inverter_id": "inv1", "current_a": 5.0},
+        {"kind": "export", "inverter_id": "inv1", "request": "none"}], sequence=9))
+    drop.assert_awaited_once()
+    assert [t for t in native_transport.traffic if t.op == "write"]
+    assert all(native_transport.holding[a] == 0 for a in range(43147, 43151))
+    # The charge intent never ran; only the export entry reports the clear.
+    assert [(r.outcome, r.reason) for r in result.intents] == [
+        ("refused", "authority_unknown"), ("applied", "authority_unknown")]

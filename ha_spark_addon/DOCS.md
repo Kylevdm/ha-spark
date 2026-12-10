@@ -557,10 +557,12 @@ owner to grant supervision, not another write path.
    against device identity and the gateway ownership claim. The sum on each connection must fit
    the site export limit. An enabled inverter export limit doesn't count; ha-spark never writes it.
 2. Keep **End supervision** ready. To abort, select it and confirm, then check the battery stops
-   exporting. Supervision also ends at the event's end, on trusted cancellation, loss of the
-   bound, leaving Optimise, fallback or manual control. An untrusted event read preserves only
-   a live verified export. After restart the export must be re-verified, not replayed. Slot 1
-   arming waits until the clock-only window would next fire inside the dated event.
+   exporting. Supervision also ends at the event's end, on loss of the bound, when leaving
+   Optimise or when entering fallback or manual control. A planner `none` clears the inverter's
+   export window but keeps your manual supervision until the event ends or you end it.
+   An untrusted event read preserves only a live verified export. After restart the export
+   must be re-verified, not replayed. Slot 1 arming waits until the clock-only window would
+   next fire inside the dated event.
 
 CLI: `ha-spark export supervise --rating <inverter>=<watts>` (repeat `--rating` for each inverter;
 optional `--event <id>` selects the planned event) and `ha-spark export end <supervision_id>`.
@@ -594,8 +596,10 @@ Turn it off before changing ratings. Turning it off keeps the ratings, prevents 
 supervisions and leaves a live export running. Use **End supervision** to stop that one.
 Refusals are retried on later plans until the event ends, with one notice per reason per event.
 Automatic acceptances and refusals appear in the export log. A moved or cancelled event needs
-zero-confirmed cleanup before the next is armed. Automatic supervision never replaces or ends a
-manual one. After a stop latch expires, a busy log can eventually drop the `tripped` entry.
+zero-confirmed cleanup before the next is armed. A planner `none` ends automatic supervision for
+that inverter, never a manual one. The opt-in creates no automatic supervisions while any manual
+supervision remains.
+After a stop latch expires, a busy log can eventually drop the `tripped` entry.
 
 A detected identity or gateway claim change turns the opt-in off and sends a notice. An inverter
 swapped while Home Assistant is down might not be detected if there is no stored supervision.
