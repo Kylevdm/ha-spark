@@ -175,6 +175,8 @@ def test_refused_and_unknown_saves_keep_draft():
         assert.equal(settingsEditable(config, {needsReload: true}), false);
         assert.equal(settingsEditable(config, {busy: true}), false);
         assert.equal(settingsEditable(config, {blocked: true}), false);
+        assert.equal(settingsEditable({...config, save_failed: true}), false);
+        assert.equal(settingsEditable({...config, save_failed: false}), true);
         assert.equal(settingsEditable(config), true);
     ''')
 

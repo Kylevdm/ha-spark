@@ -363,6 +363,84 @@ def open_settings_section(page, origin, title):
 
 
 @pytest.mark.parametrize("preview_origin", ["base"], indirect=True)
+def test_section_save_failure_stays_locked_across_page_reload(settings_page):
+    page, origin = settings_page
+    save_failed = False
+    refusal = "Configuration save failed; restart required"
+
+    def config(route):
+        nonlocal save_failed
+        if route.request.method == "POST":
+            save_failed = True
+            route.fulfill(status=400, json={"error": refusal})
+            return
+        response = route.fetch()
+        payload = response.json()
+        payload["save_failed"] = save_failed
+        route.fulfill(response=response, json=payload)
+
+    page.route(f"{origin}/api/config", config)
+    fields = open_settings_section(page, origin, "Planning")
+    page.locator("#setting-min_soc").fill("25")
+    save = page.get_by_role("button", name="Save", exact=True)
+    warning = page.get_by_role("heading", name=refusal)
+    save.click()
+    pw.expect(warning).to_be_visible()
+    pw.expect(fields).to_have_js_property("disabled", True)
+
+    page.reload()
+    menu = page.get_by_role("group", name="All settings")
+    for title in ("Planning", "Tariff", "Solar and forecast", "Household", "Notifications",
+                  "Data sources", "Display"):
+        menu.get_by_text(title, exact=True).click()
+        pw.expect(warning).to_be_visible()
+        pw.expect(fields).to_have_attribute("aria-label", title)
+        pw.expect(fields).to_have_js_property("disabled", True)
+        pw.expect(save).to_be_disabled()
+
+    save_failed = False  # Simulate an add-on restart.
+    page.reload()
+    menu.get_by_text("Planning", exact=True).click()
+    pw.expect(fields).to_have_js_property("disabled", False)
+    pw.expect(warning).to_have_count(0)
+
+
+@pytest.mark.parametrize("preview_origin", ["base"], indirect=True)
+def test_section_sends_only_one_save_for_same_frame_submits(settings_page):
+    page, origin = settings_page
+    writes = []
+
+    def config(route):
+        if route.request.method == "POST":
+            writes.append(route.request.post_data_json)
+            if len(writes) == 1:
+                route.fulfill(json={"revision": 1, "status": "live", "changed": ["min_soc"]})
+            else:
+                route.fulfill(status=409, json={"error": "conflict", "revision": 1})
+            return
+        response = route.fetch()
+        payload = response.json()
+        if writes:
+            payload["revision"] = 1
+            payload["settings"]["min_soc"] = 25
+        route.fulfill(response=response, json=payload)
+
+    page.route(f"{origin}/api/config", config)
+    fields = open_settings_section(page, origin, "Planning")
+    page.locator("#setting-min_soc").fill("25")
+    pw.expect(page.get_by_role("button", name="Save", exact=True)).to_be_enabled()
+    page.locator("#settings-form").evaluate("""form => {
+        form.requestSubmit();
+        form.requestSubmit();
+    }""")
+    page.wait_for_load_state("networkidle")
+    assert writes == [{"expected_revision": 0, "changes": {"min_soc": 25}}]
+    pw.expect(page.get_by_text("Saved: Lowest battery level. Replan requested (best effort).",
+                               exact=True)).to_be_visible()
+    pw.expect(fields).to_have_js_property("disabled", False)
+
+
+@pytest.mark.parametrize("preview_origin", ["base"], indirect=True)
 @pytest.mark.parametrize("outcome", ["saved", "refused", "conflict", "autofill"])
 def test_section_secret_box_after_save(settings_page, outcome):
     page, origin = settings_page
