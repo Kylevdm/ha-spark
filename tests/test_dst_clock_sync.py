@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from ha_spark.devices.inverters.alphaess import AlphaESSDevice
 from ha_spark.energy.dst_clock_sync import DstClockSync, last_clock_change
 from ha_spark.ha.models import EntityState
 from tests.authority_helpers import legacy_settings as Settings
@@ -187,6 +188,34 @@ async def test_without_control_authority_it_never_writes() -> None:
     await DstClockSync().run(settings, rest, _at(0))  # type: ignore[arg-type]
 
     assert rest.writes() == []
+
+
+async def test_without_the_clock_sync_capability_it_skips_once_and_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An inverter with no clock to fix: one [SKIP] per change, handled, nothing called."""
+    async def refused(*args: object, **kwargs: object) -> object:
+        raise AssertionError("sync_clock called without the clock_sync capability")
+
+    monkeypatch.setattr(AlphaESSDevice, "sync_clock", refused)
+    rest = FakeRest()
+    sync = DstClockSync()
+    settings = Settings(
+        authority_mode="optimise",
+        inverter_clock_dst_sync=True,
+        notify_service="mobile_app_phone",
+        inverter="alphaess",
+    )
+
+    with caplog.at_level("INFO"):
+        await sync.run(settings, rest, _at(0))  # type: ignore[arg-type]
+        await sync.run(settings, rest, _at(1))  # type: ignore[arg-type]
+
+    assert rest.calls == []  # no write, no notice
+    assert sync.due(_at(2)) is None
+    assert caplog.text.count(
+        "[SKIP] sync inverter clock: this inverter has no clock_sync capability"
+    ) == 1
 
 
 def test_the_option_defaults_off() -> None:

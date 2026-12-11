@@ -140,7 +140,13 @@ from ha_spark.devices.inverters.solis import (
     SolisDevice,
     validated_fallback_current_a,
 )
-from ha_spark.devices.outcomes import ActionLine, ActionOutcome, is_verified, legacy_action_line
+from ha_spark.devices.outcomes import (
+    ActionLine,
+    ActionOutcome,
+    is_verified,
+    legacy_action_line,
+    unsupported,
+)
 from ha_spark.energy.activity import ActivityRecorder
 from ha_spark.energy.axle_events import AxleEventRecorder
 from ha_spark.energy.carbon import CarbonRefresher
@@ -2577,13 +2583,19 @@ async def _run_paired(
                         settings.ha_rest_url, settings.auth_token, timeout=settings.ha_timeout
                     ) as rest:
                         device = inverter_device(settings, rest)
-                        if isinstance(device, SolisDevice):
+                        if Capability.CLOCK_SYNC in device.capabilities:
                             outcome, clock_lines = await device.sync_clock()
                             reply = Reply(
                                 lines=action_lines(clock_lines), synced=outcome == "synced"
                             )
                         else:
-                            reply = Reply(error="sync-clock is Solis-only")
+                            reply = Reply(
+                                lines=action_lines([unsupported(
+                                    "sync inverter clock: this inverter has no "
+                                    "clock_sync capability",
+                                )]),
+                                synced=False,
+                            )
                     pending.future.set_result(reply)
                 except Exception:
                     last_applied_plan = None
