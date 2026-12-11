@@ -136,10 +136,7 @@ from ha_spark.devices.execution import (
     execution_context,
     held_identity_remapped,
 )
-from ha_spark.devices.inverters.solis import (
-    SolisDevice,
-    validated_fallback_current_a,
-)
+from ha_spark.devices.inverters.solis import validated_fallback_current_a
 from ha_spark.devices.outcomes import (
     ActionLine,
     ActionOutcome,
