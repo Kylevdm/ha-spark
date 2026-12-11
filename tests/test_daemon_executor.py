@@ -20,7 +20,7 @@ from ha_spark.agent import tools
 from ha_spark.api.server import AppState
 from ha_spark.config import DeviceConfig, Settings
 from ha_spark.daemon_channel import DaemonChannel, submit_socket
-from ha_spark.devices.inverters.alphaess import AlphaESSDevice
+from ha_spark.devices import Capability
 from ha_spark.devices.inverters.solis import SolisDevice
 from ha_spark.devices.outcomes import ActionLine, ActionOutcome
 from ha_spark.energy import scheduler
@@ -250,9 +250,13 @@ async def test_with_daemon_uses_live_fallback_context(
 
 
 def _no_clock_sync_spy() -> AsyncMock:
-    """An AlphaESS-shaped device: no capabilities, and sync_clock must never run."""
-    device = AsyncMock(spec=AlphaESSDevice)
-    device.capabilities = AlphaESSDevice.capabilities
+    """A Solis-shaped device with every flag but CLOCK_SYNC; sync_clock must never run.
+
+    Only CLOCK_SYNC is missing, so swapping that flag for another one at the call site
+    changes the answer.
+    """
+    device = AsyncMock(spec=SolisDevice)
+    device.capabilities = SolisDevice.capabilities - {Capability.CLOCK_SYNC}
     return device
 
 
@@ -287,6 +291,40 @@ async def test_sync_clock_without_the_capability_answers_one_unsupported_line(
                 "unsupported",
             )
         ]
+        device.sync_clock.assert_not_awaited()
+
+
+@respx.mock
+async def test_integration_owned_sync_clock_is_refused_by_the_scheduler_backstop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#934: on a retired (integration-owned) site the scheduler backstop answers the
+    request itself, and no device is looked up for it."""
+    settings = settings_at(tmp_path)
+    monkeypatch.setattr(scheduler, "retirement_status", lambda _settings: "retired")
+    respx.get(url__regex=r"http://ha.test/api/.*").mock(
+        return_value=httpx.Response(200, json=[])
+    )
+    respx.post(url__regex=r"http://ha.test/api/.*").mock(
+        return_value=httpx.Response(200, json=[])
+    )
+    device = _no_clock_sync_spy()
+    async with running_daemon(settings, tmp_path, monkeypatch, device=device) as (
+        state, calls, dev, soc,
+    ):
+        lookups: list[tuple[object, ...]] = []
+
+        def record_lookup(*args: object) -> AsyncMock:
+            lookups.append(args)
+            return device
+
+        monkeypatch.setattr(scheduler, "inverter_device", record_lookup)
+        reply = await await_result(
+            submit_socket(settings, "sync_clock"), "integration backstop reply"
+        )
+
+        assert reply.error == "sync-clock is handled by the integration"
+        assert lookups == []
         device.sync_clock.assert_not_awaited()
 
 

@@ -23,7 +23,6 @@ from ha_spark.config import DeviceConfig
 from ha_spark.config import Settings as ConfigSettings
 from ha_spark.devices import Capability, Device, inverter_device
 from ha_spark.devices.execution import execution_context
-from ha_spark.devices.inverters.alphaess import AlphaESSDevice
 from ha_spark.devices.inverters.solis import SolisDevice
 from ha_spark.devices.outcomes import ActionLine, ActionOutcome
 from ha_spark.energy import scheduler, sources
@@ -2287,8 +2286,9 @@ async def test_soc_monitor_tick_reports_incapable_factory_device_and_retries(
     respx.route(method="POST").mock(return_value=httpx.Response(200, json={}))
     stale = datetime.now(UTC) - timedelta(hours=1)
     _soc_get(["50", "50"], [stale, stale])
-    device = AsyncMock(spec=AlphaESSDevice)
-    device.capabilities = AlphaESSDevice.capabilities
+    # Every flag but FALLBACK_SCHEDULE, so only that flag can make the spy incapable.
+    device = AsyncMock(spec=SolisDevice)
+    device.capabilities = SolisDevice.capabilities - {Capability.FALLBACK_SCHEDULE}
     device.apply_fallback.side_effect = AssertionError("incapable apply_fallback was awaited")
     assert isinstance(device, Device)
     monkeypatch.setattr(scheduler, "inverter_device", lambda *_args: device)
@@ -2980,7 +2980,7 @@ async def test_loop_never_requests_fallback_for_alphaess(
 @pytest.mark.parametrize("first", ["solis", "alphaess", "victron"])
 @respx.mock
 async def test_fallback_entry_reads_the_selected_inverter_config(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     """The entry guard reads the class capabilities of the inverter config the
     fallback path selected (the first inverter), not the site's driver mix: with
@@ -3023,13 +3023,21 @@ async def test_fallback_entry_reads_the_selected_inverter_config(
         assert state == "fallback_verified"
         assert attrs["fallback_confirmed"] is True
     else:
-        def forbid_request(_monitor: SocMonitor) -> object:
-            raise AssertionError(f"{first} inverter selected; fallback was requested")
+        # Record, don't raise: soc_monitor_tick swallows exceptions, so a raise
+        # here would let a wrong build pass.
+        requests: list[SocMonitor] = []
 
-        monkeypatch.setattr(SocMonitor, "request_fallback", forbid_request)
-        await scheduler.soc_monitor_tick(
-            settings, SocMonitor(path=tmp_path / "ha_spark_soc_monitor.json")
-        )
+        def record_request(monitor: SocMonitor) -> None:
+            requests.append(monitor)
+
+        monkeypatch.setattr(SocMonitor, "request_fallback", record_request)
+        with caplog.at_level("INFO"):
+            measurement = await scheduler.soc_monitor_tick(
+                settings, SocMonitor(path=tmp_path / "ha_spark_soc_monitor.json")
+            )
+        assert measurement is not None
+        assert "SoC monitor tick failed" not in caplog.text
+        assert requests == []
         assert fallback_calls == []
         state, attrs = _integrity_posts()[0]
         assert state == "fallback_threshold"
@@ -3069,8 +3077,9 @@ async def test_reapply_fallback_reports_incapable_factory_device_and_retries(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     respx.route(method="POST").mock(return_value=httpx.Response(200, json={}))
-    device = AsyncMock(spec=AlphaESSDevice)
-    device.capabilities = AlphaESSDevice.capabilities
+    # Every flag but FALLBACK_SCHEDULE, so only that flag can make the spy incapable.
+    device = AsyncMock(spec=SolisDevice)
+    device.capabilities = SolisDevice.capabilities - {Capability.FALLBACK_SCHEDULE}
     device.apply_fallback.side_effect = AssertionError("incapable apply_fallback was awaited")
     assert isinstance(device, Device)
     monkeypatch.setattr(scheduler, "inverter_device", lambda *_args: device)
