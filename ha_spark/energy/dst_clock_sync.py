@@ -16,6 +16,10 @@ been handled. The six-hour lookback bounds the whole episode: a failing sync
 retries every pass until then (one notification after 30 minutes), and an authorised
 operating-mode change inside it still syncs.
 
+An inverter without the ``clock_sync`` capability has no clock to fix: each
+change is answered with one ``[SKIP]`` unsupported line naming the missing
+capability and counts as handled, with no write, notice or retry.
+
 Daylight saving only, never drift: nothing here reads the clock error to decide
 whether to sync, and it syncs whatever the error beforehand. Every write
 invariant applies through ``SolisDevice.sync_clock``, the one place the write
@@ -29,8 +33,9 @@ from datetime import UTC, datetime, timedelta
 
 from ha_spark.config import Settings
 from ha_spark.devices import inverter_device
+from ha_spark.devices.base import Capability
 from ha_spark.devices.execution import ExecutionContext
-from ha_spark.devices.inverters.solis import SolisDevice
+from ha_spark.devices.outcomes import unsupported
 from ha_spark.ha.notices import NoticeKind, send_notice
 from ha_spark.ha.rest import HomeAssistantRest
 from ha_spark.logging import get_logger
@@ -91,7 +96,12 @@ class DstClockSync:
             inverter_device(settings, rest) if execution is None
             else inverter_device(settings, rest, execution=execution)
         )
-        if not isinstance(device, SolisDevice):
+        if Capability.CLOCK_SYNC not in device.capabilities:
+            # No clock to fix: reported once per change, then handled.
+            log.info(
+                "Clock change: %s",
+                unsupported("sync inverter clock: this inverter has no clock_sync capability"),
+            )
             self.handled = change
             return
         outcome, lines = await device.sync_clock()

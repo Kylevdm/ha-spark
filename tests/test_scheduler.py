@@ -21,9 +21,10 @@ from ha_spark.api.server import AppState
 from ha_spark.authority import HoldDevice, HoldRecord
 from ha_spark.config import DeviceConfig
 from ha_spark.config import Settings as ConfigSettings
-from ha_spark.devices import Capability, inverter_device
+from ha_spark.devices import Capability, Device, inverter_device
 from ha_spark.devices.execution import execution_context
 from ha_spark.devices.inverters.solis import SolisDevice
+from ha_spark.devices.outcomes import ActionLine, ActionOutcome
 from ha_spark.energy import scheduler, sources
 from ha_spark.energy.evidence_freshness import EvidenceFreshness
 from ha_spark.energy.forecast import load_timezone
@@ -2238,7 +2239,7 @@ async def test_loop_third_consecutive_failure_reaches_fallback_threshold(
 
 
 @respx.mock
-async def test_soc_monitor_tick_skips_fallback_when_factory_returns_non_solis(
+async def test_soc_monitor_tick_fails_fallback_when_factory_device_has_no_capabilities(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     respx.route(method="POST").mock(return_value=httpx.Response(200, json={}))
@@ -2267,13 +2268,69 @@ async def test_soc_monitor_tick_skips_fallback_when_factory_returns_non_solis(
         )
 
     state, attrs = _integrity_posts()[0]
-    assert state == "fallback_requested"
+    assert state == "fallback_failed"
     assert attrs["fallback_confirmed"] is False
-    assert attrs["fallback_action"] == (
-        "[SKIP] Solis fallback skipped: inverter factory returned non-Solis device "
-        "(OtherDevice)"
+    assert attrs["fallback_action"] == "[FAILED] Solis fallback attempt raised; unconfirmed"
+    assert _hardware_service_calls() == []
+    assert json.loads((tmp_path / "ha_spark_soc_monitor.json").read_text()) == {
+        "consecutive_failures": 1,
+        "fallback_status": "fallback_failed",
+    }
+    assert "Solis fallback attempt failed; will retry next minute" in caplog.text
+
+
+@respx.mock
+async def test_soc_monitor_tick_reports_incapable_factory_device_and_retries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    respx.route(method="POST").mock(return_value=httpx.Response(200, json={}))
+    stale = datetime.now(UTC) - timedelta(hours=1)
+    _soc_get(["50", "50"], [stale, stale])
+    # Every flag but FALLBACK_SCHEDULE, so only that flag can make the spy incapable.
+    device = AsyncMock(spec=SolisDevice)
+    device.capabilities = SolisDevice.capabilities - {Capability.FALLBACK_SCHEDULE}
+    device.apply_fallback.side_effect = AssertionError("incapable apply_fallback was awaited")
+    assert isinstance(device, Device)
+    monkeypatch.setattr(scheduler, "inverter_device", lambda *_args: device)
+    settings = Settings(
+        ha_url="http://ha.test",
+        ha_token="t",
+        db_path=str(tmp_path / "ledger.db"),
+        soc_entity="sensor.soc",
+        soc_failure_threshold=1,
+        inverter="solis",
+        solis_fallback_current_a=42.0,
+        v2l_power_entity="",
     )
-    assert "Solis fallback skipped: inverter factory returned OtherDevice" in caplog.text
+    monitor = SocMonitor(path=tmp_path / "ha_spark_soc_monitor.json")
+    seed_authority(settings, "optimise")
+
+    with caplog.at_level("INFO"):
+        await scheduler.soc_monitor_tick(settings, monitor)
+        await scheduler.soc_monitor_tick(settings, monitor)
+
+    device.apply_fallback.assert_not_awaited()
+    assert _hardware_service_calls() == []
+    unsupported_line = (
+        "[SKIP] apply fallback: this inverter has no fallback_schedule capability"
+    )
+    logged_verdicts = [
+        record.msg for record in caplog.records
+        if isinstance(record.msg, ActionLine)
+        and record.msg.outcome is ActionOutcome.UNSUPPORTED
+    ]
+    assert logged_verdicts == [unsupported_line, unsupported_line]
+    posts = _integrity_posts()
+    assert [state for state, _ in posts] == ["fallback_failed", "fallback_failed"]
+    for _, attrs in posts:
+        assert attrs["fallback_confirmed"] is False
+        assert attrs["fallback_action"] == (
+            f"[FAILED] Solis fallback unconfirmed: {unsupported_line}"
+        )
+    assert json.loads((tmp_path / "ha_spark_soc_monitor.json").read_text()) == {
+        "consecutive_failures": 2,
+        "fallback_status": "fallback_failed",
+    }
 
 
 @respx.mock
@@ -2830,7 +2887,7 @@ async def test_loop_caps_verified_fallback_guard_target(
     guard_calls: list[tuple[float | None, bool, bool]] = []
 
     class FallbackDevice(SolisDevice):
-        capabilities = frozenset({Capability.CHARGE_RATE})
+        capabilities = frozenset({Capability.CHARGE_RATE, Capability.FALLBACK_SCHEDULE})
 
         async def apply_fallback(self, _soc: SocMeasurement) -> list[str]:
             return ["[FALLBACK] Solis fallback at 42 A in 23:30-05:30 read-back verified"]
@@ -2918,6 +2975,153 @@ async def test_loop_never_requests_fallback_for_alphaess(
     assert _integrity_posts()[-1][0] == "fallback_threshold"
     assert _integrity_posts()[-1][1]["fallback_action"] is None
     assert not any(call.request.url.path.startswith("/api/services/") for call in respx.calls)
+
+
+@pytest.mark.parametrize("first", ["solis", "alphaess", "victron"])
+@respx.mock
+async def test_fallback_entry_reads_the_selected_inverter_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The entry guard reads the class capabilities of the inverter config the
+    fallback path selected (the first inverter), not the site's driver mix: with
+    two inverter configs in one settings, swapping their order swaps the answer.
+    """
+    respx.route(method="POST").mock(return_value=httpx.Response(200, json={}))
+    stale = datetime.now(UTC) - timedelta(hours=1)
+    _soc_get(["50"], [stale])
+    fallback_calls: list[SocMeasurement] = []
+
+    class EntryDevice(SolisDevice):
+        async def apply_fallback(self, soc: SocMeasurement) -> list[str]:
+            fallback_calls.append(soc)
+            return ["[FALLBACK] Solis fallback at 42 A in 23:30-05:30 read-back verified"]
+
+    monkeypatch.setattr(
+        scheduler,
+        "inverter_device",
+        lambda settings, rest: _fake_solis_device(EntryDevice, settings, rest),
+    )
+    second = "alphaess" if first == "solis" else "solis"
+    settings = Settings(
+        ha_url="http://ha.test", ha_token="t",
+        db_path=str(tmp_path / "ledger.db"), soc_entity="sensor.soc",
+        soc_failure_threshold=1, solis_fallback_current_a=42.0,
+        v2l_power_entity="",
+        devices=[
+            DeviceConfig(id="first", driver=first),
+            DeviceConfig(id="second", driver=second),
+        ],
+    )
+    seed_authority(settings, "optimise")
+
+    if first == "solis":
+        await scheduler.soc_monitor_tick(
+            settings, SocMonitor(path=tmp_path / "ha_spark_soc_monitor.json")
+        )
+        assert len(fallback_calls) == 1 and fallback_calls[0].observed_at is not None
+        state, attrs = _integrity_posts()[0]
+        assert state == "fallback_verified"
+        assert attrs["fallback_confirmed"] is True
+    else:
+        # Record, don't raise: soc_monitor_tick swallows exceptions, so a raise
+        # here would let a wrong build pass.
+        requests: list[SocMonitor] = []
+
+        def record_request(monitor: SocMonitor) -> None:
+            requests.append(monitor)
+
+        monkeypatch.setattr(SocMonitor, "request_fallback", record_request)
+        with caplog.at_level("INFO"):
+            measurement = await scheduler.soc_monitor_tick(
+                settings, SocMonitor(path=tmp_path / "ha_spark_soc_monitor.json")
+            )
+        assert measurement is not None
+        assert "SoC monitor tick failed" not in caplog.text
+        assert requests == []
+        assert fallback_calls == []
+        state, attrs = _integrity_posts()[0]
+        assert state == "fallback_threshold"
+        assert attrs["fallback_action"] is None
+        assert not any(
+            call.request.url.path.startswith("/api/services/") for call in respx.calls
+        )
+
+
+@pytest.mark.parametrize("first", ["alphaess", "victron"])
+async def test_reapply_fallback_returns_false_when_the_selected_inverter_lacks_the_capability(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first: str
+) -> None:
+    """First pin of the re-apply early return: when the selected inverter config
+    has no ``FALLBACK_SCHEDULE`` (an incapable or unknown driver), no attempt is
+    made and no device is ever built."""
+    def forbid_device(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("re-apply built a device")
+
+    monkeypatch.setattr(scheduler, "inverter_device", forbid_device)
+    settings = Settings(
+        ha_url="http://ha.test", ha_token="t",
+        db_path=str(tmp_path / "ledger.db"),
+        solis_fallback_current_a=42.0, v2l_power_entity="",
+        devices=[
+            DeviceConfig(id="first", driver=first),
+            DeviceConfig(id="second", driver="solis"),
+        ],
+    )
+    seed_authority(settings, "optimise")
+    monitor = SocMonitor(path=tmp_path / "ha_spark_soc_monitor.json")
+    assert await scheduler._reapply_fallback(settings, monitor, _soc(50.0)) is False
+
+
+@respx.mock
+async def test_reapply_fallback_reports_incapable_factory_device_and_retries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    respx.route(method="POST").mock(return_value=httpx.Response(200, json={}))
+    # Every flag but FALLBACK_SCHEDULE, so only that flag can make the spy incapable.
+    device = AsyncMock(spec=SolisDevice)
+    device.capabilities = SolisDevice.capabilities - {Capability.FALLBACK_SCHEDULE}
+    device.apply_fallback.side_effect = AssertionError("incapable apply_fallback was awaited")
+    assert isinstance(device, Device)
+    monkeypatch.setattr(scheduler, "inverter_device", lambda *_args: device)
+    settings = Settings(
+        ha_url="http://ha.test",
+        ha_token="t",
+        db_path=str(tmp_path / "ledger.db"),
+        soc_entity="sensor.soc",
+        solis_fallback_current_a=42.0,
+        inverter="solis",
+        v2l_power_entity="",
+    )
+    seed_authority(settings, "optimise")
+    monitor = SocMonitor(path=tmp_path / "ha_spark_soc_monitor.json")
+
+    with caplog.at_level("INFO"):
+        for _ in range(2):
+            measurement = replace(_soc(50.0), status=SocStatus.STALE)
+            monitor.record(measurement, failure_threshold=1)
+            assert await scheduler._reapply_fallback(settings, monitor, measurement) is True
+
+    device.apply_fallback.assert_not_awaited()
+    assert _hardware_service_calls() == []
+    unsupported_line = (
+        "[SKIP] apply fallback: this inverter has no fallback_schedule capability"
+    )
+    logged_verdicts = [
+        record.msg for record in caplog.records
+        if isinstance(record.msg, ActionLine)
+        and record.msg.outcome is ActionOutcome.UNSUPPORTED
+    ]
+    assert logged_verdicts == [unsupported_line, unsupported_line]
+    snapshot = monitor.record(measurement, failure_threshold=1)
+    assert snapshot.state.value == "fallback_failed"
+    assert snapshot.fallback_confirmed is False
+    assert snapshot.fallback_action == (
+        f"[FAILED] Solis fallback unconfirmed: {unsupported_line}"
+    )
+    assert json.loads((tmp_path / "ha_spark_soc_monitor.json").read_text()) == {
+        "consecutive_failures": 2,
+        "fallback_status": "fallback_failed",
+    }
 
 
 @respx.mock

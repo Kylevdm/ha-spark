@@ -129,18 +129,21 @@ from ha_spark.config import (
     only_display_settings_changed,
 )
 from ha_spark.daemon_channel import DaemonChannel, Pending, Reply, action_lines
-from ha_spark.devices import Capability, Device, inverter_device
+from ha_spark.devices import Capability, Device, capabilities_for, inverter_device
 from ha_spark.devices.execution import (
     ExecutionContext,
     Ownership,
     execution_context,
     held_identity_remapped,
 )
-from ha_spark.devices.inverters.solis import (
-    SolisDevice,
-    validated_fallback_current_a,
+from ha_spark.devices.inverters.solis import validated_fallback_current_a
+from ha_spark.devices.outcomes import (
+    ActionLine,
+    ActionOutcome,
+    is_verified,
+    legacy_action_line,
+    unsupported,
 )
-from ha_spark.devices.outcomes import ActionLine, ActionOutcome, is_verified, legacy_action_line
 from ha_spark.energy.activity import ActivityRecorder
 from ha_spark.energy.axle_events import AxleEventRecorder
 from ha_spark.energy.carbon import CarbonRefresher
@@ -160,6 +163,7 @@ from ha_spark.energy.energy_ledger import (
 )
 from ha_spark.energy.evening_forecast import EveningForecastStore
 from ha_spark.energy.evidence_freshness import EvidenceFreshness, check_report_time
+from ha_spark.energy.export_store import ExportEventStore
 from ha_spark.energy.forecast import forecast_model_tag, load_timezone
 from ha_spark.energy.horizon import HorizonGeometry
 from ha_spark.energy.ledger import ForecastLedger
@@ -1557,7 +1561,7 @@ async def _notify_fallback_left(settings: Settings, rest: HomeAssistantRest) -> 
 
 
 async def _mirror_fallback_authority(
-    settings: Settings, rest: HomeAssistantRest, monitor: SocMonitor, *, solis: bool
+    settings: Settings, rest: HomeAssistantRest, monitor: SocMonitor, *, fallback: bool
 ) -> None:
     """Mirror the monitor's fallback verdict into the authority store (#422).
 
@@ -1573,7 +1577,7 @@ async def _mirror_fallback_authority(
     store = execution_context().authority
     state = store.state if store is not None else None
     active = bool(
-        monitor.fallback_active and solis and state is not None
+        monitor.fallback_active and fallback and state is not None
         and state.committed_mode == "optimise"
         and (state.transition is None or state.transition.target == "optimise")
     )
@@ -1666,11 +1670,15 @@ async def soc_monitor_tick(
                 (device for device in settings.devices if device.type == "inverter"), None
             )
             await _mirror_fallback_authority(
-                settings, rest, monitor, solis=inverter is not None and inverter.driver == "solis"
+                settings, rest, monitor,
+                fallback=(
+                    inverter is not None
+                    and Capability.FALLBACK_SCHEDULE in capabilities_for(inverter)
+                ),
             )
             if (
                 inverter is not None
-                and inverter.driver == "solis"
+                and Capability.FALLBACK_SCHEDULE in capabilities_for(inverter)
                 and settings.solis_fallback_current_a is not None
                 and _real_write_mode(settings)
             ):
@@ -1691,20 +1699,13 @@ async def soc_monitor_tick(
                     action_lines: list[str]
                     try:
                         device = inverter_device(settings, rest)
-                        if isinstance(device, SolisDevice):
+                        if Capability.FALLBACK_SCHEDULE in device.capabilities:
                             action_lines = list(await device.apply_fallback(measurement))
                         else:
-                            log.error(
-                                "Solis fallback skipped: inverter factory returned %s",
-                                type(device).__name__,
-                            )
-                            action_lines = [
-                                ActionLine(
-                                    "[SKIP] Solis fallback skipped: inverter factory returned "
-                                    f"non-Solis device ({type(device).__name__})",
-                                    ActionOutcome.SIMULATED,
-                                )
-                            ]
+                            action_lines = [unsupported(
+                                "apply fallback: this inverter has no "
+                                "fallback_schedule capability",
+                            )]
                     except Exception:
                         log.exception("Solis fallback attempt failed; will retry next minute")
                         action_lines = [
@@ -1739,15 +1740,16 @@ async def _reapply_fallback(
     fallback a failed recovered apply may have disturbed. This is the same
     device action, gate, schedule validation and read-back as entry; the
     store is already active, so there is no epoch bump and no notice.
-    Returns whether an attempt was made (Optimise, Solis, a configured
-    fallback current): the verdict, verified or failed, is recorded
+    Returns whether an attempt was made (Optimise, a fallback-capable
+    inverter, a configured fallback current): the verdict, verified or failed,
+    is recorded
     either way, and a failed attempt is retried by the next call.
     """
     inverter = next((device for device in settings.devices if device.type == "inverter"), None)
     if (
         measurement is None
         or inverter is None
-        or inverter.driver != "solis"
+        or Capability.FALLBACK_SCHEDULE not in capabilities_for(inverter)
         or settings.solis_fallback_current_a is None
         or not _real_write_mode(settings)
     ):
@@ -1759,20 +1761,12 @@ async def _reapply_fallback(
         ) as rest:
             action_lines: list[ActionLine | str]
             device = inverter_device(settings, rest)
-            if isinstance(device, SolisDevice):
+            if Capability.FALLBACK_SCHEDULE in device.capabilities:
                 action_lines = list(await device.apply_fallback(measurement))
             else:
-                log.error(
-                    "Solis fallback re-apply skipped: inverter factory returned %s",
-                    type(device).__name__,
-                )
-                action_lines = [
-                    ActionLine(
-                        "[SKIP] Solis fallback re-apply skipped: inverter factory "
-                        f"returned non-Solis device ({type(device).__name__})",
-                        ActionOutcome.SIMULATED,
-                    )
-                ]
+                action_lines = [unsupported(
+                    "apply fallback: this inverter has no fallback_schedule capability",
+                )]
             snapshot = monitor.complete_fallback(action_line=_fallback_verdict_line(action_lines))
             _log_action_lines(action_lines)
             return True
@@ -2003,6 +1997,8 @@ async def _mode_lifecycle(
             assert transition is not None
             step = transition.steps[0] if transition.steps else ""
             lines: list[str] = []
+            # Only skips made here are nothing to do. Driver lines still need verification.
+            skipped: list[ActionLine] = []
             try:
                 if transition.target == "observe":
                     remapped = [h for h in state.holds
@@ -2059,8 +2055,13 @@ async def _mode_lifecycle(
                                 timeout=settings.ha_timeout,
                             ) as rest:
                                 device = inverter_device(settings, rest)
-                                if isinstance(device, SolisDevice):
+                                if Capability.STOP_DISCHARGE in device.capabilities:
                                     lines = list(await device.release_holds())
+                                else:
+                                    skipped.append(unsupported(
+                                        "release holds: this inverter has no "
+                                        "stop_discharge capability"
+                                    ))
                                 if store.state is not None and store.state.holds:
                                     # Observe commits only once no hold of ours remains,
                                     # e.g. one on an inverter the driven device isn't.
@@ -2070,15 +2071,27 @@ async def _mode_lifecycle(
                             settings.ha_rest_url, settings.auth_token, timeout=settings.ha_timeout,
                         ) as rest:
                             device = inverter_device(settings, rest)
-                            if not isinstance(device, SolisDevice):
-                                lines = ["[FAILED] no validated charging handover"]
+                            if step == "cancel_export":
+                                capability = Capability.EXPORT_WINDOW
+                                operation = "cancel automatic export"
+                            else:
+                                capability = Capability.FALLBACK_SCHEDULE
+                                operation = "write fallback charging schedule"
+                            if capability not in device.capabilities:
+                                skipped.append(unsupported(
+                                    f"{operation}: this inverter has no "
+                                    f"{capability.value} capability"
+                                ))
+                                if ExportEventStore(settings.db_path).exists:
+                                    log.warning("Cannot %s: export record remains", operation)
+                                    lines = ["[FAILED] charging handover not verified"]
                             elif step == "cancel_export":
                                 lines = list(await device.cancel_export())
                             else:
                                 lines = list(await device.write_fallback())
                     elif step != "commit_observe":
                         lines = ["[FAILED] unsupported handover step"]
-                if step in ("cancel_export", "write_fallback") and not lines:
+                if step in ("cancel_export", "write_fallback") and not (lines or skipped):
                     lines = ["[FAILED] charging handover not verified"]
                 failures = tuple(str(line) for line in lines if (
                     not is_verified(line) if step in (
@@ -2091,7 +2104,7 @@ async def _mode_lifecycle(
             except Exception:
                 failures = ("[FAILED] handover step failed",)
             if step != "evaluate_protection":  # reconcile_tick logs its own lines
-                _log_action_lines([*lines, *(f for f in failures if f not in lines)])
+                _log_action_lines([*skipped, *lines, *(f for f in failures if f not in lines)])
             if store.state is None:
                 return
             current = store.state
@@ -2577,13 +2590,19 @@ async def _run_paired(
                         settings.ha_rest_url, settings.auth_token, timeout=settings.ha_timeout
                     ) as rest:
                         device = inverter_device(settings, rest)
-                        if isinstance(device, SolisDevice):
+                        if Capability.CLOCK_SYNC in device.capabilities:
                             outcome, clock_lines = await device.sync_clock()
                             reply = Reply(
                                 lines=action_lines(clock_lines), synced=outcome == "synced"
                             )
                         else:
-                            reply = Reply(error="sync-clock is Solis-only")
+                            reply = Reply(
+                                lines=action_lines([unsupported(
+                                    "sync inverter clock: this inverter has no "
+                                    "clock_sync capability",
+                                )]),
+                                synced=False,
+                            )
                     pending.future.set_result(reply)
                 except Exception:
                     last_applied_plan = None

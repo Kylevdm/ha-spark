@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
 import pytest
 
+from ha_spark.devices import Capability
+from ha_spark.devices.inverters.alphaess import AlphaESSDevice
+from ha_spark.devices.inverters.solis import SolisDevice
+from ha_spark.devices.outcomes import ActionLine, ActionOutcome
 from ha_spark.energy.dst_clock_sync import DstClockSync, last_clock_change
 from ha_spark.ha.models import EntityState
 from tests.authority_helpers import legacy_settings as Settings
@@ -187,6 +192,68 @@ async def test_without_control_authority_it_never_writes() -> None:
     await DstClockSync().run(settings, rest, _at(0))  # type: ignore[arg-type]
 
     assert rest.writes() == []
+
+
+async def test_without_the_clock_sync_capability_it_skips_once_and_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An inverter with no clock to fix: one [SKIP] per change, handled, nothing called."""
+    async def refused(*args: object, **kwargs: object) -> object:
+        raise AssertionError("sync_clock called without the clock_sync capability")
+
+    monkeypatch.setattr(AlphaESSDevice, "sync_clock", refused)
+    rest = FakeRest()
+    sync = DstClockSync()
+    settings = Settings(
+        authority_mode="optimise",
+        inverter_clock_dst_sync=True,
+        notify_service="mobile_app_phone",
+        inverter="alphaess",
+    )
+
+    with caplog.at_level("INFO"):
+        await sync.run(settings, rest, _at(0))  # type: ignore[arg-type]
+        await sync.run(settings, rest, _at(1))  # type: ignore[arg-type]
+
+    assert rest.calls == []  # no write, no notice
+    assert sync.due(_at(2)) is None
+    assert caplog.text.count(
+        "[SKIP] sync inverter clock: this inverter has no clock_sync capability"
+    ) == 1
+    (skip,) = [r.args[0] for r in caplog.records if r.msg == "Clock change: %s"]
+    assert isinstance(skip, ActionLine)
+    assert skip.startswith("[SKIP] ")
+    assert skip.outcome is ActionOutcome.UNSUPPORTED
+
+
+async def test_the_clock_sync_flag_alone_decides_the_skip(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A Solis-shaped device with every flag but CLOCK_SYNC is skipped; sync_clock never runs.
+
+    Only CLOCK_SYNC is missing, so swapping that flag for another one at the call site
+    changes the answer.
+    """
+    device = AsyncMock(spec=SolisDevice)
+    device.capabilities = SolisDevice.capabilities - {Capability.CLOCK_SYNC}
+    device.sync_clock.side_effect = AssertionError(
+        "sync_clock called without the clock_sync capability"
+    )
+    monkeypatch.setattr(
+        "ha_spark.energy.dst_clock_sync.inverter_device", lambda *_args, **_kwargs: device
+    )
+    rest = FakeRest()
+    sync = DstClockSync()
+
+    with caplog.at_level("INFO"):
+        await sync.run(_settings(), rest, _at(0))  # type: ignore[arg-type]
+
+    device.sync_clock.assert_not_awaited()
+    assert rest.calls == []
+    assert sync.due(_at(2)) is None
+    assert caplog.text.count(
+        "[SKIP] sync inverter clock: this inverter has no clock_sync capability"
+    ) == 1
 
 
 def test_the_option_defaults_off() -> None:
