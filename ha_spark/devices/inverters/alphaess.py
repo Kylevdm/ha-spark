@@ -9,19 +9,20 @@ from __future__ import annotations
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from ha_spark.devices.base import Capability, HoldValidation, fmt_hhmm
+from ha_spark.devices.base import Capability, ClockSyncOutcome, HoldValidation, fmt_hhmm
 from ha_spark.devices.execution import (
     ExecutionContext,
     Ownership,
     device_action,
     execution_context,
 )
-from ha_spark.devices.outcomes import ActionLine, ActionOutcome
+from ha_spark.devices.outcomes import ActionLine, ActionOutcome, unsupported
 from ha_spark.devices.registry import register
 from ha_spark.energy.models import ChargeIntent
 
 if TYPE_CHECKING:  # avoid an import cycle: config imports devices.base at runtime
     from ha_spark.config import DeviceConfig, Settings
+    from ha_spark.energy.soc_integrity import SocMeasurement
     from ha_spark.ha.rest import HomeAssistantRest
 
 
@@ -74,6 +75,21 @@ class AlphaESSDevice:
     async def write_safe_window(self) -> list[ActionLine]:
         """No hold surface, so no shutdown keeps one."""
         return []
+
+    async def apply_fallback(self, soc: SocMeasurement) -> list[ActionLine]:
+        return [unsupported("apply fallback: AlphaESS has no fallback_schedule capability")]
+
+    async def release_holds(self) -> list[ActionLine]:
+        return [unsupported("release holds: AlphaESS has no stop_discharge capability")]
+
+    async def cancel_export(self) -> list[ActionLine]:
+        return [unsupported("cancel export: AlphaESS has no export_window capability")]
+
+    async def write_fallback(self) -> list[ActionLine]:
+        return [unsupported("write fallback: AlphaESS has no fallback_schedule capability")]
+
+    async def sync_clock(self) -> tuple[ClockSyncOutcome, list[ActionLine]]:
+        return "not_written", [unsupported("sync clock: AlphaESS has no clock_sync capability")]
 
     @device_action(Ownership.CHARGING)
     async def apply(self, intent: ChargeIntent) -> list[ActionLine]:

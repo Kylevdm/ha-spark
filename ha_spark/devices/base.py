@@ -4,12 +4,17 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, time
 from enum import StrEnum
-from typing import TYPE_CHECKING, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
 
 from ha_spark.devices.outcomes import ActionLine
 
-if TYPE_CHECKING:  # avoid an import cycle: models never imports config/devices at runtime
+if TYPE_CHECKING:  # avoid import cycles with the drivers
+    from ha_spark.devices.inverters.alphaess import AlphaESSDevice
+    from ha_spark.devices.inverters.solis import SolisDevice
     from ha_spark.energy.models import ChargeIntent
+    from ha_spark.energy.soc_integrity import SocMeasurement
+
+ClockSyncOutcome = Literal["synced", "failed", "not_written"]
 
 
 def fmt_hhmm(t: time) -> str:
@@ -64,6 +69,10 @@ class Device(Protocol):
     ``write_safe_window`` is its charge window alone, for a shutdown that keeps
     a hold (#426). Inverters with no hold surface answer all three with an
     empty list.
+
+    Callers check ``capabilities`` before invoking ``apply_fallback``,
+    ``release_holds``, ``cancel_export``, ``write_fallback`` or ``sync_clock``.
+    Capability describes support, not write authority.
     """
 
     capabilities: frozenset[Capability]
@@ -77,3 +86,18 @@ class Device(Protocol):
     async def set_charge_rate(self, watts: float) -> ActionLine: ...
     async def read_charge_rate(self) -> float: ...
     def planned_rate_w(self, intent: ChargeIntent) -> float: ...
+    async def apply_fallback(self, soc: SocMeasurement) -> list[ActionLine]: ...
+    async def release_holds(self) -> list[ActionLine]: ...
+    async def cancel_export(self) -> list[ActionLine]: ...
+    async def write_fallback(self) -> list[ActionLine]: ...
+    async def sync_clock(self) -> tuple[ClockSyncOutcome, list[ActionLine]]: ...
+
+
+if TYPE_CHECKING:
+    # The registry factory casts its result; check both drivers structurally here.
+    def _check_device_conformance(
+        solis: SolisDevice, alphaess: AlphaESSDevice,
+    ) -> tuple[Device, Device]:
+        solis_device: Device = solis
+        alphaess_device: Device = alphaess
+        return solis_device, alphaess_device
