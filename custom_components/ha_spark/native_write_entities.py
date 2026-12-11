@@ -53,8 +53,8 @@ class WriteEntity(NativeEntity):
         if state is None:
             self.error("authority_unknown")
         assert state is not None
-        reason = self.coordinator.writes._refusal(self.inverter, state.epoch,
-                                                native_write.EntityPolicy(self.control))
+        reason = self.coordinator.writes.write_refusal(
+            self.inverter, state.epoch, native_write.EntityPolicy(self.control))
         if reason:
             if state.transition is not None:
                 self.error("transition_in_progress")

@@ -161,7 +161,7 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
             async with self.coordinator.native.lock:
                 pass
 
-    def _owner_soc_override(self, inverter_id: str, current: float | None = None) -> bool:
+    def owner_soc_override(self, inverter_id: str, current: float | None = None) -> bool:
         """Untrusted SoC may not block this write (#766).
 
         Only in a handed-over manual session that opted out of SoC trust: the
@@ -187,8 +187,8 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
                     or validate_topology(c.entry.options.get("topology")) != guard.topology
                     or guard.limits != effective_limits(guard.topology))
 
-    def _refusal(self, inverter: Inverter, epoch: int,
-                 policy: Policy = WritePolicy.PLAN) -> WriteReason | None:
+    def write_refusal(self, inverter: Inverter, epoch: int,
+                      policy: Policy = WritePolicy.PLAN) -> WriteReason | None:
         coordinator = self.coordinator
         state = coordinator.authority.state
         if state is None:
@@ -531,7 +531,7 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
                     inverter = inverter_by_id(guard, inverter_id)
                     if inverter is None:
                         return IntentResult(outcome="refused", reason="limits")
-                    reason = self._refusal(inverter, epoch, WritePolicy.FALLBACK)
+                    reason = self.write_refusal(inverter, epoch, WritePolicy.FALLBACK)
                     if reason is not None:
                         return IntentResult(outcome="refused", reason=reason)
                     from .native_slots import NativeSlots
@@ -541,10 +541,10 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
                     try:
                         result, keep = await slots.window(guard, request, soc_required=False)
                     except BaseException:
-                        self._restore(guard, inverter.id, previous)
+                        self.restore_requested_current(guard, inverter.id, previous)
                         raise
                     if not keep:
-                        self._restore(guard, inverter.id, previous)
+                        self.restore_requested_current(guard, inverter.id, previous)
                     return result
         finally:
             for mismatched in mismatches:
@@ -563,7 +563,8 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
         residents: dict[str, float] = {}
         async with self.coordinator.native.lock:
             for inverter in self.coordinator.native.inverters.values():
-                value = await self._read(self.coordinator.native.transport(inverter), inverter)
+                value = await self.read_charge_current(
+                    self.coordinator.native.transport(inverter), inverter)
                 if value is not None:
                     residents[inverter.id] = value / 10
         return residents
@@ -598,11 +599,11 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
                 for inverter in guard.topology.inverters:
                     if inverter.id not in requests:
                         continue
-                    reason = self._refusal(inverter, epoch, WritePolicy.GUARD)
+                    reason = self.write_refusal(inverter, epoch, WritePolicy.GUARD)
                     if reason is not None:
                         return IntentResult(outcome="refused", reason=reason)
-                    resident = await self._read(self.coordinator.native.transport(inverter),
-                                                inverter)
+                    resident = await self.read_charge_current(
+                        self.coordinator.native.transport(inverter), inverter)
                     if resident is None:
                         return IntentResult(outcome="failed")
                     intent = clamp_intent(
@@ -616,8 +617,8 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
                     planned.append((inverter, target, resident / 10, intent.charge_a))
                 planned.sort(key=lambda item: item[1] >= item[2])
                 for inverter, target, _, intended in planned:
-                    result = await self._async_commit(inverter, target, epoch, mismatches,
-                        policy=WritePolicy.GUARD,
+                    result = await self.async_commit_current_locked(
+                        inverter, target, epoch, mismatches, policy=WritePolicy.GUARD,
                         lower_only=lower_only or inverter.id in (cut_only or set()))
                     results.append(result)
                     if result.outcome not in ("applied", "unchanged"):
@@ -666,7 +667,7 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
         inverter = inverter_by_id(guard, request.inverter_id)
         if inverter is None:
             return IntentResult(outcome="refused", reason="limits")
-        reason = self._refusal(inverter, epoch)
+        reason = self.write_refusal(inverter, epoch)
         if reason is not None:
             return IntentResult(outcome="refused", reason=reason)
         from .native_slots import NativeSlots
@@ -683,30 +684,32 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
                 result, keep = await slots.window(
                     guard, request, leave_slot2=inverter.id in self.slot2_dated)
             else:
-                result, keep = await self._async_transaction(
+                result, keep = await self.async_current_transaction_locked(
                     guard, inverter, request, epoch, mismatches)
         except BaseException:
-            self._restore(guard, inverter.id, previous)
+            self.restore_requested_current(guard, inverter.id, previous)
             raise
         if not keep:
             # A request refused or never attempted must not become a latent
             # peer request for a later command. Failed and unverified ones
             # stay counted: their resident current is unknown.
-            self._restore(guard, inverter.id, previous)
+            self.restore_requested_current(guard, inverter.id, previous)
         return result
 
     @staticmethod
-    def _restore(guard: "SupplyGuardLoop", inverter_id: str, previous: float | None) -> None:
+    def restore_requested_current(
+        guard: "SupplyGuardLoop", inverter_id: str, previous: float | None,
+    ) -> None:
         if previous is None:
             guard.last_requested_a.pop(inverter_id, None)
         else:
             guard.last_requested_a[inverter_id] = previous
 
-    async def _async_transaction(self, guard: "SupplyGuardLoop", inverter: Inverter,
-                                 request: ChargeCurrentLimit, epoch: int,
-                                 mismatches: set[str], *,
-                                 commit: Callable[[Inverter, float], Awaitable[IntentResult]] | None
-                                 = None) -> tuple[IntentResult, bool]:
+    async def async_current_transaction_locked(
+        self, guard: "SupplyGuardLoop", inverter: Inverter, request: ChargeCurrentLimit,
+        epoch: int, mismatches: set[str], *,
+        commit: Callable[[Inverter, float], Awaitable[IntentResult]] | None = None,
+    ) -> tuple[IntentResult, bool]:
         """Report the transaction outcome and whether the requested commit was not refused."""
         banks = {b.id: b for b in guard.topology.banks}
         connection = banks[inverter.bank_id].connection_id
@@ -730,7 +733,7 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
         residents = dict(self.written_a)
         if peers:
             for device, _ in planned:
-                resident = await self._read(
+                resident = await self.read_charge_current(
                     self.coordinator.native.transport(device), device,
                 )
                 if resident is None:
@@ -741,7 +744,7 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
         requested_result: IntentResult | None = None
         for device, current in planned:
             result = (await commit(device, current) if commit is not None else
-                      await self._async_commit(device, current, epoch, mismatches))
+                      await self.async_commit_current_locked(device, current, epoch, mismatches))
             if device.id == request.inverter_id:
                 requested_result = result
             # A failed peer reduction must never be followed by an increase.
@@ -759,33 +762,40 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
                             written_a=requested_result.written_a), keep
 
     @staticmethod
-    async def _read(transport: Transport, inverter: Inverter, *, input_: bool = False
-                    ) -> int | None:
-        read = transport.read_input if input_ else transport.read_holding
-        result = await read(
-            GRID_CHARGE_PERMITTED_REG if input_ else CHARGE_CURRENT_REG, 1,
-            device_id=inverter.gateway_unit_id)
+    async def read_grid_charge_permission(transport: Transport, inverter: Inverter) -> int | None:
+        result = await transport.read_input(
+            GRID_CHARGE_PERMITTED_REG, 1, device_id=inverter.gateway_unit_id)
         if result.error is not None or len(result.registers) != 1 or not valid_words(
                 result.registers):
             return None
         return result.registers[0]
 
-    async def _async_commit(self, inverter: Inverter, current: float, epoch: int,
-                            mismatches: set[str], *, soc_required: bool = False,
-                            soc_exempt: bool = False, lower_only: bool = False,
-                            policy: Policy = WritePolicy.PLAN) -> IntentResult:
+    @staticmethod
+    async def read_charge_current(transport: Transport, inverter: Inverter) -> int | None:
+        result = await transport.read_holding(
+            CHARGE_CURRENT_REG, 1, device_id=inverter.gateway_unit_id)
+        if result.error is not None or len(result.registers) != 1 or not valid_words(
+                result.registers):
+            return None
+        return result.registers[0]
+
+    async def async_commit_current_locked(
+        self, inverter: Inverter, current: float, epoch: int, mismatches: set[str], *,
+        soc_required: bool = False, soc_exempt: bool = False, lower_only: bool = False,
+        policy: Policy = WritePolicy.PLAN,
+    ) -> IntentResult:
         transport = self.coordinator.native.transport(inverter)
-        reason = self._refusal(inverter, epoch, policy)
+        reason = self.write_refusal(inverter, epoch, policy)
         if reason is not None:
             return IntentResult(outcome="refused", reason=reason)
-        permission = await self._read(transport, inverter, input_=True)
+        permission = await self.read_grid_charge_permission(transport, inverter)
         # Guard cuts too: with 33132 bit 5 clear there is no grid charging to cut,
         # and the guard retries on its next evaluation.
         if permission is None or not permission & GRID_CHARGE_PERMITTED_BIT:
             return IntentResult(outcome="refused", reason="grid_charge_not_permitted")
         # The resident read is the last await before the increase decision and
         # the write, so "increase" is always judged against a fresh value.
-        resident = await self._read(transport, inverter)
+        resident = await self.read_charge_current(transport, inverter)
         if resident is None:
             self.written_a.pop(inverter.id, None)
             return IntentResult(outcome="failed")
@@ -794,7 +804,7 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
         target = current_word(current)
         def untrusted() -> bool:
             soc = getattr(self.coordinator, "soc", None)
-            return (not soc_exempt and not self._owner_soc_override(inverter.id, current)
+            return (not soc_exempt and not self.owner_soc_override(inverter.id, current)
                     and (target > resident or soc_required)
                     and (soc is None or not soc.increases_allowed(inverter.bank_id)))
 
@@ -802,7 +812,7 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
             return IntentResult(outcome="refused", reason="untrusted_soc")
 
         async def read() -> list[int] | None:
-            value = await self._read(transport, inverter)
+            value = await self.read_charge_current(transport, inverter)
             return [value] if value is not None else None
 
         def mismatch() -> None:
@@ -817,7 +827,7 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
             return None
 
         def recheck() -> WriteReason | None:
-            reason = self._refusal(inverter, epoch, policy)
+            reason = self.write_refusal(inverter, epoch, policy)
             if reason is not None:
                 return reason
             if untrusted():

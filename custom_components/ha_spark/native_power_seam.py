@@ -1,7 +1,7 @@
 """#578's gated adapter onto #580's 43007 power-switch helper.
 
 This module never touches the transport itself: `native_power.async_write_power_locked`
-does the pre-read, write and read-back, and the entity policy in `_refusal` is its
+does the pre-read, write and read-back, and the entity policy in `write_refusal` is its
 recheck (no await between it and the write, inside the helper).
 """
 from typing import TYPE_CHECKING, cast, get_args
@@ -22,7 +22,7 @@ async def async_set_power_switch(coordinator: "SparkCoordinator", inverter_id: s
         return IntentResult(outcome="refused", reason="not_available")
 
     def recheck() -> WriteReason | None:
-        return boundary._refusal(inverter, epoch, native_write.EntityPolicy("power"))
+        return boundary.write_refusal(inverter, epoch, native_write.EntityPolicy("power"))
 
     async with native.lock:
         reason = recheck()

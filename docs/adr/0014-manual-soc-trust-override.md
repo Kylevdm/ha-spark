@@ -32,7 +32,7 @@ The boundary tracks the owner's edits in memory as `(epoch, amps)` per
 inverter (`NativeChargeBoundary.owner_currents`). An edit refused before its
 write is forgotten. Peers the owner did not edit, and any current above the
 owner's edit, stay refused with `untrusted_soc`. One predicate,
-`NativeChargeBoundary._owner_soc_override`, decides every case.
+`NativeChargeBoundary.owner_soc_override`, decides every case.
 
 Owner discharge edits were never SoC-gated, so the override does not change
 them.

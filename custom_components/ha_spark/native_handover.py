@@ -70,7 +70,7 @@ def conditions(c: "SparkCoordinator", inverter: Inverter, start: datetime, end: 
     from .native_write import CLOCK_FRAME
     zone = c.control.household_zone()
     sample = c.native.reading(inverter, CLOCK_FRAME)
-    error = c.writes._clock_error(inverter, now)
+    error = c.writes.clock_error(inverter, now)
     if zone is None or sample is None or error is None or abs(error) > MAX_CLOCK_ERROR:
         return False
     local_now, local_start, local_end = (t.astimezone(zone) for t in (now, start, end))

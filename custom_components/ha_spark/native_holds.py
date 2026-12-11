@@ -85,6 +85,9 @@ class NativeHolds:
             return "mode"
         return None
 
+    def handover_refusal(self, inverter: Inverter, state: AuthorityState) -> str | None:
+        return self._refusal(inverter, state, release=False)
+
     async def _save(self, records: tuple[HoldRecord, ...], expected: AuthorityState) -> bool:
         c = self.coordinator
         state = c.authority.state
@@ -143,7 +146,7 @@ class NativeHolds:
         key = uuid5(NAMESPACE_URL, f"{self.coordinator.entry.entry_id}:{inverter.id}")
         return f"hold_reclaim_failed_{key}"
 
-    def _taken_back(self, inverter: Inverter) -> None:
+    def record_taken_back(self, inverter: Inverter) -> None:
         """Off verified: the handover is over and its window is never handed over again."""
         writes = self.coordinator.writes
         handover = writes.handovers.pop(inverter.id, None)
@@ -193,7 +196,7 @@ class NativeHolds:
         if result.mismatch:
             mismatches.add(inverter.id)
         if result.outcome in ("applied", "unchanged"):
-            self._taken_back(inverter)
+            self.record_taken_back(inverter)
             return True
         if result.outcome == "refused":
             return True
@@ -352,7 +355,7 @@ class NativeHolds:
                 handover = c.writes.handovers.get(inverter.id)
                 if handover is not None and before != "on":
                     if before == "off":
-                        self._taken_back(inverter)
+                        self.record_taken_back(inverter)
                     handover = None
                 # An owner's Off is not our hold. Nor can an unconfirmed request
                 # be promoted by finding Off after a restart.
@@ -405,7 +408,7 @@ class NativeHolds:
                         self._clear_notice("apply:" + inverter.id)
                 if inverter.id in c.writes.handovers:
                     if result.outcome in ("applied", "unchanged"):
-                        self._taken_back(inverter)
+                        self.record_taken_back(inverter)
                     else:
                         self._take_back_failed(inverter)
             if mismatch:

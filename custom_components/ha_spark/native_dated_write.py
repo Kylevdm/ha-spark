@@ -170,7 +170,7 @@ class NativeDatedChargeWrites(NativeExportWrites):
         def recheck() -> str | None:
             now = dt_util.utcnow()
             return (self._dated_write_reason(inverter, epoch, handover=True)
-                    or c.holds._refusal(inverter, state, release=False)
+                    or c.holds.handover_refusal(inverter, state)
                     or (None if native_handover.live(c, inverter, handover, now,
                                                      c.holds.evidence.read(now))
                         else "hold_active"))
@@ -317,7 +317,7 @@ class NativeDatedChargeWrites(NativeExportWrites):
         power = await self._power_state(inverter)
         if inverter.id in self.handovers and power == "off":
             # An Off seen under a handover is its take-back, whoever wrote it.
-            c.holds._taken_back(inverter)
+            c.holds.record_taken_back(inverter)
             handover = handover and native_handover.minute(request.end) not in (
                 self.reclaimed.get(inverter.id, set()))
             if not handover:
@@ -330,7 +330,7 @@ class NativeDatedChargeWrites(NativeExportWrites):
         # A hold hands over from its own Off; only its current window may find it On.
         if handover and power != "off" and not (power == "on" and same_handover):
             return IntentResult(outcome="refused", reason="hold_active")
-        permission = await self._read(c.native.transport(inverter), inverter, input_=True)
+        permission = await self.read_grid_charge_permission(c.native.transport(inverter), inverter)
         if permission is None or not permission & native_write.GRID_CHARGE_PERMITTED_BIT:
             if permission is not None and inverter.id in self.handovers:
                 self.off_owed.add(inverter.id)  # read directly: the window cannot charge
