@@ -19,7 +19,10 @@ def fmt_hhmm(t: time) -> str:
 class Capability(StrEnum):
     CHARGE_WINDOW = "charge_window"   # write window + target SOC (floor)
     CHARGE_RATE = "charge_rate"       # settable live charge power (W) — rate tier
-    STOP_DISCHARGE = "stop_discharge" # hold/stop-discharge during a dispatch
+    STOP_DISCHARGE = "stop_discharge" # hold during a dispatch and release in a handover
+    FALLBACK_SCHEDULE = "fallback_schedule"
+    EXPORT_WINDOW = "export_window"
+    CLOCK_SYNC = "clock_sync"
 
 
 @dataclass(frozen=True)

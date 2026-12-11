@@ -2,8 +2,15 @@
 
 import pytest
 
-from ha_spark.devices.outcomes import ActionLine, ActionOutcome, is_verified
-from ha_spark.energy.scheduler import _apply_failed, recovery_verified
+from ha_spark.daemon_channel import Reply, action_lines
+from ha_spark.devices.outcomes import (
+    ActionLine,
+    ActionOutcome,
+    is_verified,
+    legacy_action_line,
+    unsupported,
+)
+from ha_spark.energy.scheduler import _apply_failed, _preview_accepted, recovery_verified
 from ha_spark.energy.soc_monitor import SocMonitor
 from tests.test_soc_monitor import _measurement
 
@@ -183,4 +190,37 @@ async def test_typed_safe_state_keeps_per_action_failure_isolation(tmp_path, mon
     assert lines[0].outcome is ActionOutcome.FAILED
     assert is_verified(lines[1])
     assert _apply_failed(list(lines))
+
+
+def test_unsupported_is_a_typed_skip_not_a_verification() -> None:
+    line = unsupported("x")
+    assert isinstance(line, ActionLine)
+    assert line == "[SKIP] x"
+    assert line.outcome is ActionOutcome.UNSUPPORTED
+    assert not is_verified(line)
+    assert _apply_failed([line])
+    assert not _preview_accepted((line,))
+    assert not recovery_verified((line,))
+    assert legacy_action_line(line) is line
+    assert legacy_action_line("[SKIP] x").outcome is ActionOutcome.UNCHANGED_VERIFIED
+
+
+def test_unsupported_does_not_confirm_fallback(tmp_path) -> None:
+    monitor = SocMonitor(path=tmp_path / "soc.json")
+    monitor.record(_measurement(ok=False), failure_threshold=1)
+    monitor.request_fallback()
+    line = unsupported("apply fallback: this inverter has no fallback_schedule capability")
+    snapshot = monitor.complete_fallback(action_line=line)
+    assert not snapshot.fallback_confirmed
+    assert snapshot.fallback_action == f"[FAILED] Solis fallback unconfirmed: {line}"
+
+
+def test_unsupported_round_trips_in_daemon_reply() -> None:
+    reply = Reply(lines=action_lines([unsupported("x")]))
+    assert reply.model_dump(mode="json")["lines"] == [{
+        "text": "[SKIP] x", "outcome": "unsupported",
+    }]
+    (line,) = Reply.model_validate_json(reply.model_dump_json()).lines
+    assert line.text == "[SKIP] x"
+    assert line.outcome is ActionOutcome.UNSUPPORTED
 
