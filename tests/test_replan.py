@@ -19,7 +19,7 @@ from ha_spark.api.server import (
 )
 from ha_spark.config import Settings
 from ha_spark.daemon_channel import DaemonChannel, Reply, action_lines
-from ha_spark.devices.outcomes import ActionLine, ActionOutcome
+from ha_spark.devices.outcomes import ActionLine, ActionOutcome, unsupported
 from tests.api_helpers import outside_ingress_client
 from tests.authority_helpers import seed_authority, seed_settings
 from tests.test_daemon_executor import await_result, running_daemon
@@ -338,6 +338,20 @@ def test_replan_outcome_is_combined_for_a_joined_request(
     assert status == 200
     assert body["outcome"] == "combined"
     assert body["reason"] == ("applied" if shared_lines else "not_applied")
+
+
+@pytest.mark.parametrize(("joined", "outcome", "reason"), [
+    (False, "not_applied", _REPLAN_NOT_APPLIED_REASON),
+    (True, "combined", "not_applied"),
+])
+def test_replan_outcome_with_unsupported_line(
+    tmp_path: Path, joined: bool, outcome: str, reason: str
+) -> None:
+    reply = Reply(operating_mode="optimise", joined=joined, lines=action_lines([unsupported("x")]))
+    status, body = _typed_replan_response(tmp_path, reply)
+    assert status == 200
+    assert body["outcome"] == outcome
+    assert body["reason"] == reason
 
 
 def test_replan_observe_wins_over_a_joined_request(tmp_path: Path) -> None:

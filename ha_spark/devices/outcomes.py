@@ -15,6 +15,7 @@ class ActionOutcome(StrEnum):
     BLOCKED = "blocked"
     FAILED = "failed"
     UNVERIFIED = "unverified"
+    UNSUPPORTED = "unsupported"
 
 
 class ActionLine(str):
@@ -26,6 +27,10 @@ class ActionLine(str):
         line = super().__new__(cls, text)
         line.outcome = outcome
         return line
+
+
+def unsupported(text: str) -> ActionLine:
+    return ActionLine("[SKIP] " + text, ActionOutcome.UNSUPPORTED)
 
 
 def is_verified(line: str) -> bool:

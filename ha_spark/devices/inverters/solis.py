@@ -434,7 +434,14 @@ class SolisDevice:
     """Solis: native timed-slot charge (modbus overlay) + power-switch hold."""
 
     capabilities = frozenset(
-        {Capability.CHARGE_WINDOW, Capability.CHARGE_RATE, Capability.STOP_DISCHARGE}
+        {
+            Capability.CHARGE_WINDOW,
+            Capability.CHARGE_RATE,
+            Capability.STOP_DISCHARGE,
+            Capability.FALLBACK_SCHEDULE,
+            Capability.EXPORT_WINDOW,
+            Capability.CLOCK_SYNC,
+        }
     )
     # Transitional `Charger`-protocol compat (`chargers.charger_for`);
     # superseded by `Capability.CHARGE_RATE in capabilities` in Task 6.
