@@ -267,7 +267,7 @@ closed and point back to this section. Multi-inverter sites, also listed in
 - **More vendor presets/drivers.** Trigger: a user with an unsupported
   inverter or charger asks for one.
 - **Two-way Telegram chat** (inbound messages into the ask/copilot pipeline).
-  Out of scope for 0.50.0 chat (#621), and the outbound phone digest that
+  Out of scope for 1.1.0 chat (#621), and the outbound phone digest that
   sequenced it was dropped from the 1.0 gate on 2026-12-03. Trigger: none yet.
 
 ### BMS integration (from #112/#117, 2026-10-07)

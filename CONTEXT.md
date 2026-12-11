@@ -134,7 +134,7 @@ _Avoid_: PSU, rectifier (when meaning the role)
 **Phone surface**:
 How ha-spark reaches the household's phone: Home Assistant's Telegram bot
 through HA `notify`. Inbound chat is not built: nothing reads HA telegram events yet, and
-Telegram is out of scope for 0.50.0 chat (#621). HA holds the Telegram
+Telegram is out of scope for 1.1.0 chat (#621). HA holds the Telegram
 credentials; ha-spark holds none.
 
 **Readiness signal**:
@@ -801,7 +801,7 @@ ha-spark's own chat on its page: an agent that reads the plan and the
 household's state through the same tools as outside agents, and may record
 household facts, ask for a replan or propose a settings change, as far as the
 owner allows. It never changes a device. Each conversation belongs to one Home
-Assistant user. Not built yet: it ships in 0.50.0 scoped by #621 — Ollama plus
+Assistant user. Not built yet: it ships in 1.1.0 scoped by #621 — Ollama plus
 the offline answer, default `read`, gated replan requests, no proposals, no
 Telegram.
 (Decision: #310, 2026-10-14; 0.50.0 scope: #621, 2026-12-03.)
@@ -810,7 +810,7 @@ _Avoid_: copilot, bot, chat agent
 **Chat provider**:
 The language model service the assistant uses. As shipped, one remote Ollama
 instance with the deterministic parser as fallback; only one provider is used
-at a time. Chat (0.50.0, #621) keeps that scope. An opt-in OpenAI-compatible
+at a time. Chat (1.1.0, #621) keeps that scope. An opt-in OpenAI-compatible
 third-party provider is Post-1.0 (#630); choosing it would send the
 conversation and its context out of the house.
 (Decision: #310, 2026-10-14; 0.50.0 scope: #621, 2026-12-03.)
