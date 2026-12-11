@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "Capability", "Device",
-    "get_device", "inverter_device",
+    "capabilities_for", "get_device", "inverter_device",
 ]
 
 
@@ -28,6 +28,24 @@ def get_device(
     if execution is None:
         return cast(Device, lookup(config.driver)(config, settings, rest))
     return cast(Device, lookup(config.driver)(config, settings, rest, execution=execution))
+
+
+def capabilities_for(config: DeviceConfig) -> frozenset[Capability]:
+    """The registered class's capabilities for ``config``, with no REST client.
+
+    Class-level, not instance-level, because some callers need the answer
+    before the device is built: the fallback path saves the authority store
+    before the fallback write is requested (#422). An unknown driver has no
+    capabilities.
+    """
+    try:
+        driver = lookup(config.driver)
+    except ValueError:
+        return frozenset()
+    capabilities = getattr(driver, "capabilities", None)
+    if not isinstance(capabilities, frozenset):
+        return frozenset()
+    return cast(frozenset[Capability], capabilities)
 
 
 def inverter_device(

@@ -1,8 +1,11 @@
 import pytest
 
-from ha_spark.devices import registry
+from ha_spark.config import DeviceConfig
+from ha_spark.devices import capabilities_for, registry
 from ha_spark.devices.base import Capability
 from ha_spark.devices.execution import Ownership, execution_context
+from ha_spark.devices.inverters.alphaess import AlphaESSDevice
+from ha_spark.devices.inverters.solis import SolisDevice
 from tests.authority_helpers import legacy_settings
 
 
@@ -64,3 +67,32 @@ def test_registry_duplicate_name_raises():
         @registry.register("dup")
         class B:
             pass
+
+
+def test_capabilities_for_returns_each_registered_class_set():
+    # No REST client and no settings: the answer is class-level, so a caller
+    # can read it before the device is built (the fallback store save, #422).
+    assert capabilities_for(DeviceConfig(id="s", driver="solis")) == SolisDevice.capabilities
+    assert capabilities_for(
+        DeviceConfig(id="a", driver="alphaess")
+    ) == AlphaESSDevice.capabilities
+    assert Capability.FALLBACK_SCHEDULE in capabilities_for(
+        DeviceConfig(id="s", driver="solis")
+    )
+    assert Capability.FALLBACK_SCHEDULE not in capabilities_for(
+        DeviceConfig(id="a", driver="alphaess")
+    )
+
+
+def test_capabilities_for_unknown_driver_is_empty():
+    assert capabilities_for(DeviceConfig(id="x", driver="victron")) == frozenset()
+
+
+def test_capabilities_for_class_without_capabilities_is_empty():
+    registry._REGISTRY.clear()
+
+    @registry.register("bare")
+    class Bare:
+        pass
+
+    assert capabilities_for(DeviceConfig(id="b", driver="bare")) == frozenset()

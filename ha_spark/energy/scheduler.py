@@ -129,7 +129,7 @@ from ha_spark.config import (
     only_display_settings_changed,
 )
 from ha_spark.daemon_channel import DaemonChannel, Pending, Reply, action_lines
-from ha_spark.devices import Capability, Device, inverter_device
+from ha_spark.devices import Capability, Device, capabilities_for, inverter_device
 from ha_spark.devices.execution import (
     ExecutionContext,
     Ownership,
@@ -1557,7 +1557,7 @@ async def _notify_fallback_left(settings: Settings, rest: HomeAssistantRest) -> 
 
 
 async def _mirror_fallback_authority(
-    settings: Settings, rest: HomeAssistantRest, monitor: SocMonitor, *, solis: bool
+    settings: Settings, rest: HomeAssistantRest, monitor: SocMonitor, *, fallback: bool
 ) -> None:
     """Mirror the monitor's fallback verdict into the authority store (#422).
 
@@ -1573,7 +1573,7 @@ async def _mirror_fallback_authority(
     store = execution_context().authority
     state = store.state if store is not None else None
     active = bool(
-        monitor.fallback_active and solis and state is not None
+        monitor.fallback_active and fallback and state is not None
         and state.committed_mode == "optimise"
         and (state.transition is None or state.transition.target == "optimise")
     )
@@ -1666,11 +1666,15 @@ async def soc_monitor_tick(
                 (device for device in settings.devices if device.type == "inverter"), None
             )
             await _mirror_fallback_authority(
-                settings, rest, monitor, solis=inverter is not None and inverter.driver == "solis"
+                settings, rest, monitor,
+                fallback=(
+                    inverter is not None
+                    and Capability.FALLBACK_SCHEDULE in capabilities_for(inverter)
+                ),
             )
             if (
                 inverter is not None
-                and inverter.driver == "solis"
+                and Capability.FALLBACK_SCHEDULE in capabilities_for(inverter)
                 and settings.solis_fallback_current_a is not None
                 and _real_write_mode(settings)
             ):
@@ -1739,15 +1743,16 @@ async def _reapply_fallback(
     fallback a failed recovered apply may have disturbed. This is the same
     device action, gate, schedule validation and read-back as entry; the
     store is already active, so there is no epoch bump and no notice.
-    Returns whether an attempt was made (Optimise, Solis, a configured
-    fallback current): the verdict, verified or failed, is recorded
+    Returns whether an attempt was made (Optimise, a fallback-capable
+    inverter, a configured fallback current): the verdict, verified or failed,
+    is recorded
     either way, and a failed attempt is retried by the next call.
     """
     inverter = next((device for device in settings.devices if device.type == "inverter"), None)
     if (
         measurement is None
         or inverter is None
-        or inverter.driver != "solis"
+        or Capability.FALLBACK_SCHEDULE not in capabilities_for(inverter)
         or settings.solis_fallback_current_a is None
         or not _real_write_mode(settings)
     ):
