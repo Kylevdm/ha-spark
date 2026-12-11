@@ -53,7 +53,13 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from ha_spark.authority import AuthorityState, AuthorityStore, HoldDevice, HoldRecord
-from ha_spark.devices.base import Capability, HoldContract, HoldValidation, fmt_hhmm
+from ha_spark.devices.base import (
+    Capability,
+    ClockSyncOutcome,
+    HoldContract,
+    HoldValidation,
+    fmt_hhmm,
+)
 from ha_spark.devices.execution import (
     ExecutionContext,
     Ownership,
@@ -164,7 +170,6 @@ FIXED_EXPORT_REFUSAL = FIXED_EXPORT_CEILING_REFUSAL
 # clock: the write truncates to whole seconds and a poll adds a little latency.
 _CLOCK_SYNC_READ_BACK = timedelta(seconds=10)
 T = TypeVar("T")
-ClockSyncOutcome = Literal["synced", "failed", "not_written"]
 
 
 def _refused(mode: str) -> ActionLine:
