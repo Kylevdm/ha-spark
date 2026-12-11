@@ -2920,6 +2920,93 @@ async def test_loop_never_requests_fallback_for_alphaess(
     assert not any(call.request.url.path.startswith("/api/services/") for call in respx.calls)
 
 
+@pytest.mark.parametrize("first", ["solis", "alphaess", "victron"])
+@respx.mock
+async def test_fallback_entry_reads_the_selected_inverter_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first: str
+) -> None:
+    """The entry guard reads the class capabilities of the inverter config the
+    fallback path selected (the first inverter), not the site's driver mix: with
+    two inverter configs in one settings, swapping their order swaps the answer.
+    """
+    respx.route(method="POST").mock(return_value=httpx.Response(200, json={}))
+    stale = datetime.now(UTC) - timedelta(hours=1)
+    _soc_get(["50"], [stale])
+    fallback_calls: list[SocMeasurement] = []
+
+    class EntryDevice(SolisDevice):
+        async def apply_fallback(self, soc: SocMeasurement) -> list[str]:
+            fallback_calls.append(soc)
+            return ["[FALLBACK] Solis fallback at 42 A in 23:30-05:30 read-back verified"]
+
+    monkeypatch.setattr(
+        scheduler,
+        "inverter_device",
+        lambda settings, rest: _fake_solis_device(EntryDevice, settings, rest),
+    )
+    second = "alphaess" if first == "solis" else "solis"
+    settings = Settings(
+        ha_url="http://ha.test", ha_token="t",
+        db_path=str(tmp_path / "ledger.db"), soc_entity="sensor.soc",
+        soc_failure_threshold=1, solis_fallback_current_a=42.0,
+        v2l_power_entity="",
+        devices=[
+            DeviceConfig(id="first", driver=first),
+            DeviceConfig(id="second", driver=second),
+        ],
+    )
+    seed_authority(settings, "optimise")
+
+    if first == "solis":
+        await scheduler.soc_monitor_tick(
+            settings, SocMonitor(path=tmp_path / "ha_spark_soc_monitor.json")
+        )
+        assert len(fallback_calls) == 1 and fallback_calls[0].observed_at is not None
+        state, attrs = _integrity_posts()[0]
+        assert state == "fallback_verified"
+        assert attrs["fallback_confirmed"] is True
+    else:
+        def forbid_request(_monitor: SocMonitor) -> object:
+            raise AssertionError(f"{first} inverter selected; fallback was requested")
+
+        monkeypatch.setattr(SocMonitor, "request_fallback", forbid_request)
+        await scheduler.soc_monitor_tick(
+            settings, SocMonitor(path=tmp_path / "ha_spark_soc_monitor.json")
+        )
+        assert fallback_calls == []
+        state, attrs = _integrity_posts()[0]
+        assert state == "fallback_threshold"
+        assert attrs["fallback_action"] is None
+        assert not any(
+            call.request.url.path.startswith("/api/services/") for call in respx.calls
+        )
+
+
+@pytest.mark.parametrize("first", ["alphaess", "victron"])
+async def test_reapply_fallback_returns_false_when_the_selected_inverter_lacks_the_capability(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first: str
+) -> None:
+    """First pin of the re-apply early return: when the selected inverter config
+    has no ``FALLBACK_SCHEDULE`` (an incapable or unknown driver), no attempt is
+    made and no device is ever built."""
+    def forbid_device(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("re-apply built a device")
+
+    monkeypatch.setattr(scheduler, "inverter_device", forbid_device)
+    settings = Settings(
+        ha_url="http://ha.test", ha_token="t",
+        db_path=str(tmp_path / "ledger.db"),
+        solis_fallback_current_a=42.0, v2l_power_entity="",
+        devices=[
+            DeviceConfig(id="first", driver=first),
+            DeviceConfig(id="second", driver="solis"),
+        ],
+    )
+    seed_authority(settings, "optimise")
+    monitor = SocMonitor(path=tmp_path / "ha_spark_soc_monitor.json")
+    assert await scheduler._reapply_fallback(settings, monitor, _soc(50.0)) is False
+
+
 @respx.mock
 async def test_loop_custom_threshold_behaves_equivalently(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
