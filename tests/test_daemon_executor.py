@@ -150,6 +150,7 @@ async def running_daemon(settings: Settings, path: Path, monkeypatch: pytest.Mon
     planned = asyncio.Event()
     calls = []
     device = AsyncMock(spec=SolisDevice)
+    device.capabilities = SolisDevice.capabilities
     device.reconcile_holds.return_value = []
     device.apply.return_value = [ActionLine("[APPLIED] unexpected", ActionOutcome.VERIFIED)]
     device.sync_clock.return_value = (

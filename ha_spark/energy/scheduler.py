@@ -140,7 +140,13 @@ from ha_spark.devices.inverters.solis import (
     SolisDevice,
     validated_fallback_current_a,
 )
-from ha_spark.devices.outcomes import ActionLine, ActionOutcome, is_verified, legacy_action_line
+from ha_spark.devices.outcomes import (
+    ActionLine,
+    ActionOutcome,
+    is_verified,
+    legacy_action_line,
+    unsupported,
+)
 from ha_spark.energy.activity import ActivityRecorder
 from ha_spark.energy.axle_events import AxleEventRecorder
 from ha_spark.energy.carbon import CarbonRefresher
@@ -160,6 +166,7 @@ from ha_spark.energy.energy_ledger import (
 )
 from ha_spark.energy.evening_forecast import EveningForecastStore
 from ha_spark.energy.evidence_freshness import EvidenceFreshness, check_report_time
+from ha_spark.energy.export_store import ExportEventStore
 from ha_spark.energy.forecast import forecast_model_tag, load_timezone
 from ha_spark.energy.horizon import HorizonGeometry
 from ha_spark.energy.ledger import ForecastLedger
@@ -2003,6 +2010,8 @@ async def _mode_lifecycle(
             assert transition is not None
             step = transition.steps[0] if transition.steps else ""
             lines: list[str] = []
+            # Only skips made here are nothing to do. Driver lines still need verification.
+            skipped: list[ActionLine] = []
             try:
                 if transition.target == "observe":
                     remapped = [h for h in state.holds
@@ -2059,8 +2068,13 @@ async def _mode_lifecycle(
                                 timeout=settings.ha_timeout,
                             ) as rest:
                                 device = inverter_device(settings, rest)
-                                if isinstance(device, SolisDevice):
+                                if Capability.STOP_DISCHARGE in device.capabilities:
                                     lines = list(await device.release_holds())
+                                else:
+                                    skipped.append(unsupported(
+                                        "release holds: this inverter has no "
+                                        "stop_discharge capability"
+                                    ))
                                 if store.state is not None and store.state.holds:
                                     # Observe commits only once no hold of ours remains,
                                     # e.g. one on an inverter the driven device isn't.
@@ -2070,15 +2084,27 @@ async def _mode_lifecycle(
                             settings.ha_rest_url, settings.auth_token, timeout=settings.ha_timeout,
                         ) as rest:
                             device = inverter_device(settings, rest)
-                            if not isinstance(device, SolisDevice):
-                                lines = ["[FAILED] no validated charging handover"]
+                            if step == "cancel_export":
+                                capability = Capability.EXPORT_WINDOW
+                                operation = "cancel automatic export"
+                            else:
+                                capability = Capability.FALLBACK_SCHEDULE
+                                operation = "write fallback charging schedule"
+                            if capability not in device.capabilities:
+                                skipped.append(unsupported(
+                                    f"{operation}: this inverter has no "
+                                    f"{capability.value} capability"
+                                ))
+                                if ExportEventStore(settings.db_path).exists:
+                                    log.warning("Cannot %s: export record remains", operation)
+                                    lines = ["[FAILED] charging handover not verified"]
                             elif step == "cancel_export":
                                 lines = list(await device.cancel_export())
                             else:
                                 lines = list(await device.write_fallback())
                     elif step != "commit_observe":
                         lines = ["[FAILED] unsupported handover step"]
-                if step in ("cancel_export", "write_fallback") and not lines:
+                if step in ("cancel_export", "write_fallback") and not (lines or skipped):
                     lines = ["[FAILED] charging handover not verified"]
                 failures = tuple(str(line) for line in lines if (
                     not is_verified(line) if step in (
@@ -2091,7 +2117,7 @@ async def _mode_lifecycle(
             except Exception:
                 failures = ("[FAILED] handover step failed",)
             if step != "evaluate_protection":  # reconcile_tick logs its own lines
-                _log_action_lines([*lines, *(f for f in failures if f not in lines)])
+                _log_action_lines([*skipped, *lines, *(f for f in failures if f not in lines)])
             if store.state is None:
                 return
             current = store.state
