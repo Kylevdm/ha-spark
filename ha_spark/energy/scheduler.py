@@ -1702,20 +1702,13 @@ async def soc_monitor_tick(
                     action_lines: list[str]
                     try:
                         device = inverter_device(settings, rest)
-                        if isinstance(device, SolisDevice):
+                        if Capability.FALLBACK_SCHEDULE in device.capabilities:
                             action_lines = list(await device.apply_fallback(measurement))
                         else:
-                            log.error(
-                                "Solis fallback skipped: inverter factory returned %s",
-                                type(device).__name__,
-                            )
-                            action_lines = [
-                                ActionLine(
-                                    "[SKIP] Solis fallback skipped: inverter factory returned "
-                                    f"non-Solis device ({type(device).__name__})",
-                                    ActionOutcome.SIMULATED,
-                                )
-                            ]
+                            action_lines = [unsupported(
+                                "apply fallback: this inverter has no "
+                                "fallback_schedule capability",
+                            )]
                     except Exception:
                         log.exception("Solis fallback attempt failed; will retry next minute")
                         action_lines = [
@@ -1771,20 +1764,12 @@ async def _reapply_fallback(
         ) as rest:
             action_lines: list[ActionLine | str]
             device = inverter_device(settings, rest)
-            if isinstance(device, SolisDevice):
+            if Capability.FALLBACK_SCHEDULE in device.capabilities:
                 action_lines = list(await device.apply_fallback(measurement))
             else:
-                log.error(
-                    "Solis fallback re-apply skipped: inverter factory returned %s",
-                    type(device).__name__,
-                )
-                action_lines = [
-                    ActionLine(
-                        "[SKIP] Solis fallback re-apply skipped: inverter factory "
-                        f"returned non-Solis device ({type(device).__name__})",
-                        ActionOutcome.SIMULATED,
-                    )
-                ]
+                action_lines = [unsupported(
+                    "apply fallback: this inverter has no fallback_schedule capability",
+                )]
             snapshot = monitor.complete_fallback(action_line=_fallback_verdict_line(action_lines))
             _log_action_lines(action_lines)
             return True
