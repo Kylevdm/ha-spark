@@ -18,8 +18,9 @@ import respx
 from ha_spark import cli
 from ha_spark.agent import tools
 from ha_spark.api.server import AppState
-from ha_spark.config import Settings
+from ha_spark.config import DeviceConfig, Settings
 from ha_spark.daemon_channel import DaemonChannel, submit_socket
+from ha_spark.devices.inverters.alphaess import AlphaESSDevice
 from ha_spark.devices.inverters.solis import SolisDevice
 from ha_spark.devices.outcomes import ActionLine, ActionOutcome
 from ha_spark.energy import scheduler
@@ -118,7 +119,12 @@ async def test_without_daemon_computes_but_never_actuates(
 
 
 @asynccontextmanager
-async def running_daemon(settings: Settings, path: Path, monkeypatch: pytest.MonkeyPatch):
+async def running_daemon(
+    settings: Settings,
+    path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    device: AsyncMock | None = None,
+):
     seed_settings(path, settings=settings)
     stub_statistics(monkeypatch)
     network_attempts = []
@@ -149,7 +155,10 @@ async def running_daemon(settings: Settings, path: Path, monkeypatch: pytest.Mon
     ready = asyncio.Event()
     planned = asyncio.Event()
     calls = []
-    device = AsyncMock(spec=SolisDevice)
+    if device is None:
+        device = AsyncMock(spec=SolisDevice)
+        # A spec mock does not inherit class attributes; declare them like a fake.
+        device.capabilities = SolisDevice.capabilities
     device.reconcile_holds.return_value = []
     device.apply.return_value = [ActionLine("[APPLIED] unexpected", ActionOutcome.VERIFIED)]
     device.sync_clock.return_value = (
@@ -238,6 +247,81 @@ async def test_with_daemon_uses_live_fallback_context(
                 assert data["plan"]
                 assert any("normal programming held" in line["text"] for line in data["actions"])
                 assert any(line["outcome"] == "blocked" for line in data["actions"])
+
+
+def _no_clock_sync_spy() -> AsyncMock:
+    """An AlphaESS-shaped device: no capabilities, and sync_clock must never run."""
+    device = AsyncMock(spec=AlphaESSDevice)
+    device.capabilities = AlphaESSDevice.capabilities
+    return device
+
+
+@respx.mock
+async def test_sync_clock_without_the_capability_answers_one_unsupported_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#934: the caller builds the [SKIP] line; the safety net is never reached."""
+    settings = settings_at(tmp_path)
+    respx.get(url__regex=r"http://ha.test/api/.*").mock(
+        return_value=httpx.Response(200, json=[])
+    )
+    respx.post(url__regex=r"http://ha.test/api/.*").mock(
+        return_value=httpx.Response(200, json=[])
+    )
+    device = _no_clock_sync_spy()
+    async with running_daemon(settings, tmp_path, monkeypatch, device=device) as (
+        state, calls, dev, soc,
+    ):
+        device.sync_clock.side_effect = AssertionError(
+            "sync_clock called without the clock_sync capability"
+        )
+        reply = await await_result(
+            submit_socket(settings, "sync_clock"), "unsupported clock reply"
+        )
+
+        assert reply.synced is False
+        assert reply.error is None
+        assert [(line.text, line.outcome) for line in reply.lines] == [
+            (
+                "[SKIP] sync inverter clock: this inverter has no clock_sync capability",
+                "unsupported",
+            )
+        ]
+        device.sync_clock.assert_not_awaited()
+
+
+@respx.mock
+async def test_cli_sync_clock_with_a_mismatched_driver_prints_the_skip_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#934: settings.inverter says solis, the device has no clock_sync: [SKIP], exit 1."""
+    settings = settings_at(
+        tmp_path,
+        inverter="solis",
+        devices=[DeviceConfig(id="main_inverter", driver="alphaess")],
+    )
+    respx.get(url__regex=r"http://ha.test/api/.*").mock(
+        return_value=httpx.Response(200, json=[])
+    )
+    respx.post(url__regex=r"http://ha.test/api/.*").mock(
+        return_value=httpx.Response(200, json=[])
+    )
+    device = _no_clock_sync_spy()
+    async with running_daemon(settings, tmp_path, monkeypatch, device=device) as (
+        state, calls, dev, soc,
+    ):
+        device.sync_clock.side_effect = AssertionError(
+            "sync_clock called without the clock_sync capability"
+        )
+        result = await await_result(
+            cli._cmd_solis_sync_clock(settings), "mismatched clock reply"
+        )
+        output = capsys.readouterr().out
+        device.sync_clock.assert_not_awaited()
+
+    assert result == 1
+    assert "[SKIP] sync inverter clock: this inverter has no clock_sync capability" in output
+    assert "[REFUSED]" not in output
 
 
 @respx.mock
