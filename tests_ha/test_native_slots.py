@@ -60,7 +60,7 @@ async def test_slot_2_marks_attempt_before_take_back_and_rechecks_after_success(
         checks.append("take_back")
         return take_back_ok
 
-    monkeypatch.setattr(writer.writes, "_refusal", refusal)
+    monkeypatch.setattr(writer.writes, "write_refusal", refusal)
     monkeypatch.setattr(writer.holds, "async_take_back_locked", take_back)
     async with guard.lock, writer.native.lock:
         result = await block.block(SLOT2_REG, [0] * 8)

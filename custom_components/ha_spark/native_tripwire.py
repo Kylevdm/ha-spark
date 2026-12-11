@@ -126,7 +126,7 @@ class ExportTripwire:
         instant = now.astimezone(UTC)
         records: list[ExportRecord] = []
         for inverter_id in self._members(connection_id):
-            record = self.coordinator.writes._live_record(inverter_id, now)
+            record = self.coordinator.writes.live_export_record(inverter_id, now)
             if record is not None and record.window.start <= instant < record.window.end:
                 records.append(record)
         return records

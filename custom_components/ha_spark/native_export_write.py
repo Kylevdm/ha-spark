@@ -63,9 +63,9 @@ class NativeExportWrites:
         reverified: set[str]
         armed_this_session: set[str]
 
-        def _refusal(self, inverter: Inverter, epoch: int,
-                     policy: native_write.Policy = native_write.WritePolicy.PLAN
-                     ) -> WriteReason | None:
+        def write_refusal(self, inverter: Inverter, epoch: int,
+                          policy: native_write.Policy = native_write.WritePolicy.PLAN
+                          ) -> WriteReason | None:
             ...
 
         async def _async_held(self, guard: "SupplyGuardLoop",
@@ -75,27 +75,33 @@ class NativeExportWrites:
             ...
 
         @staticmethod
-        def _restore(guard: "SupplyGuardLoop", inverter_id: str, previous: float | None) -> None:
+        def restore_requested_current(
+            guard: "SupplyGuardLoop", inverter_id: str, previous: float | None,
+        ) -> None:
             ...
 
-        async def _async_transaction(self, guard: "SupplyGuardLoop", inverter: Inverter,
-                                     request: ChargeCurrentLimit, epoch: int,
-                                     mismatches: set[str], *,
-                                     commit: (
-                                         Callable[[Inverter, float], Awaitable[IntentResult]] | None
-                                     ) = None) -> tuple[IntentResult, bool]:
+        async def async_current_transaction_locked(
+            self, guard: "SupplyGuardLoop", inverter: Inverter, request: ChargeCurrentLimit,
+            epoch: int, mismatches: set[str], *,
+            commit: Callable[[Inverter, float], Awaitable[IntentResult]] | None = None,
+        ) -> tuple[IntentResult, bool]:
             ...
 
         @staticmethod
-        async def _read(transport: Transport, inverter: Inverter, *, input_: bool = False
-                        ) -> int | None:
+        async def read_grid_charge_permission(
+            transport: Transport, inverter: Inverter,
+        ) -> int | None:
             ...
 
-        async def _async_commit(self, inverter: Inverter, current: float, epoch: int,
-                                mismatches: set[str], *, soc_required: bool = False,
-                                soc_exempt: bool = False, lower_only: bool = False,
-                                policy: native_write.Policy = native_write.WritePolicy.PLAN
-                                ) -> IntentResult:
+        @staticmethod
+        async def read_charge_current(transport: Transport, inverter: Inverter) -> int | None:
+            ...
+
+        async def async_commit_current_locked(
+            self, inverter: Inverter, current: float, epoch: int, mismatches: set[str], *,
+            soc_required: bool = False, soc_exempt: bool = False, lower_only: bool = False,
+            policy: native_write.Policy = native_write.WritePolicy.PLAN,
+        ) -> IntentResult:
             ...
 
     async def async_reconcile_export(self, now: datetime) -> bool:
@@ -240,9 +246,9 @@ class NativeExportWrites:
                 or state.fallback.active
                 or state.transition is not None and state.transition.target != "optimise"):
             return "mode"
-        return self._refusal(inverter, epoch)
+        return self.write_refusal(inverter, epoch)
 
-    def _live_record(self, inverter_id: str, now: datetime) -> ExportRecord | None:
+    def live_export_record(self, inverter_id: str, now: datetime) -> ExportRecord | None:
         state = self.coordinator.authority.state
         if state is None:
             return None
@@ -405,7 +411,7 @@ class NativeExportWrites:
             return True, resident[4:]
         return True, None
 
-    def _clock_error(self, inverter: Inverter, now: datetime) -> timedelta | None:
+    def clock_error(self, inverter: Inverter, now: datetime) -> timedelta | None:
         """The fresh clock reading's error, or None when there is no trusted reading."""
         zone = self.coordinator.control.household_zone()
         if zone is None:
@@ -419,7 +425,7 @@ class NativeExportWrites:
         return clock_error(reading.registers, reading.read_at, zone)
 
     def _clock_refused(self, inverter: Inverter, now: datetime) -> bool:
-        error = self._clock_error(inverter, now)
+        error = self.clock_error(inverter, now)
         return error is None or abs(error) > DRIFT_TOLERANCE
 
     async def _power_on(self, inverter: Inverter, now: datetime) -> bool:
@@ -653,7 +659,7 @@ class NativeExportWrites:
                 state = c.authority.state
                 if state is None:
                     return lost_authority()
-                live = self._live_record(inverter.id, now)
+                live = self.live_export_record(inverter.id, now)
                 # 1. An untrusted event read with a live verified record skips the
                 # whole inverter pass: no reads of Slot 1 and no writes at all.
                 if isinstance(request, ExportUntrusted) and live is not None:
@@ -907,7 +913,7 @@ class NativeExportWrites:
         inverter = next((i for i in guard.topology.inverters if i.id == inverter_id), None)
         if inverter is None:
             return IntentResult(outcome="refused", reason="limits")
-        reason = self._refusal(inverter, epoch, native_write.slot_policy(
+        reason = self.write_refusal(inverter, epoch, native_write.slot_policy(
             fallback=False, transition=transition, cleanup=cleanup))
         if reason is not None:
             if removal and (not self.coordinator.running or self.coordinator.native.closed):

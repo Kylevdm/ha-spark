@@ -89,7 +89,7 @@ class NativeSlots:
             return await self.read(address)
 
         def boundary_refusal() -> WriteReason | None:
-            return self.boundary._refusal(self.inverter, self.epoch, self.policy())
+            return self.boundary.write_refusal(self.inverter, self.epoch, self.policy())
 
         def gate() -> WriteReason | None:
             if self.soc_required and self.soc_untrusted():
@@ -177,7 +177,7 @@ class NativeSlots:
                                        changed=False, mismatch=self.mismatch)
         if active:
             transport = self.boundary.coordinator.native.transport(self.inverter)
-            amps = await self.boundary._read(transport, self.inverter)
+            amps = await self.boundary.read_charge_current(transport, self.inverter)
             if amps is None or abs(amps / 10 - current) > 0.05:
                 keep = (self.planned_discharge if any(self.planned_discharge)
                         and resident[4:] == self.planned_discharge else [0] * 4)
@@ -194,7 +194,7 @@ class NativeSlots:
         if soc_required and self.soc_untrusted():
             return IntentResult(outcome="refused", reason="untrusted_soc"), False
         transport = self.boundary.coordinator.native.transport(self.inverter)
-        permission = await self.boundary._read(transport, self.inverter, input_=True)
+        permission = await self.boundary.read_grid_charge_permission(transport, self.inverter)
         results: list[IntentResult] = []
         current_result = IntentResult(outcome="refused", reason="grid_charge_not_permitted")
         attempted = keep = False
@@ -204,12 +204,12 @@ class NativeSlots:
                 if device.id != self.inverter.id:
                     # A peer rebalance is a plain current change (#576): its own
                     # Slot 1 schedule is never zeroed by another inverter's window.
-                    return await self.boundary._async_commit(
+                    return await self.boundary.async_commit_current_locked(
                         device, current, self.epoch, self.mismatches,
                         policy=native_write.slot_policy(
                             fallback=self.fallback, transition=self.transition, cleanup=False))
                 device_transport = self.boundary.coordinator.native.transport(device)
-                allowed = await self.boundary._read(device_transport, device, input_=True)
+                allowed = await self.boundary.read_grid_charge_permission(device_transport, device)
                 if allowed is None or not allowed & native_write.GRID_CHARGE_PERMITTED_BIT:
                     return IntentResult(outcome="refused", reason="grid_charge_not_permitted")
                 preparation = await self.prepare(current)
@@ -217,13 +217,13 @@ class NativeSlots:
                 if preparation.outcome not in ("applied", "unchanged"):
                     return preparation
                 attempted = True
-                return await self.boundary._async_commit(
+                return await self.boundary.async_commit_current_locked(
                     device, current, self.epoch, self.mismatches,
                     soc_required=self.soc_required, soc_exempt=self.fallback,
                     policy=native_write.slot_policy(
                         fallback=self.fallback, transition=self.transition, cleanup=False))
 
-            current_result, keep = await self.boundary._async_transaction(
+            current_result, keep = await self.boundary.async_current_transaction_locked(
                 guard, self.inverter, ChargeCurrentLimit(kind="charge_current_limit",
                     inverter_id=request.inverter_id, current_a=request.current_a),
                 self.epoch, self.mismatches, commit=commit)
