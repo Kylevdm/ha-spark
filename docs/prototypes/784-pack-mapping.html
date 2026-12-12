@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<!--
+  PROTOTYPE — throwaway. Answers #784: how does an owner add packs to a bank and map each
+  pack's HA entities, and what does the bms-flux preset fill in?
+  Three variants of the integration's topology options flow, switchable via ?variant=A|B|C.
+  Assumption: the mapping lives in the integration's options flow (the integration is the
+  consumer, #779), so each variant mocks HA options-flow forms. Nothing is saved; the right
+  panel shows the topology fragment the flow would produce. Serials are fake.
+  Open the file in a browser; ←/→ or the bottom bar switch variants.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>PROTOTYPE #784 pack mapping</title>
+<style>
+  :root { --bg:#f4f5f7; --card:#fff; --ink:#1c1f24; --mut:#6b7280; --pri:#03a9f4; --line:#e3e5e8; --ok:#2e7d32; --bad:#c62828; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.45 system-ui, sans-serif; background:var(--bg); color:var(--ink); }
+  header { padding:12px 20px; background:#fff; border-bottom:1px solid var(--line); display:flex; gap:16px; align-items:center; flex-wrap:wrap; }
+  header b { font-size:15px; }
+  header label { color:var(--mut); }
+  main { display:grid; grid-template-columns:minmax(360px,560px) 1fr; gap:20px; padding:20px; padding-bottom:90px; }
+  .dialog { background:var(--card); border-radius:12px; box-shadow:0 2px 12px #0002; padding:20px 22px; }
+  .dialog h2 { margin:0 0 4px; font-size:19px; font-weight:500; }
+  .crumbs { color:var(--mut); font-size:12px; margin-bottom:10px; }
+  .desc { color:var(--mut); margin:4px 0 14px; }
+  .field { margin:10px 0; }
+  .field > span { display:block; font-size:12px; color:var(--mut); margin-bottom:3px; }
+  .field small { display:block; color:var(--mut); font-size:11.5px; margin-top:2px; }
+  select, input { width:100%; padding:8px 10px; border:1px solid #c7cad1; border-radius:6px; font:inherit; background:#fff; }
+  .filled { background:#eef8fe; border-color:#9ed8f5; }
+  .menu button, .btn { display:block; width:100%; text-align:left; padding:10px 12px; margin:6px 0; border:1px solid var(--line); background:#fff; border-radius:8px; cursor:pointer; font:inherit; }
+  .menu button:hover, .btn:hover { border-color:var(--pri); }
+  .actions { display:flex; justify-content:flex-end; gap:8px; margin-top:16px; }
+  .actions button { padding:8px 16px; border-radius:6px; border:0; background:var(--pri); color:#fff; font:inherit; cursor:pointer; }
+  .actions button.sec { background:transparent; color:var(--pri); }
+  fieldset { border:1px solid var(--line); border-radius:8px; padding:8px 12px; margin:12px 0; }
+  legend { color:var(--mut); font-size:12px; padding:0 4px; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  td, th { text-align:left; padding:6px 4px; border-bottom:1px solid var(--line); vertical-align:middle; }
+  .ok { color:var(--ok); } .bad { color:var(--bad); }
+  .note { background:#fff8e1; border:1px solid #ffe082; border-radius:8px; padding:8px 10px; font-size:12.5px; margin:10px 0; }
+  .q { background:#ede7f6; border:1px solid #b39ddb; border-radius:8px; padding:8px 10px; font-size:12.5px; margin:10px 0; }
+  .side h3 { margin:0 0 6px; font-size:14px; }
+  pre { background:#1e2227; color:#d6deeb; padding:12px; border-radius:8px; font-size:12px; overflow:auto; max-height:70vh; }
+  #bar { position:fixed; bottom:18px; left:50%; transform:translateX(-50%); background:#111; color:#fff; border-radius:999px; padding:6px 10px; display:flex; gap:10px; align-items:center; box-shadow:0 4px 18px #0006; z-index:9; }
+  #bar button { background:#333; color:#fff; border:0; border-radius:999px; width:32px; height:32px; cursor:pointer; font-size:16px; }
+  #bar span { min-width:250px; text-align:center; font-size:13px; }
+  .chk { width:auto; }
+  @media (max-width: 900px) { main { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <b>PROTOTYPE — pack mapping (#784)</b>
+  <label>Scenario:
+    <select id="scenario" style="width:auto">
+      <option value="bmsflux">Reference bank: bms-flux, 2 packs</option>
+      <option value="generic">Another BMS reader (no preset)</option>
+    </select>
+  </label>
+  <label><input type="checkbox" id="swap" class="chk"> bms-flux: one pack link = fingerprint_mismatch</label>
+</header>
+<main>
+  <section class="dialog" id="dlg"></section>
+  <section class="side">
+    <h3>What the flow would save (topology fragment)</h3>
+    <pre id="out"></pre>
+    <div class="q"><b>Questions this variant raises</b><div id="qs"></div></div>
+  </section>
+</main>
+<div id="bar"><button id="prev" title="previous (←)">‹</button><span id="lbl"></span><button id="next" title="next (→)">›</button></div>
+
+<script>
+// ---------- fake Home Assistant registry ----------
+const SERIALS = ["SPA0000001", "SPB0000002"];
+const bridge = { id: "dev_bridge", name: "bms-flux", identifiers: "bms_flux_bridge" };
+const packDevices = SERIALS.map((s, i) => ({ id: "dev_" + s, name: "Seplos V3 " + s, serial: s,
+  via: "bms_flux_bridge", soc: [64, 71][i] }));
+const flux = (s, n, p = "sensor") => `${p}.bms_flux_${s.toLowerCase()}_${n}`;
+const genericEntities = ["sensor.pack_reader_1_soc", "sensor.pack_reader_1_voltage", "sensor.pack_reader_1_current",
+  "binary_sensor.pack_reader_1_online", "sensor.pack_reader_2_soc", "sensor.pack_reader_2_voltage",
+  "sensor.pack_reader_2_current", "binary_sensor.pack_reader_2_online", "binary_sensor.pack_reader_bus_fault"];
+const banks = ["bank1"];
+
+function presetPack(serial) {
+  return { id: "pack_" + serial.slice(-2), bank_id: "bank1", source: "bms_flux", serial,
+    soc_entity: flux(serial, "reported_soc"), voltage_entity: flux(serial, "voltage"),
+    current_entity: flux(serial, "current"), link_entity: flux(serial, "link"), link_ok: "ok",
+    problem_entities: [flux(serial, "drift_full_charge", "binary_sensor"), flux(serial, "drift_rested_ocv", "binary_sensor")],
+    max_age_s: 60 };
+}
+const presetBank = { bus_problem_entity: "binary_sensor.bms_flux_bus_problem",
+  problem_entities: ["binary_sensor.bms_flux_drift_divergence"] };
+function genericPack(n) {
+  return { id: "pack_" + n, bank_id: "bank1", source: "generic", serial: null,
+    soc_entity: "", voltage_entity: "", current_entity: "", link_entity: "", link_ok: "on",
+    problem_entities: [], max_age_s: 300 };
+}
+
+// ---------- state ----------
+const S = { scenario: "bmsflux", swap: false, step: "menu", packs: [], bank: {}, sel: {}, editing: null };
+function reset() {
+  S.step = "menu"; S.packs = []; S.bank = {}; S.editing = null;
+  S.sel = Object.fromEntries(SERIALS.map(s => [s, true]));
+}
+const esc = v => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;");
+const opt = (list, cur, blank = "— none —") =>
+  `<option value="">${blank}</option>` + list.map(e => `<option ${e === cur ? "selected" : ""}>${esc(e)}</option>`).join("");
+const allEntities = () => S.scenario === "generic" ? genericEntities :
+  SERIALS.flatMap(s => ["reported_soc", "voltage", "current", "link"].map(n => flux(s, n)));
+function linkState(serial) { return S.swap && serial === SERIALS[1] ? "fingerprint_mismatch" : "ok"; }
+
+function packForm(p, idx, opts = {}) {
+  const f = opts.filled ? "filled" : "";
+  const ents = allEntities();
+  return `
+    <div class="field"><span>Pack id</span><input data-k="id" data-i="${idx}" value="${esc(p.id)}"></div>
+    ${opts.bank !== false ? `<div class="field"><span>Battery bank</span><select data-k="bank_id" data-i="${idx}">${opt(banks, p.bank_id, "choose")}</select></div>` : ""}
+    ${p.serial ? `<div class="field"><span>Serial (from the source)</span><input value="${p.serial}" disabled></div>` : ""}
+    <div class="field"><span>Reported SoC entity *</span><select class="${f}" data-k="soc_entity" data-i="${idx}">${opt(ents, p.soc_entity)}</select></div>
+    <div class="field"><span>Voltage entity</span><select class="${f}" data-k="voltage_entity" data-i="${idx}">${opt(ents, p.voltage_entity)}</select></div>
+    <div class="field"><span>Current entity</span><select class="${f}" data-k="current_entity" data-i="${idx}">${opt(ents, p.current_entity)}</select></div>
+    <div class="field"><span>Link / health entity (optional)</span><select class="${f}" data-k="link_entity" data-i="${idx}">${opt(ents.concat(genericEntities.filter(e => e.startsWith("binary"))), p.link_entity)}</select>
+      <small>Good value: <input data-k="link_ok" data-i="${idx}" value="${esc(p.link_ok)}" style="width:110px;padding:3px 6px"></small></div>
+    <div class="field"><span>Problem entities (hold the calibration trust gate)</span>
+      <input class="${f}" data-k="problem_entities" data-i="${idx}" value="${esc(p.problem_entities.join(", "))}"><small>multi-select in HA</small></div>
+    <div class="field"><span>Freshness limit (seconds)</span><input type="number" data-k="max_age_s" data-i="${idx}" value="${p.max_age_s}">
+      <small>${p.source === "bms_flux" ? "bms-flux preset: 60 s (six missed snapshots)" : "default for a generic source: 300 s"}</small></div>`;
+}
+function bankHealthForm(filled) {
+  const f = filled ? "filled" : "";
+  const ents = S.scenario === "generic" ? genericEntities : ["binary_sensor.bms_flux_bus_problem", "binary_sensor.bms_flux_drift_divergence"];
+  return `<fieldset><legend>Bank-level source health (optional)</legend>
+    <div class="field"><span>Bus problem entity</span><select class="${f}" data-b="bus_problem_entity">${opt(ents, S.bank.bus_problem_entity)}</select></div>
+    <div class="field"><span>Bank problem entities</span><input class="${f}" data-b="problem_entities" value="${esc((S.bank.problem_entities || []).join(", "))}"></div>
+  </fieldset>`;
+}
+
+// ---------- Variant A: a "Battery packs" collection, like inverters ----------
+const A = {
+  name: "Packs collection, one pack per form",
+  qs: [
+    "bms-flux: the owner picks each pack device in turn. Fine for 2 packs; for 8?",
+    "Bank-level health (bus problem, drift divergence) has no obvious home here: shown on a separate 'Pack source health' step.",
+    "Fingerprint mismatch: the flow lists the device but warns; should it refuse to save?"],
+  render() {
+    if (S.step === "menu") return `
+      <div class="crumbs">Settings › Integrations › ha-spark › Configure › Topology</div>
+      <h2>Topology</h2><p class="desc">Describe the site's grid connections, battery banks, inverters, V2L charger and major loads. Save applies the whole document at once.</p>
+      <div class="menu"><button>Grid connections</button><button>Battery banks</button><button>Inverters</button>
+      <button data-go="packs"><b>Battery packs</b> (new) · ${S.packs.length} defined</button>
+      <button data-go="health">Pack source health (new)</button>
+      <button>V2L charger</button><button>Major loads</button><button>Save</button></div>`;
+    if (S.step === "packs") return `
+      <div class="crumbs">Topology › Battery packs</div><h2>Battery packs</h2>
+      <p class="desc">Optional. Packs give evidence and display only; the inverter's bank SoC still drives planning.</p>
+      <div class="menu">${S.packs.map((p, i) => `<button data-edit="${i}">Edit ${esc(p.id)} (${esc(p.bank_id)})</button>`).join("")}
+      <button data-go="add">Add a pack</button><button data-go="menu">Back to the topology</button></div>`;
+    if (S.step === "add") return `
+      <div class="crumbs">Topology › Battery packs › Add</div><h2>Add a pack</h2>
+      <div class="field"><span>Source</span><select id="srcA">
+        <option value="bms_flux" ${S.scenario === "bmsflux" ? "selected" : ""}>bms-flux pack device (fills the entities)</option>
+        <option value="generic" ${S.scenario === "generic" ? "selected" : ""}>Any other source: map the entities myself</option></select></div>
+      <div id="srcBody">${this.srcBody()}</div>`;
+    if (S.step === "edit") { const p = S.packs[S.editing]; return `
+      <div class="crumbs">Topology › Battery packs › ${esc(p.id)}</div><h2>Pack ${esc(p.id)}</h2>
+      ${p.source === "bms_flux" ? `<div class="note">Filled from bms-flux device <b>${p.serial}</b>. Highlighted fields came from the preset; you can change them.</div>` : ""}
+      ${p.serial && linkState(p.serial) !== "ok" ? `<div class="note bad">This pack's link reports <b>${linkState(p.serial)}</b>: bms-flux thinks the bus address and serial don't match.</div>` : ""}
+      ${packForm(p, S.editing, { filled: p.source === "bms_flux" })}
+      <div class="actions"><button class="sec" data-del="${S.editing}">Remove</button><button data-go="packs">Submit</button></div>`; }
+    if (S.step === "health") return `
+      <div class="crumbs">Topology › Pack source health</div><h2>Pack source health</h2>
+      <p class="desc">Entities that describe the whole source, not one pack. A bus problem makes every pack untrusted; a problem finding closes the calibration trust gate.</p>
+      ${S.scenario === "bmsflux" ? `<button class="btn" data-preset-bank>Fill from the bms-flux device</button>` : ""}
+      ${bankHealthForm(!!S.bank.bus_problem_entity && S.scenario === "bmsflux")}
+      <div class="actions"><button data-go="menu">Submit</button></div>`;
+  },
+  srcBody() {
+    const src = document.getElementById("srcA")?.value || (S.scenario === "bmsflux" ? "bms_flux" : "generic");
+    if (src === "bms_flux") {
+      const free = packDevices.filter(d => !S.packs.some(p => p.serial === d.serial));
+      return `<div class="field"><span>bms-flux pack device</span><select id="devA">${free.map(d => `<option value="${d.serial}">${d.name}</option>`).join("")}</select>
+        <small>Only devices bms-flux created (via the bms-flux bridge) are listed.</small></div>
+        <div class="actions"><button data-addflux>Next</button></div>`;
+    }
+    return `<div class="actions"><button data-addgen>Next</button></div>`;
+  },
+};
+
+// ---------- Variant B: discover from the source, one checklist ----------
+const B = {
+  name: "Discover packs from the source, one checklist",
+  qs: [
+    "The owner never sees entity ids for bms-flux packs: good, or does hiding them make a wrong mapping invisible?",
+    "New pack added to bms-flux later: does ha-spark notice and offer it (repair), or does the owner re-run discovery?",
+    "Generic path still needs one form per pack; is a count-then-forms step enough?"],
+  render() {
+    if (S.step === "menu") return `
+      <div class="crumbs">Settings › Integrations › ha-spark › Configure › Topology</div>
+      <h2>Topology</h2><p class="desc">Describe the site's grid connections, battery banks, inverters, V2L charger and major loads.</p>
+      <div class="menu"><button>Grid connections</button><button>Battery banks</button><button>Inverters</button>
+      <button data-go="src"><b>Pack telemetry</b> (new) · ${S.packs.length ? S.packs.length + " packs from " + (S.packs[0].source === "bms_flux" ? "bms-flux" : "own mapping") : "not set up"}</button>
+      <button>V2L charger</button><button>Major loads</button><button>Save</button></div>`;
+    if (S.step === "src") return `
+      <div class="crumbs">Topology › Pack telemetry</div><h2>Where do pack readings come from?</h2>
+      <p class="desc">Packs give evidence and display only; the inverter's bank SoC still drives planning.</p>
+      <div class="menu">
+        <button data-go="discover" ${S.scenario === "generic" ? "disabled style='opacity:.45'" : ""}>bms-flux · found device "${bridge.name}" with ${packDevices.length} packs</button>
+        ${S.scenario === "generic" ? `<small style="color:var(--mut)">No bms-flux device in Home Assistant.</small>` : ""}
+        <button data-go="gcount">Another BMS reader: I'll map the entities</button>
+        <button data-go="menu">Back</button></div>`;
+    if (S.step === "discover") return `
+      <div class="crumbs">Topology › Pack telemetry › bms-flux</div><h2>Packs bms-flux sees</h2>
+      <p class="desc">Tick the packs in each bank. Entities, link and drift findings are filled in for you.</p>
+      <table><tr><th></th><th>Serial</th><th>SoC now</th><th>Link</th><th>Bank</th></tr>
+      ${packDevices.map(d => { const l = linkState(d.serial); return `<tr><td><input type="checkbox" class="chk" data-sel="${d.serial}" ${S.sel[d.serial] ? "checked" : ""}></td>
+        <td>${d.serial}</td><td>${d.soc} %</td><td class="${l === "ok" ? "ok" : "bad"}">${l}</td><td><select style="width:90px">${opt(banks, "bank1", "choose")}</select></td></tr>`; }).join("")}</table>
+      <fieldset><legend>Also used (bank level)</legend>bus problem · drift divergence</fieldset>
+      <div class="field"><span>Freshness limit (seconds)</span><input type="number" value="60"><small>bms-flux publishes every 10 s</small></div>
+      <details><summary style="cursor:pointer;color:var(--mut)">Show the entities this will use</summary><pre style="max-height:200px">${esc(JSON.stringify(SERIALS.map(presetPack).map(p => [p.soc_entity, p.link_entity]), null, 1))}</pre></details>
+      <div class="actions"><button class="sec" data-go="src">Back</button><button data-discover>Submit</button></div>`;
+    if (S.step === "gcount") return `
+      <div class="crumbs">Topology › Pack telemetry › Own mapping</div><h2>How many packs?</h2>
+      <div class="field"><span>Packs in bank1</span><input type="number" id="gn" value="2" min="1" max="16"></div>
+      ${bankHealthForm(false)}
+      <div class="actions"><button data-gstart>Next</button></div>`;
+    if (S.step === "gpack") { const p = S.packs[S.editing]; return `
+      <div class="crumbs">Topology › Pack telemetry › Own mapping › pack ${S.editing + 1} of ${S.packs.length}</div><h2>Pack ${S.editing + 1}</h2>
+      ${packForm(p, S.editing, { bank: false })}
+      <div class="actions"><button data-gnext>${S.editing + 1 < S.packs.length ? "Next pack" : "Submit"}</button></div>`; }
+  },
+};
+
+// ---------- Variant C: packs live inside the bank form ----------
+const C = {
+  name: "Packs inside the bank's own form",
+  qs: [
+    "One source per bank: a bank can't mix bms-flux and generic packs. Acceptable?",
+    "With bms-flux, the bank takes every pack the bridge publishes: no per-pack choice. What if the bridge sees a pack on another bank?",
+    "Usable capacity and pack count sit side by side: should ha-spark check pack capacities against the bank's usable capacity?"],
+  render() {
+    if (S.step === "menu" || S.step === "bank") return `
+      <div class="crumbs">Topology › Battery banks › bank1</div><h2>Battery bank bank1</h2>
+      <div class="field"><span>Grid connection</span><select><option>main</option></select></div>
+      <div class="field"><span>Usable capacity (kWh)</span><input value="26.9"></div>
+      <div class="field"><span>Minimum SoC / target cap (%)</span><input value="10 / 100"></div>
+      <div class="field"><span>…existing bank fields…</span><input disabled></div>
+      <fieldset><legend>Pack telemetry (optional, evidence only)</legend>
+        <div class="field"><span>Source</span><select id="srcC">
+          <option value="">None</option>
+          <option value="bms_flux" ${S.cSrc === "bms_flux" ? "selected" : ""} ${S.scenario === "generic" ? "disabled" : ""}>bms-flux device "${bridge.name}"${S.scenario === "generic" ? " (not found)" : ""}</option>
+          <option value="generic" ${S.cSrc === "generic" ? "selected" : ""}>Map packs myself</option></select></div>
+        ${S.cSrc === "bms_flux" ? `<table><tr><th>Pack</th><th>Serial</th><th>Link</th></tr>${packDevices.map((d, i) => { const l = linkState(d.serial); return `<tr><td>pack_${i + 1}</td><td>${d.serial}</td><td class="${l === "ok" ? "ok" : "bad"}">${l}</td></tr>`; }).join("")}</table>
+          <small style="color:var(--mut)">Every pack the bridge publishes belongs to this bank. Bus problem and drift divergence are used automatically.</small>` : ""}
+        ${S.cSrc === "generic" ? `<div class="menu">${S.packs.map((p, i) => `<button data-cedit="${i}">Edit ${esc(p.id)}</button>`).join("")}<button data-cadd>Add a pack to this bank</button></div>${bankHealthForm(false)}` : ""}
+      </fieldset>
+      <div class="actions"><button>Submit</button></div>`;
+    if (S.step === "cpack") { const p = S.packs[S.editing]; return `
+      <div class="crumbs">Topology › Battery banks › bank1 › ${esc(p.id)}</div><h2>Pack ${esc(p.id)}</h2>
+      ${packForm(p, S.editing, { bank: false })}
+      <div class="actions"><button class="sec" data-cdel="${S.editing}">Remove</button><button data-go="bank">Submit</button></div>`; }
+  },
+};
+
+// ---------- wiring ----------
+const V = { A, B, C }, KEYS = Object.keys(V);
+let cur = new URLSearchParams(location.search).get("variant") || "A";
+if (!V[cur]) cur = "A";
+function setVariant(k) { cur = k; reset(); S.cSrc = ""; const u = new URL(location); u.searchParams.set("variant", k); history.replaceState(null, "", u); draw(); }
+function draw() {
+  const v = V[cur];
+  document.getElementById("lbl").textContent = `${cur} (${v.name})`;
+  document.getElementById("dlg").innerHTML = v.render() || `<p>step ${S.step}</p>`;
+  document.getElementById("qs").innerHTML = "<ul>" + v.qs.map(q => `<li>${q}</li>`).join("") + "</ul>";
+  const frag = { packs: S.packs, bank_pack_health: { bank1: S.bank } };
+  if (cur === "C" && S.cSrc === "bms_flux") frag.note = "C stores only { bank1: { pack_source: 'bms_flux', bridge: 'bms_flux_bridge' } }; packs are derived at runtime";
+  document.getElementById("out").textContent = JSON.stringify(frag, null, 2);
+}
+document.addEventListener("click", e => {
+  const t = e.target.closest("button"); if (!t) return;
+  const d = t.dataset;
+  if (d.go) { S.step = d.go; }
+  else if (d.edit !== undefined) { S.editing = +d.edit; S.step = "edit"; }
+  else if (d.del !== undefined) { S.packs.splice(+d.del, 1); S.step = "packs"; }
+  else if ("addflux" in d) { const s = document.getElementById("devA").value; if (!s) return; S.packs.push(presetPack(s)); S.editing = S.packs.length - 1; S.step = "edit"; }
+  else if ("addgen" in d) { S.packs.push(genericPack(S.packs.length + 1)); S.editing = S.packs.length - 1; S.step = "edit"; }
+  else if ("presetBank" in d) { S.bank = { ...presetBank }; }
+  else if ("discover" in d) { S.packs = SERIALS.filter(s => S.sel[s]).map(presetPack); S.bank = { ...presetBank }; S.step = "menu"; }
+  else if ("gstart" in d) { const n = Math.max(1, +document.getElementById("gn").value || 1); S.packs = Array.from({ length: n }, (_, i) => genericPack(i + 1)); S.editing = 0; S.step = "gpack"; }
+  else if ("gnext" in d) { if (S.editing + 1 < S.packs.length) S.editing++; else S.step = "menu"; }
+  else if ("cadd" in d) { S.packs.push(genericPack(S.packs.length + 1)); S.editing = S.packs.length - 1; S.step = "cpack"; }
+  else if (d.cedit !== undefined) { S.editing = +d.cedit; S.step = "cpack"; }
+  else if (d.cdel !== undefined) { S.packs.splice(+d.cdel, 1); S.step = "bank"; }
+  else return;
+  draw();
+});
+document.addEventListener("change", e => {
+  const t = e.target;
+  if (t.id === "scenario") { S.scenario = t.value; reset(); S.cSrc = ""; return draw(); }
+  if (t.id === "swap") { S.swap = t.checked; return draw(); }
+  if (t.id === "srcA") { document.getElementById("srcBody").innerHTML = A.srcBody(); return; }
+  if (t.id === "srcC") { S.cSrc = t.value; S.packs = []; S.bank = t.value === "bms_flux" ? { ...presetBank } : {}; return draw(); }
+  if (t.dataset.sel) { S.sel[t.dataset.sel] = t.checked; return; }
+  const i = t.dataset.i, k = t.dataset.k;
+  if (k !== undefined && i !== undefined) { const p = S.packs[+i];
+    p[k] = k === "problem_entities" ? t.value.split(",").map(x => x.trim()).filter(Boolean) : k === "max_age_s" ? +t.value : t.value; return draw(); }
+  if (t.dataset.b) { S.bank[t.dataset.b] = t.dataset.b === "problem_entities" ? t.value.split(",").map(x => x.trim()).filter(Boolean) : t.value; draw(); }
+});
+document.getElementById("prev").onclick = () => setVariant(KEYS[(KEYS.indexOf(cur) + KEYS.length - 1) % KEYS.length]);
+document.getElementById("next").onclick = () => setVariant(KEYS[(KEYS.indexOf(cur) + 1) % KEYS.length]);
+document.addEventListener("keydown", e => {
+  if (e.target.closest("input,select,textarea,[contenteditable]")) return;
+  if (e.key === "ArrowLeft") document.getElementById("prev").click();
+  if (e.key === "ArrowRight") document.getElementById("next").click();
+});
+reset(); S.cSrc = ""; draw();
+</script>
+</body>
+</html>
