@@ -2,7 +2,7 @@
 <!--
   PROTOTYPE — throwaway. Answers #784: how does an owner add packs to a bank and map each
   pack's HA entities, and what does the bms-flux preset fill in?
-  Three variants of the integration's topology options flow, switchable via ?variant=A|B|C.
+  Three variants of the integration's topology options flow, switchable via #variant-a|b|c (or ?variant=A|B|C).
   Assumption: the mapping lives in the integration's options flow (the integration is the
   consumer, #779), so each variant mocks HA options-flow forms. Nothing is saved; the right
   panel shows the topology fragment the flow would produce. Serials are fake.
@@ -12,6 +12,8 @@
 <head>
 <meta charset="utf-8">
 <title>PROTOTYPE #784 pack mapping</title>
+<meta name="claude:search" content="A throwaway prototype of a Home Assistant integration settings flow for mapping battery packs to their sensor entities. Three variants switch from a bottom bar: a packs list, discovery from a BMS reader, and packs inside the bank form. A side panel shows the saved configuration.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
   :root { --bg:#f4f5f7; --card:#fff; --ink:#1c1f24; --mut:#6b7280; --pri:#03a9f4; --line:#e3e5e8; --ok:#2e7d32; --bad:#c62828; }
   * { box-sizing:border-box; }
@@ -265,9 +267,9 @@ const C = {
 
 // ---------- wiring ----------
 const V = { A, B, C }, KEYS = Object.keys(V);
-let cur = new URLSearchParams(location.search).get("variant") || "A";
+let cur = (location.hash.match(/^#variant-([abc])$/i)?.[1] || new URLSearchParams(location.search).get("variant") || "A").toUpperCase();
 if (!V[cur]) cur = "A";
-function setVariant(k) { cur = k; reset(); S.cSrc = ""; const u = new URL(location); u.searchParams.set("variant", k); history.replaceState(null, "", u); draw(); }
+function setVariant(k) { cur = k; reset(); S.cSrc = ""; try { history.replaceState(null, "", "#variant-" + k.toLowerCase()); } catch (e) {} draw(); }
 function draw() {
   const v = V[cur];
   document.getElementById("lbl").textContent = `${cur} (${v.name})`;
