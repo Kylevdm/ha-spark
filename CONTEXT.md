@@ -238,6 +238,15 @@ health, taken from Home Assistant entities the owner maps to that pack. Its
 source is any BMS reader that publishes to Home Assistant; ha-spark never reads
 a pack bus itself.
 
+**Trusted pack**:
+A battery pack whose pack telemetry is current, real data: its source reported
+recently, its link and bus health are good where the owner maps them, and every
+reading is a plain number within sane bounds. Trust covers the whole pack, never
+single readings. It says nothing about whether the readings agree with the
+inverter's bank SoC; that is BMS measurement integrity. Bank-level pack evidence
+exists only while every pack in the bank is trusted, and a pack that is not
+trusted does not by itself close the calibration trust gate.
+
 **Battery-bank current limit**:
 The maximum combined DC charge or discharge current a bank can accept or
 supply across its connected inverters and any V2L charger, with a separate
