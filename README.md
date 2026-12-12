@@ -195,8 +195,9 @@ leave Observe, turn off any automation that writes the same inverter controls.
 
 ## Road to v1.0.0
 
-Two releases remain before the first release candidate: settings and manual control
-in the web app (0.49.0), then chat (0.50.0). 1.0.0 ships once the
+Three releases remain before the first release candidate: actuation hardening
+(0.50.0), pack telemetry (0.51.0) and a weekly balancing charge (0.52.0). Chat
+follows 1.0, in 1.1.0. 1.0.0 ships once the
 [release gate](docs/releasing.md#v100-release-gate) is confirmed on real hardware.
 Open work is in the [milestones](https://github.com/Kylevdm/ha-spark/milestones).
 

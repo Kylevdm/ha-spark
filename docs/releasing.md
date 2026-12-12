@@ -70,6 +70,8 @@ deleted on 2026-10-18, so those names are free for the real release
 candidates. No unchecked item is claimed as validated.
 
 The release sequence decided on 2026-12-03 replaces #366 for unshipped work.
+On 2026-12-10 the owner moved Chat after 1.0 (to 1.1.0) and put actuation
+hardening, pack telemetry and the balancing charge before rc1.
 The MCP SDK v2 maintenance release (#642) is not an rc1 prerequisite.
 
 | Release | Scope |
@@ -77,8 +79,13 @@ The MCP SDK v2 maintenance release (#642) is not an rc1 prerequisite.
 | `0.46.5` (shipped 2026-12-03) | `/openapi.json` authentication fix (#830) |
 | `0.47.0` (shipped 2026-12-03) | Read-only API: per-client tokens, snapshot reads and Tailscale transport docs (#635) |
 | `0.48.0` (shipped 2026-12-07) | UI information: what it is doing, why and what it saved (#833) |
-| `0.49.0` | Settings and manual control (#833) |
-| `0.50.0` | Chat: Ollama and offline, default `read`, gated replan requests (#621) |
+| `0.49.0` (shipped 2026-12-11) | Settings and manual control (#880) |
+| `0.50.0` | Actuation hardening: fixes to holds, the supply guard, native export and native writes |
+| `0.51.0` | Pack telemetry from bms-flux (#779) |
+| `0.52.0` | Weekly balancing charge (#905) |
+
+Chat (Ollama and offline, default `read`, gated replan requests, #621) ships
+in `1.1.0`, after `1.0.0`.
 
 - **`1.0.0-rc1`** (tag `v1.0.0-rc1`): every release in the table shipped;
   ruff, mypy strict and pytest green; reference household cut over (completed
