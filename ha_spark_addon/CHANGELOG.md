@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.50.0
+
+- Legacy Solis holds: after a restart, a hold whose Off write was never confirmed is no longer adopted as ha-spark's own just because the power switch reads Off, since that Off may be yours. ha-spark never turns that switch back On; it sends **ha-spark hold not confirmed** once, and you switch it On yourself.
+- Refuse v4 and later site snapshots if the topology cannot be saved, leaving pairing and authority ownership unchanged.
+- With no daemon running, `solis sync-clock` on an integration-owned site now says the clock is managed by the integration, instead of reporting it as unreadable.
+- **Native charge current and supply guard (#896, #898).** A verified current stays counted when a later inverter refuses its share. The guard keeps a cut on disk until it verifies the restore.
+- **Supply guard during manual control (#898).** If a cut is active when manual control starts, the guard won't raise the affected inverter's current on its own. Home Assistant shows a repair asking you to set the charge current to restore charging.
+- **A refused native export-current write reports the refusal and its reason (#899).** It reports `unverified` only when the clean-up that follows can't be confirmed.
+- **A plan that drops an export window keeps your manual supervision for that event (#901).** The inverter's export window is still cleared and checked. If the plan restores export for the same event before it ends, you don't need to supervise it again.
+- **A plan that drops export on one inverter no longer ends automatic export supervision on the others (#914).** Only the inverters named in that plan have their automatic supervision ended and their export window cleared.
+- **An export clear written after a restart is reported as written (#914).** If a later step in the same apply fails, the result shows the clear's own outcome, not `refused`.
+- **Supply guard ownership loss (#917).** Headroom readings no longer clear a saved cut or latch while ownership is unconfirmed. The restore budget still resets each household day, and Native Observe still clears its simulated cut from readings alone.
+- **Native Solis charge setpoints use 0.1 A steps (#922).** The add-on rounds down to tenths of an amp, matching the integration. Legacy writes still round down to whole amps.
+- **A native export current that fails its confirm is no longer rewritten (#924).** When the export current already reads 62.5 A but the follow-up confirm fails, ha-spark reports the window as unverified and tries again on the next apply. Before, it wrote 62.5 A again without a fresh reading.
+- **Clock sync on a non-Solis inverter (#934).** A `solis sync-clock` request for an inverter without the clock-sync capability now reports one `[SKIP]` line naming the missing capability, instead of refusing with `sync-clock is Solis-only`. The daylight-saving clock sync logs that same line once per clock change, with no retry or notification.
+
 ## 0.49.0
 
 - **Take manual control from the Mode screen (#595).** Start and end temporary manual control on integration-owned sites. The screen and CLI preview the end time before confirmation, and a changed deadline requires a fresh confirmation.
