@@ -113,6 +113,20 @@ security and prefer the safe default. Hard rules:
     the handover and that window is never handed over again;
     an On that may have landed keeps the Off obligation. Nothing is persisted: a
     restart forgets the handover and the hold writes Off on its next tick.
+  - *Pack SoC source (ADR-0018):* use packs only behind the inverter SoC gate:
+    verified ownership, the integration as authority owner, and loaded authority
+    state. Packs lead only after `soc_recovery_minutes` without a gap: at each
+    minute tick all mapped packs must be trusted and pack SoC must pass its own
+    check. Otherwise use the trusted inverter, or mark the bank untrusted if
+    neither qualifies. Check trust again at each write: the live pack check can
+    only withdraw trust and does not advance the monitor. Two trusted sources more
+    than 3 points apart for 5 minutes (using the packs' plain mean) make the bank
+    untrusted. `soc_integrity` counts minutes with no trusted source in use.
+    Every SoC-gated write still reads one bank view (`NativeSoc.bank`). Packs
+    never bypass a non-SoC refusal, including a disconnected, unvalidated or
+    fenced inverter, and do not change mode, authority, limits, guard, read-back
+    or the ADR-0014 override. Pack telemetry never causes a write by itself.
+    Below `api_version` 9 the add-on gets the inverter's SoC.
 
   Under either authority owner, Observe, unknown authority and a failed
   authority save write nothing, with two exceptions on an integration-owned
@@ -156,7 +170,8 @@ security and prefer the safe default. Hard rules:
   `ownership.py`, `native_write.py`, `native_holds.py`,
   `native_fallback_control.py`, `guard_loop.py`, `native_export.py`,
   `native_export_write.py`, `native_export_supervision.py`, `native_tripwire.py`,
-  `native_dated_write.py`, `native_handover.py`, `native_slots.py`).
+  `native_dated_write.py`, `native_handover.py`, `native_slots.py`, `native_soc.py`,
+  `soc_trust.py`, `pack_trust.py`).
 - **Parameterised SQL only**; no `eval`/`exec`/`shell=True`/shell interpolation
   of external data.
 - **Network:** outbound only to configured endpoints; any inbound network
