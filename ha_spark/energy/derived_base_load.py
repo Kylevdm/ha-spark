@@ -11,16 +11,12 @@ Per hour, the formula is:
     base = grid_import - grid_export + solar_generation
            + battery_discharge - battery_charge - ev_charge
 
-The function is pure over per-component hourly kWh series (already in
-canonical direction). Grid import is the required component; the rest are
-optional — an omitted component contributes zero and is reported as a
-degradation note rather than failing the import. An hour without a grid
-import row is skipped (any prior cumulative sum is preserved across the
-gap). Negative per-hour results are clamped to zero and counted as a
-sign-convention warning (per-component invert flags live in Settings, they
-must be explicit). The output is monotonically cumulative, ready for
-``recorder/import_statistics``; re-imports are idempotent (the recorder
-upserts by (statistic_id, start)).
+The balance is pure over canonical-direction kWh series. Grid import is
+required. Optional gaps contribute zero, but an unsupported unit refuses
+the derivation: treating a misconfigured meter as absent would bias the
+forecast. Missing grid-import hours and implausible balances are carried
+with zero change (see "Implausible base-load hour" in CONTEXT.md), so an
+upsert by ``(statistic_id, start)`` never leaves a stale row inside the span.
 
 Both the source-entity path (``ha-spark backfill-load --from``) and this
 derived path write the same external id (``ha_spark:house_load``) so the
@@ -33,6 +29,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from math import isfinite
 
 from ha_spark.config import Settings
 from ha_spark.energy.onboarding import (
@@ -44,11 +41,15 @@ from ha_spark.energy.onboarding import (
     statistic_unit,
     to_import_stats,
 )
+from ha_spark.energy.topology import Topology, effective_limits
 from ha_spark.ha.statistics import (
     import_statistics,
     list_statistic_ids,
     statistics_during_period,
 )
+from ha_spark.logging import get_logger
+
+log = get_logger(__name__)
 
 # Re-export so the derived path can talk about its target without re-declaring
 # the same constant. Both paths write to ``ha_spark:house_load``; the user
@@ -59,6 +60,9 @@ __all__ = [
     "COMPONENTS",
     "REQUIRED_COMPONENTS",
     "ROLLING_WINDOW_HOURS",
+    "DEFAULT_BASE_LOAD_CEILING_KW",
+    "base_load_ceiling_kw",
+    "site_base_load_ceiling_kw",
     "ComponentSpec",
     "ComponentSeries",
     "DeriveResult",
@@ -88,6 +92,15 @@ REQUIRED_COMPONENTS: frozenset[str] = frozenset({"grid_import"})
 # Trailing window the scheduled run re-derives each cycle.
 ROLLING_WINDOW_HOURS = 48
 
+# Physical ceiling on one hour's derived base load, in kW: the site cannot
+# draw more than its grid import limit plus its battery discharge limit.
+# When the limits are incomplete, the 100 A single-supply equivalent
+# (240 V x 100 A) stands in.
+DEFAULT_BASE_LOAD_CEILING_KW = 24.0
+
+ANCHOR_LOOKUP_DAYS = 7
+_RECORDER_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
 
 @dataclass(frozen=True)
 class ComponentSeries:
@@ -95,6 +108,7 @@ class ComponentSeries:
 
     entity_id: str
     hourly: dict[datetime, float]  # start_utc -> hourly kWh (positive canonical)
+    rejected_rows: int = 0  # non-finite rows dropped at build time
 
     def coverage(self) -> tuple[datetime | None, datetime | None]:
         if not self.hourly:
@@ -110,8 +124,42 @@ class DeriveResult:
     hourly: list[tuple[datetime, float]]  # base-load hourly kWh, sorted by start
     degradation: list[str] = field(default_factory=list)  # human-readable notes
     negative_clamped: int = 0  # count of hours where base was clamped to 0
-    skipped_hours: int = 0  # count of hours skipped (no grid_import row)
+    skipped_hours: int = 0  # span hours with no grid-import row (carried)
+    implausible_hours: int = 0  # hours above the ceiling (carried)
     coverage: dict[str, tuple[datetime | None, datetime | None]] = field(default_factory=dict)
+
+
+def base_load_ceiling_kw(topology: Topology | None) -> float:
+    """The site's physical per-hour base-load ceiling in kW.
+
+    The import budget of every connection plus the discharge budget of every
+    bank, both from ``effective_limits`` (the same validated owner limits
+    the writer uses). Use the default if any connection or bank has no
+    positive effective limit, or if any inverter is unconfirmed: a partial
+    sum could discard valid hours. An hour above the ceiling is an
+    *implausible base-load hour* (CONTEXT.md).
+    """
+    if topology is None or any(not inverter.confirmed for inverter in topology.inverters):
+        return DEFAULT_BASE_LOAD_CEILING_KW
+    limits = effective_limits(topology)
+    if any(connection.import_kw <= 0 for connection in limits.connections) or any(
+        bank.discharge_kw <= 0 for bank in limits.banks
+    ):
+        return DEFAULT_BASE_LOAD_CEILING_KW
+    return sum(connection.import_kw for connection in limits.connections) + sum(
+        bank.discharge_kw for bank in limits.banks
+    )
+
+
+def site_base_load_ceiling_kw(settings: Settings) -> float:
+    """The ceiling for this site, from the accepted topology record in force.
+
+    The daemon's in-memory record when it has one, else the durable record —
+    the same route every other limits consumer already takes; no new setting.
+    """
+    from ha_spark.devices.execution import execution_context  # deferred: import cycle
+
+    return base_load_ceiling_kw(execution_context().limits_in_force(settings).topology)
 
 
 def base_load_balance(
@@ -137,16 +185,31 @@ def derive_base_load(
     battery_discharge: ComponentSeries | None = None,
     battery_charge: ComponentSeries | None = None,
     ev_charge: ComponentSeries | None = None,
+    ceiling_kw: float | None = None,
+    interval_hours: float = 1.0,
+    span_start: datetime | None = None,
 ) -> DeriveResult:
-    """Compute per-hour base load by the energy-balance formula.
+    """Compute per-interval base load by the energy-balance formula.
 
-    Pure: takes already-converted canonical-direction hourly kWh series,
-    returns the derived hourly base-load plus a report. ``grid_import`` is
-    required (the function raises ``ValueError`` when it has no rows at
-    all). Hours present in optional components but missing from
-    ``grid_import`` are skipped, preserving any prior cumulative sum.
-    Hours present in ``grid_import`` but missing from an optional component
-    contribute zero (important for pre-device history).
+    Pure: takes already-converted canonical-direction kWh series, returns
+    the derived base-load plus a report. ``grid_import`` is required (the
+    function raises ``ValueError`` when it has no rows at all). The span is
+    every interval from ``span_start`` (default: the first grid-import row)
+    to the last grid-import row; an interval inside the span with no
+    grid-import row is *carried* — a zero-change row — so a rewritten
+    window never keeps a stale row. Intervals present in ``grid_import``
+    but missing from an optional component contribute zero (important for
+    pre-device history).
+
+    ``ceiling_kw`` is the site's physical per-hour ceiling
+    (:func:`base_load_ceiling_kw`); the default stands in when omitted. An
+    hour whose balance exceeds ``ceiling_kw * interval_hours`` is an
+    implausible base-load hour and is carried, never clamped to the ceiling
+    and never estimated; the count and the ceiling appear in the
+    degradation notes. ``interval_hours`` makes the slot length explicit
+    (hourly by default; a half-hour slot can hold at most half as much),
+    and a span step of that length walks the window. An hour exactly at
+    the ceiling is valid.
 
     The returned :attr:`DeriveResult.coverage` map reports a real
     ``(earliest, latest)`` hour range for *every* configured component
@@ -158,6 +221,11 @@ def derive_base_load(
         raise ValueError(
             "Grid import component has no hourly rows; cannot derive base load"
         )
+    step = timedelta(hours=interval_hours)
+    if step <= timedelta(0):
+        raise ValueError("interval_hours must be a positive number of hours")
+    ceiling = ceiling_kw if ceiling_kw is not None else DEFAULT_BASE_LOAD_CEILING_KW
+    slot_ceiling_kwh = ceiling * interval_hours
     degradation: list[str] = []
 
     all_components: dict[str, ComponentSeries | None] = {
@@ -179,25 +247,56 @@ def derive_base_load(
             )
 
     negative_clamped = 0
-    sorted_starts = sorted(grid_import.hourly)
+    skipped_hours = 0
+    implausible_hours = 0
+    nonfinite_hours = 0
+    last = max(grid_import.hourly)
     hourly: list[tuple[datetime, float]] = []
-    for start in sorted_starts:
-        gi = grid_import.hourly[start]
-        ge = grid_export.hourly.get(start, 0.0) if grid_export else 0.0
-        sol = solar_generation.hourly.get(start, 0.0) if solar_generation else 0.0
-        bd = battery_discharge.hourly.get(start, 0.0) if battery_discharge else 0.0
-        bc = battery_charge.hourly.get(start, 0.0) if battery_charge else 0.0
-        ev = ev_charge.hourly.get(start, 0.0) if ev_charge else 0.0
+    cursor = span_start if span_start is not None else min(grid_import.hourly)
+    while cursor <= last:
+        gi = grid_import.hourly.get(cursor)
+        if gi is None:
+            # No grid-import row: carry the hour (change 0, prior sum
+            # preserved) so a rewritten window holds no stale row.
+            skipped_hours += 1
+            hourly.append((cursor, 0.0))
+            cursor += step
+            continue
+        ge = grid_export.hourly.get(cursor, 0.0) if grid_export else 0.0
+        sol = solar_generation.hourly.get(cursor, 0.0) if solar_generation else 0.0
+        bd = battery_discharge.hourly.get(cursor, 0.0) if battery_discharge else 0.0
+        bc = battery_charge.hourly.get(cursor, 0.0) if battery_charge else 0.0
+        ev = ev_charge.hourly.get(cursor, 0.0) if ev_charge else 0.0
         raw = base_load_balance(gi, ge, sol, bd, bc, ev)
-        if raw < 0:
+        change = 0.0
+        if not isfinite(raw):
+            nonfinite_hours += 1
+        elif raw < 0:
             negative_clamped += 1
-            raw = 0.0
-        hourly.append((start, round(raw, 4)))
+        elif round(raw - slot_ceiling_kwh, 6) > 0:
+            implausible_hours += 1
+        else:
+            rounded = round(raw, 4)
+            change = rounded if rounded <= slot_ceiling_kwh else raw
+        hourly.append((cursor, change))
+        cursor += step
+    if skipped_hours:
+        degradation.append(
+            f"{skipped_hours} hour(s) had no grid-import row — carried with zero change"
+        )
+    if implausible_hours:
+        degradation.append(
+            f"{implausible_hours} implausible base-load hour(s) above the "
+            f"{slot_ceiling_kwh:g} kWh/{interval_hours:g}h ceiling — carried with zero change"
+        )
+    if nonfinite_hours:
+        degradation.append(f"{nonfinite_hours} non-finite base-load balance(s) — carried")
     return DeriveResult(
         hourly=hourly,
         degradation=degradation,
         negative_clamped=negative_clamped,
-        skipped_hours=0,
+        skipped_hours=skipped_hours,
+        implausible_hours=implausible_hours,
         coverage=coverage,
     )
 
@@ -207,13 +306,15 @@ def import_rows_for(
 ) -> list[dict[str, object]]:
     """Build the cumulative-sum recorder rows for a derived hourly series.
 
-    Re-export of ``onboarding.to_import_stats`` so the derived backfill path
-    does not need to import the source-entity module. ``start_sum`` is
-    forwarded so the rolling rerive can anchor the cumulative sum on the
-    last imported row. Idempotent on re-run: the recorder upserts by
-    (statistic_id, start).
+    A leading carried row must preserve the anchor even if the existing
+    statistic's sum has more precision than a new sum would be stored with.
     """
-    return to_import_stats(hourly, start_sum=start_sum)
+    rows: list[dict[str, object]] = to_import_stats(hourly, start_sum=start_sum)
+    for row in rows:
+        if row["state"] != 0.0:
+            break
+        row["sum"] = start_sum
+    return rows
 
 
 def last_imported_sum(rows: list[dict[str, object]]) -> tuple[datetime, float] | None:
@@ -251,9 +352,13 @@ def latest_target_before(
         raw_sum: object = row.get("sum")
         if raw_start is None or raw_sum is None:
             continue
-        start = datetime.fromtimestamp(float(raw_start) / 1000, UTC)  # type: ignore[arg-type]
+        start_ms = float(raw_start)  # type: ignore[arg-type]
+        total = float(raw_sum)  # type: ignore[arg-type]
+        if not isfinite(start_ms) or not isfinite(total):
+            continue  # a NaN or infinite sum is no anchor
+        start = datetime.fromtimestamp(start_ms / 1000, UTC)
         if start < before:
-            candidates.append((start, float(raw_sum)))  # type: ignore[arg-type]
+            candidates.append((start, total))
     if not candidates:
         return None
     return max(candidates, key=lambda pair: pair[0])
@@ -344,26 +449,30 @@ def build_component_series(
         )
     sign = -1.0 if spec.invert else 1.0
     hourly: dict[datetime, float] = {}
+    rejected = 0
     for row in raw_rows:
         raw_start: object = row.get("start")
         value: object = row.get(key)
         if raw_start is None or value is None:
             continue
-        start = datetime.fromtimestamp(float(raw_start) / 1000, UTC)  # type: ignore[arg-type]
+        start_ms = float(raw_start)  # type: ignore[arg-type]
+        reading = float(value)  # type: ignore[arg-type]
+        if not isfinite(start_ms) or not isfinite(reading):
+            # NaN or infinity in a timestamp or value is not a reading: drop
+            # the row (a dropped grid-import hour is later carried; a dropped
+            # optional value counts as missing, i.e. zero).
+            rejected += 1
+            continue
+        start = datetime.fromtimestamp(start_ms / 1000, UTC)
         # Preserve the sign of the raw reading through the conversion.
-        hourly[start] = round(float(value) * factor * sign, 4)  # type: ignore[arg-type]
-    return ComponentSeries(entity_id=spec.entity_id, hourly=hourly)
+        hourly[start] = round(reading * factor * sign, 4)
+    return ComponentSeries(entity_id=spec.entity_id, hourly=hourly, rejected_rows=rejected)
 
 
 async def _fetch_component(
     settings: Settings, spec: ComponentSpec, start: datetime
-) -> tuple[ComponentSeries, str] | None:
-    """Fetch hourly rows for one component and convert them.
-
-    Returns ``None`` when the entity has no long-term statistics metadata.
-    Raises ``ValueError`` with a clear reason when the unit is unsupported
-    (caller decides whether to disable derivation or fall back).
-    """
+) -> ComponentSeries | None:
+    """Fetch hourly rows; return None for missing metadata, reject unsupported units."""
     metas = await list_statistic_ids(
         settings.ha_websocket_url, settings.auth_token, timeout=settings.ha_timeout
     )
@@ -379,7 +488,19 @@ async def _fetch_component(
         period="hour",
         timeout=settings.ha_timeout,
     )
-    return build_component_series(spec, rows, unit), unit
+    return build_component_series(spec, rows, unit)
+
+
+def missing_ev_component_note(settings: Settings, *, dispatch_seen: bool = False) -> str | None:
+    if settings.derive_ev_charge_entity:
+        return None
+    if settings.tariff_provider == "octopus_intelligent":
+        reason = "octopus_intelligent is configured"
+    elif dispatch_seen:
+        reason = "an EV dispatch was seen"
+    else:
+        return None
+    return f"{reason} but derive_ev_charge_entity is unset — EV charging counts as base load"
 
 
 async def _gather_components(
@@ -390,9 +511,10 @@ async def _gather_components(
     """Fetch and convert every configured component.
 
     Missing metadata → degradation note, no series returned for that
-    component. Unsupported units → degradation note + that component treated
-    as not-configured (per spec: an unsupported unit disables derivation
-    with a clear reason, preserving old behaviour on a partial setup).
+    component. An unsupported unit on any configured component propagates
+    as ``ValueError`` — the caller decides whether to refuse the whole
+    derivation (a wrong unit must never be silently counted as zero).
+    Non-finite rows are dropped at build time and counted in the notes.
     """
     series: dict[str, ComponentSeries] = {}
     notes: list[str] = []
@@ -400,18 +522,18 @@ async def _gather_components(
         if not spec.entity_id:
             notes.append(f"component '{name}' not configured — treated as zero")
             continue
-        try:
-            result = await _fetch_component(settings, spec, start)
-        except ValueError as exc:
-            notes.append(f"component '{name}' disabled: {exc}")
-            continue
-        if result is None:
+        comp = await _fetch_component(settings, spec, start)
+        if comp is None or (name != "grid_import" and not comp.hourly and not comp.rejected_rows):
             notes.append(
                 f"component '{name}' ({spec.entity_id}) has no long-term statistics — "
                 "treated as zero"
             )
             continue
-        comp, _unit = result
+        if comp.rejected_rows:
+            notes.append(
+                f"component '{name}' ({spec.entity_id}): {comp.rejected_rows} "
+                "non-finite row(s) rejected — counted as missing"
+            )
         series[name] = comp
     return series, notes
 
@@ -480,6 +602,8 @@ async def backfill_derived_load(
         )
 
     series, notes = await _gather_components(settings, specs, start)
+    if ev_note := missing_ev_component_note(settings):
+        notes.append(ev_note)
     grid_import = series.get("grid_import")
     if grid_import is None:
         raise ValueError(
@@ -494,10 +618,8 @@ async def backfill_derived_load(
         battery_discharge=series.get("battery_discharge"),
         battery_charge=series.get("battery_charge"),
         ev_charge=series.get("ev_charge"),
+        ceiling_kw=site_base_load_ceiling_kw(settings),
     )
-
-    if not result.hourly:
-        raise ValueError("Derived base load produced no hourly rows")
 
     rows = import_rows_for(result.hourly)
     await import_statistics(
@@ -524,6 +646,12 @@ async def backfill_derived_load(
     )
 
 
+def _ceil_hour(moment: datetime) -> datetime:
+    """The first whole hour at or after ``moment`` (UTC hour boundaries)."""
+    floor = moment.replace(minute=0, second=0, microsecond=0)
+    return floor if floor == moment else floor + timedelta(hours=1)
+
+
 async def rerive_trailing_window(
     settings: Settings,
     specs: dict[str, ComponentSpec],
@@ -531,53 +659,92 @@ async def rerive_trailing_window(
     statistic_id: str,
     statistic_name: str,
     window_hours: int = ROLLING_WINDOW_HOURS,
+    dispatch_seen: bool = False,
 ) -> DerivedBackfillResult | None:
     """Recompute the trailing window from current component statistics.
 
     Late-arriving or corrected component rows inside the window must
     overwrite the existing target rows in that window so the consumer
     never trains on a stale base load (component stats settle over
-    hours, not instantly). The cumulative ``sum`` therefore anchors on
-    the latest target row strictly *before* the recompute window — a row
-    inside the window cannot anchor because this rerive will overwrite
-    it — and every derivable hour in the window is recomputed and upserted
-    (recorder upserts by ``(statistic_id, start)`` so re-imports are
-    idempotent).
+    hours, not instantly). The rewritten span is every hour from the
+    first whole hour of the window to the last grid-import hour; each
+    hour is either derived or carried, so no stale row survives. The
+    cumulative ``sum`` anchors on the latest target row strictly *before*
+    the span — a row inside the window cannot anchor because this rerive
+    will overwrite it — and a target with rows but no anchor is left
+    untouched with a warning. A fresh target can start at zero.
 
     Returns ``None`` when grid import is unconfigured (caller logs and
-    continues — the no-grid-import skip path stays intact). When the
-    component fetch or derivation fails, the caller catches and logs;
-    this helper is best-effort and must never block the scheduled plan.
+    continues — the no-grid-import skip path stays intact). An unsupported
+    component unit returns a zero-row result carrying the reason. Other
+    failures propagate to the caller, which catches and logs; this helper
+    is best-effort and must never block the scheduled plan.
     """
     grid_spec = specs.get("grid_import")
     if grid_spec is None or not grid_spec.entity_id:
         return None
 
-    now = datetime.now(UTC)
-    window_start = now - timedelta(hours=window_hours)
+    ev_note = missing_ev_component_note(settings, dispatch_seen=dispatch_seen)
+    notes = [ev_note] if ev_note else []
+    span_start = _ceil_hour(datetime.now(UTC) - timedelta(hours=window_hours))
 
-    # Anchor query: a narrow window just before the recompute window is
-    # usually enough; widen to a few days so a small history gap (e.g. a
-    # restart that missed a cycle) does not silently drop the cumulative
-    # sum baseline.
+    # Search recent history first. On a miss, look back to the recorder epoch:
+    # a backfill horizon cannot distinguish an older target from an empty one.
     anchor_rows = await statistics_during_period(
         settings.ha_websocket_url,
         settings.auth_token,
         statistic_id,
-        window_start - timedelta(days=7),
+        span_start - timedelta(days=ANCHOR_LOOKUP_DAYS),
         period="hour",
         timeout=settings.ha_timeout,
+        end_time=span_start,
     )
-    anchor = latest_target_before(anchor_rows, window_start)
+    anchor = latest_target_before(anchor_rows, span_start)
+    if anchor is None:
+        wide_rows = await statistics_during_period(
+            settings.ha_websocket_url,
+            settings.auth_token,
+            statistic_id,
+            _RECORDER_EPOCH,
+            period="hour",
+            timeout=settings.ha_timeout,
+        )
+        anchor = latest_target_before(wide_rows, span_start)
+        if anchor is None and (anchor_rows or wide_rows):
+            note = (
+                f"{statistic_id} has rows but no usable sum before the recompute window; "
+                "not rewriting without an anchor. Rolling refresh will resume once usable "
+                "history is older than the window; run a full backfill if this persists"
+            )
+            log.warning("Derived base-load rerive: %s", note)
+            return DerivedBackfillResult(
+                rows_imported=0,
+                span="",
+                degradation=[*notes, note],
+                negative_clamped=0,
+                coverage={},
+            )
 
-    series, notes = await _gather_components(settings, specs, window_start)
+    try:
+        series, component_notes = await _gather_components(settings, specs, span_start)
+    except ValueError as exc:
+        note = f"derived base load refused: {exc}"
+        log.warning("Derived base-load rerive: %s", note)
+        return DerivedBackfillResult(
+            rows_imported=0,
+            span="",
+            degradation=[*notes, note],
+            negative_clamped=0,
+            coverage={},
+        )
+    notes.extend(component_notes)
     grid_import = series.get("grid_import")
-    if grid_import is None:
+    if grid_import is None or not any(start >= span_start for start in grid_import.hourly):
         return DerivedBackfillResult(
             rows_imported=0,
             span="",
             degradation=[
-                f"grid import {grid_spec.entity_id} unreadable; skipping rolling rerive"
+                *notes, f"grid import {grid_spec.entity_id} unreadable; skipping rolling rerive"
             ],
             negative_clamped=0,
             coverage={},
@@ -590,34 +757,21 @@ async def rerive_trailing_window(
         battery_discharge=series.get("battery_discharge"),
         battery_charge=series.get("battery_charge"),
         ev_charge=series.get("ev_charge"),
+        ceiling_kw=site_base_load_ceiling_kw(settings),
+        span_start=span_start,
     )
     hourly = derived.hourly
-    # No filter on hourly: every derivable hour in the window is recomputed
-    # and upserted (the recorder replaces by (statistic_id, start)).
     start_sum = anchor[1] if anchor is not None else 0.0
-    rows = import_rows_for(hourly, start_sum=start_sum) if hourly else []
-    if rows:
-        await import_statistics(
-            settings.ha_websocket_url,
-            settings.auth_token,
-            statistic_id=statistic_id,
-            name=statistic_name,
-            unit_of_measurement="kWh",
-            stats=rows,
-            timeout=max(settings.ha_timeout, 60.0),
-        )
-    if not hourly:
-        return DerivedBackfillResult(
-            rows_imported=0,
-            span="",
-            degradation=_format_degradation(
-                notes,
-                negative_clamped=derived.negative_clamped,
-                coverage=derived.coverage,
-            ),
-            negative_clamped=derived.negative_clamped,
-            coverage=derived.coverage,
-        )
+    rows = import_rows_for(hourly, start_sum=start_sum)
+    await import_statistics(
+        settings.ha_websocket_url,
+        settings.auth_token,
+        statistic_id=statistic_id,
+        name=statistic_name,
+        unit_of_measurement="kWh",
+        stats=rows,
+        timeout=max(settings.ha_timeout, 60.0),
+    )
     first, _ = hourly[0]
     last, _ = hourly[-1]
     return DerivedBackfillResult(

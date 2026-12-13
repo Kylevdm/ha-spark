@@ -34,6 +34,7 @@ from ha_spark.energy.models import (
     ChargeIntent,
     ChargePlan,
     DaytimePurchase,
+    DispatchSlot,
     FreeSession,
     LoadForecast,
     PlannerInputs,
@@ -1911,6 +1912,7 @@ async def test_run_once_triggers_derived_rerive_when_configured(
         statistic_id: str,
         statistic_name: str,
         window_hours: int = 48,
+        dispatch_seen: bool = False,
     ) -> object:
         rerive_calls.append(specs)
         from datetime import UTC, datetime
@@ -1936,6 +1938,22 @@ async def test_run_once_triggers_derived_rerive_when_configured(
         await run_once(s, source=entities_source(s))
     assert len(rerive_calls) == 1
     assert "10 rows upserted" in caplog.text
+
+
+async def test_derived_rerive_passes_planned_ev_dispatch_evidence(monkeypatch) -> None:
+    rerive = AsyncMock(return_value=None)
+    monkeypatch.setattr(scheduler, "rerive_trailing_window", rerive)
+    settings = Settings(derive_grid_import_entity="sensor.grid_import")
+    start = datetime(2026, 6, 11, 1, tzinfo=UTC)
+    inputs = PlannerInputs(
+        soc=_soc(50), solar_tomorrow_kwh=0, predicted_home_load_kwh=24,
+        dispatches=(DispatchSlot(start, start + timedelta(minutes=30)),),
+    )
+
+    await scheduler._run_derived_rerive(settings, inputs)
+
+    rerive.assert_awaited_once()
+    assert rerive.await_args.kwargs["dispatch_seen"] is True
 
 
 @respx.mock

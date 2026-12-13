@@ -226,7 +226,12 @@ async def test_health_lists_each_configured_source_with_zero_writes(
         def now(cls, tz: object = None) -> datetime:
             return NOW
     monkeypatch.setattr(sources, "datetime", FrozenDatetime)
-    results = await check_evidence_freshness(fixture_settings())
+    settings = fixture_settings().model_copy(update={
+        "derive_grid_import_entity": "sensor.grid_import",
+    })
+    warning, *results = await check_evidence_freshness(settings)
+    assert warning.name == "Derived EV component"
+    assert "derive_ev_charge_entity" in warning.detail
     assert {r.name for r in results} == {f"Evidence {name}" for name in ENTITY_OPTIONS}
     for result in results:
         assert "fresh; effective report=" in result.detail

@@ -1,4 +1,5 @@
 """Health on native sites reports the integration's hold gates, not add-on options."""
+from inspect import iscoroutinefunction
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -43,6 +44,49 @@ def addon_evidence(monkeypatch):
     monkeypatch.setattr(health, "read_dispatches_and_live",
                         AsyncMock(return_value=((), None, None)))
     monkeypatch.setattr(health, "read_dispatch_evidence", read)
+
+
+@pytest.mark.parametrize("ev_entity", ["", "sensor.ev_energy"])
+async def test_health_warns_when_a_dispatch_is_seen_without_ev_energy(monkeypatch, ev_entity):
+    monkeypatch.setattr(health, "submit_socket", AsyncMock(return_value=None))
+    monkeypatch.setattr(health, "read_dispatches_and_live",
+                        AsyncMock(return_value=((), True, True)))
+    rows = await health.check_evidence_freshness(Settings(
+        supervisor_token="unused", derive_grid_import_entity="sensor.grid_import",
+        derive_ev_charge_entity=ev_entity,
+    ))
+    warnings = [row for row in rows if row.name == "Derived EV component"]
+    if ev_entity:
+        assert warnings == []
+    else:
+        assert len(warnings) == 1
+        assert warnings[0].status is Status.WARN
+        assert "EV dispatch" in warnings[0].detail
+        assert "derive_ev_charge_entity" in warnings[0].detail
+
+
+@pytest.mark.parametrize("grid_entity", ["sensor.grid_import", ""])
+async def test_health_octopus_ev_warning_requires_derived_base_load(
+    monkeypatch, tmp_path, grid_entity,
+):
+    for name in dir(health):
+        if name.startswith("check_") and iscoroutinefunction(getattr(health, name)):
+            monkeypatch.setattr(health, name, AsyncMock(return_value=health.CheckResult(
+                name, Status.OK, "",
+            )))
+    monkeypatch.setattr(health, "check_evidence_freshness", AsyncMock(side_effect=OSError))
+    rows = await health.run_health(Settings(
+        supervisor_token="unused", tariff_provider="octopus_intelligent",
+        derive_grid_import_entity=grid_entity, db_path=str(tmp_path / "db"),
+    ))
+    warnings = [row for row in rows if row.name == "Derived EV component"]
+    if not grid_entity:
+        assert warnings == []
+        return
+    warning, = warnings
+    assert warning.status is Status.WARN
+    assert "octopus_intelligent" in warning.detail
+    assert "derive_ev_charge_entity" in warning.detail
 
 
 def view(evidence):

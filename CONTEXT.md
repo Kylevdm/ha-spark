@@ -50,11 +50,11 @@ the house counts as occupied. _Avoid_: empty day, holiday.
 
 **Implausible base-load hour**:
 An hour whose derived base load is more than the site could physically have
-drawn: the grid import limit plus the battery's discharge limit, or a 100 A
-supply when those are unknown. It is almost always a meter reset or a bad
-reading, not real use. It counts as zero base load, never as the ceiling and
-never as an estimate, and is reported as a degradation. _Avoid_: spike, glitch
-hour.
+drawn: the sum of the grid import and battery discharge limits, or 24 kWh per
+hour if any connection or bank lacks a positive effective limit or any inverter
+is unconfirmed. It is almost always a meter reset or a bad reading, not real
+use. It counts as zero base load, never as the ceiling and never as an estimate,
+and is reported as a degradation. _Avoid_: spike, glitch hour.
 
 **Plan shortfall**:
 A cheap-window cycle in which the battery ran down to its minimum SoC and the

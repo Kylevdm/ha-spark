@@ -191,6 +191,35 @@ async def test_clean_day_snapshot_is_write_once(measured):
     assert await snapshot_day(settings, START.date()) == first
 
 
+async def test_snapshot_adds_battery_discharge_and_subtracts_charge(measured):
+    settings, data = measured
+    data["sensor.battery_discharge"][0]["change"] = 0.8
+    data["sensor.battery_charge"][1]["change"] = 0.4
+    await seed(settings)
+
+    day = await snapshot_day(settings, START.date())
+
+    assert day.qualifying, day.reasons
+    assert day.slots[0].load_kwh == pytest.approx(1.0)  # 0.6 import + 0.8 discharge - 0.4 charge
+
+
+async def test_snapshot_carries_a_half_hour_over_half_the_ceiling(measured, monkeypatch):
+    settings, data = measured
+    monkeypatch.setattr(
+        "ha_spark.energy.readiness_measurements.site_base_load_ceiling_kw", lambda _: 20.0,
+    )
+    data["sensor.grid_import"][0]["change"] = 12
+    await seed(settings)
+    day = await snapshot_day(settings, START.date())
+    assert day.slots[0].components["grid_import"].kwh == pytest.approx(12.5)
+    assert day.slots[0].load_kwh == 0
+    assert day.slots[1].load_kwh == pytest.approx(0.6)
+    assert not day.qualifying
+    assert len(day.reasons) == 1
+    assert f"{START.isoformat()}: 1 implausible base-load hour" in day.reasons[0]
+    assert "10 kWh/0.5h ceiling" in day.reasons[0]
+
+
 async def test_hourly_only_spread_is_flagged(measured, monkeypatch):
     settings, data = measured
     data["sensor.grid_import"] = data["sensor.grid_import"][12:]
