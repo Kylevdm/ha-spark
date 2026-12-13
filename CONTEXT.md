@@ -181,6 +181,8 @@ its source is shown to be live (a sibling reading from the same source
 reported recently) and the value has not stayed unchanged past a hard
 ceiling. A frozen value from a live source is normal; a frozen source is not.
 "Stale" means there is no evidence the source is live.
+For pack SoC (see [SoC source](#soc-source)), freshness is judged only by the
+SoC entity's own report time, never by a sibling reading (#968, D3).
 
 **Battery calibration**:
 Revising planner input estimates, such as effective capacity and charge
@@ -246,6 +248,24 @@ single readings. It says nothing about whether the readings agree with the
 inverter's bank SoC; that is BMS measurement integrity. Bank-level pack evidence
 exists only while every pack in the bank is trusted, and a pack that is not
 trusted does not by itself close the calibration trust gate.
+
+<a name="soc-source"></a>
+
+**SoC source**:
+One of two separately reported readings for a battery bank: the inverter's
+bank SoC, or the capacity-weighted SoC of its mapped packs when all are trusted.
+Each source is judged by its own checks. A **Trusted pack** describes whether one
+pack's data is current and sane; a SoC source is a reading for the bank.
+Agreement is not evidence of BMS measurement integrity: the inverter shows
+the packs' mean (#781).
+(Decision: #968, 2026-12-13.)
+_Avoid_: primary/backup SoC, pack SoC override
+
+**Source in use**:
+The one source that supplies the battery bank's SoC. Use the packs once they
+have met the trust wait in ADR-0018; otherwise use the trusted inverter. If
+neither qualifies, or disagreement blocks trust, the bank's SoC is untrusted.
+(Decision: #968, 2026-12-13.)
 
 **Battery-bank current limit**:
 The maximum combined DC charge or discharge current a bank can accept or
