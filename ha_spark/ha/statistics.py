@@ -62,7 +62,9 @@ async def statistics_during_period(
     if end_time is not None:
         payload["end_time"] = end_time.isoformat()
     result = await _command(ws_url, token, payload, timeout)
-    return list((result or {}).get(statistic_id, []))
+    if not isinstance(result, dict) or (result and statistic_id not in result):
+        raise RuntimeError("recorder/statistics_during_period returned a malformed result")
+    return list(result.get(statistic_id, []))
 
 
 async def list_statistic_ids(

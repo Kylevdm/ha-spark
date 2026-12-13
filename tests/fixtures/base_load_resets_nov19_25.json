@@ -1,0 +1,1517 @@
+{
+ "note": "Hourly kWh change per component, UTC. null = no recorder row. Values are a jittered copy of a real week (each scaled by a random 0.85-1.15 and rounded to 0.01 kWh), keeping its meter resets and missing-import gap.",
+ "hours": [
+  {
+   "start": "2026-11-19T00:00:00+00:00",
+   "grid_import": 4.22,
+   "grid_export": 0.0,
+   "battery_charge": 1.79,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-19T01:00:00+00:00",
+   "grid_import": 4.29,
+   "grid_export": 0.0,
+   "battery_charge": 1.97,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-19T02:00:00+00:00",
+   "grid_import": 3.2,
+   "grid_export": 0.0,
+   "battery_charge": 2.1,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-19T03:00:00+00:00",
+   "grid_import": 4.57,
+   "grid_export": 0.0,
+   "battery_charge": 1.87,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-19T04:00:00+00:00",
+   "grid_import": 25723.53,
+   "grid_export": 780.08,
+   "battery_charge": 13649.08,
+   "battery_discharge": 13086.97,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-19T05:00:00+00:00",
+   "grid_import": 0.96,
+   "grid_export": 0.0,
+   "battery_charge": 0.93,
+   "battery_discharge": 0.91,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-19T06:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.14,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-19T07:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 2.08,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-19T08:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.11,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-19T09:00:00+00:00",
+   "grid_import": 28377.2,
+   "grid_export": 663.05,
+   "battery_charge": 11388.26,
+   "battery_discharge": 13299.0,
+   "solar_generation": 0.23,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-19T10:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.92,
+   "solar_generation": 0.1,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-19T11:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.07,
+   "solar_generation": 0.2,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-19T12:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.01,
+   "solar_generation": 0.37,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-19T13:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 0.87,
+   "solar_generation": 0.09,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-19T14:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.14,
+   "solar_generation": 0.11,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-19T15:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.13,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-19T16:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 2.13,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-19T17:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 0.98,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-19T18:00:00+00:00",
+   "grid_import": 1.01,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 2.05,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-19T19:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.85,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-19T20:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 0.86,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-19T21:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.0,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-19T22:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 2.16,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-19T23:00:00+00:00",
+   "grid_import": 6.77,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 0.96,
+   "solar_generation": 0.0,
+   "ev_charge": 4.01
+  },
+  {
+   "start": "2026-11-20T00:00:00+00:00",
+   "grid_import": 5.67,
+   "grid_export": 0.0,
+   "battery_charge": 1.79,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 0.27
+  },
+  {
+   "start": "2026-11-20T01:00:00+00:00",
+   "grid_import": 7.34,
+   "grid_export": 0.0,
+   "battery_charge": 1.78,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 3.14
+  },
+  {
+   "start": "2026-11-20T02:00:00+00:00",
+   "grid_import": 7.05,
+   "grid_export": 0.0,
+   "battery_charge": 2.8,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 3.65
+  },
+  {
+   "start": "2026-11-20T03:00:00+00:00",
+   "grid_import": 7.05,
+   "grid_export": 0.0,
+   "battery_charge": 1.97,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 2.56
+  },
+  {
+   "start": "2026-11-20T04:00:00+00:00",
+   "grid_import": 4.01,
+   "grid_export": 0.0,
+   "battery_charge": 1.98,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-20T05:00:00+00:00",
+   "grid_import": 1.95,
+   "grid_export": 0.0,
+   "battery_charge": 1.04,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-20T06:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.06,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-20T07:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.87,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-20T08:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 0.97,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-20T09:00:00+00:00",
+   "grid_import": 2.72,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.97,
+   "solar_generation": 0.1,
+   "ev_charge": 2.52
+  },
+  {
+   "start": "2026-11-20T10:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 0.93,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-20T11:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.89,
+   "solar_generation": 0.09,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-20T12:00:00+00:00",
+   "grid_import": 1.05,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 2.08,
+   "solar_generation": 0.18,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-20T13:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.85,
+   "solar_generation": 0.11,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-20T14:00:00+00:00",
+   "grid_import": null,
+   "grid_export": null,
+   "battery_charge": null,
+   "battery_discharge": null,
+   "solar_generation": 0.09,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-20T15:00:00+00:00",
+   "grid_import": null,
+   "grid_export": null,
+   "battery_charge": null,
+   "battery_discharge": null,
+   "solar_generation": 0.1,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-20T16:00:00+00:00",
+   "grid_import": null,
+   "grid_export": null,
+   "battery_charge": null,
+   "battery_discharge": null,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-20T17:00:00+00:00",
+   "grid_import": null,
+   "grid_export": null,
+   "battery_charge": null,
+   "battery_discharge": null,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-20T18:00:00+00:00",
+   "grid_import": null,
+   "grid_export": null,
+   "battery_charge": null,
+   "battery_discharge": null,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-20T19:00:00+00:00",
+   "grid_import": null,
+   "grid_export": null,
+   "battery_charge": null,
+   "battery_discharge": null,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-20T20:00:00+00:00",
+   "grid_import": null,
+   "grid_export": null,
+   "battery_charge": null,
+   "battery_discharge": null,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-20T21:00:00+00:00",
+   "grid_import": null,
+   "grid_export": null,
+   "battery_charge": null,
+   "battery_discharge": null,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-20T22:00:00+00:00",
+   "grid_import": null,
+   "grid_export": null,
+   "battery_charge": null,
+   "battery_discharge": null,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-20T23:00:00+00:00",
+   "grid_import": 9.5,
+   "grid_export": 0.0,
+   "battery_charge": 2.07,
+   "battery_discharge": 7.96,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-21T00:00:00+00:00",
+   "grid_import": 5.55,
+   "grid_export": 0.0,
+   "battery_charge": 2.84,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-21T01:00:00+00:00",
+   "grid_import": 5.68,
+   "grid_export": 0.0,
+   "battery_charge": 3.09,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-21T02:00:00+00:00",
+   "grid_import": 3.68,
+   "grid_export": 0.0,
+   "battery_charge": 2.89,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-21T03:00:00+00:00",
+   "grid_import": 5.6,
+   "grid_export": 0.0,
+   "battery_charge": 3.12,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-21T04:00:00+00:00",
+   "grid_import": 4.43,
+   "grid_export": 0.0,
+   "battery_charge": 3.24,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-21T05:00:00+00:00",
+   "grid_import": 3.31,
+   "grid_export": 0.0,
+   "battery_charge": 1.11,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-21T06:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.15,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-21T07:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 2.15,
+   "battery_charge": 0.0,
+   "battery_discharge": 2.58,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-21T08:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 2.0,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-21T09:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.1,
+   "solar_generation": 0.11,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-21T10:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.0,
+   "solar_generation": 0.26,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-21T11:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.69,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-21T12:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 0.92,
+   "solar_generation": 0.91,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-21T13:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.6,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-21T14:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 0.93,
+   "solar_generation": 0.36,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-21T15:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.97,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-21T16:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.08,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-21T17:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.8,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-21T18:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.71,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-21T19:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.13,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-21T20:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 2.15,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-21T21:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 2.03,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-21T22:00:00+00:00",
+   "grid_import": 2.61,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.1,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-21T23:00:00+00:00",
+   "grid_import": 2.73,
+   "grid_export": 0.0,
+   "battery_charge": 1.8,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-22T00:00:00+00:00",
+   "grid_import": 10.3,
+   "grid_export": 0.0,
+   "battery_charge": 2.64,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 5.96
+  },
+  {
+   "start": "2026-11-22T01:00:00+00:00",
+   "grid_import": 9.39,
+   "grid_export": 0.0,
+   "battery_charge": 2.09,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 3.96
+  },
+  {
+   "start": "2026-11-22T02:00:00+00:00",
+   "grid_import": 8.64,
+   "grid_export": 0.0,
+   "battery_charge": 1.09,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 6.29
+  },
+  {
+   "start": "2026-11-22T03:00:00+00:00",
+   "grid_import": 3.69,
+   "grid_export": 0.0,
+   "battery_charge": 2.6,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 0.56
+  },
+  {
+   "start": "2026-11-22T04:00:00+00:00",
+   "grid_import": 8.21,
+   "grid_export": 0.0,
+   "battery_charge": 0.97,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 5.37
+  },
+  {
+   "start": "2026-11-22T05:00:00+00:00",
+   "grid_import": 3.19,
+   "grid_export": 0.0,
+   "battery_charge": 0.99,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-22T06:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 0.91,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-22T07:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-22T08:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.11,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-22T09:00:00+00:00",
+   "grid_import": 2.68,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.14,
+   "solar_generation": 0.11,
+   "ev_charge": 2.89
+  },
+  {
+   "start": "2026-11-22T10:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.1,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-22T11:00:00+00:00",
+   "grid_import": 1.77,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.09,
+   "ev_charge": 1.17
+  },
+  {
+   "start": "2026-11-22T12:00:00+00:00",
+   "grid_import": 1.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.2,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-22T13:00:00+00:00",
+   "grid_import": 1.03,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 0.96,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-22T14:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.06,
+   "solar_generation": 0.09,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-22T15:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.96,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-22T16:00:00+00:00",
+   "grid_import": 1.06,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 3.23,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-22T17:00:00+00:00",
+   "grid_import": 1.09,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 2.08,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-22T18:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 0.86,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-22T19:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.84,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-22T20:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.78,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-22T21:00:00+00:00",
+   "grid_import": 2.93,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.02,
+   "solar_generation": 0.0,
+   "ev_charge": 2.5
+  },
+  {
+   "start": "2026-11-22T22:00:00+00:00",
+   "grid_import": 9.88,
+   "grid_export": 0.0,
+   "battery_charge": 1.1,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 6.73
+  },
+  {
+   "start": "2026-11-22T23:00:00+00:00",
+   "grid_import": 10.35,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 6.18
+  },
+  {
+   "start": "2026-11-23T00:00:00+00:00",
+   "grid_import": 5.26,
+   "grid_export": 0.0,
+   "battery_charge": 3.44,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-23T01:00:00+00:00",
+   "grid_import": 4.67,
+   "grid_export": 0.0,
+   "battery_charge": 1.86,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-23T02:00:00+00:00",
+   "grid_import": 3.73,
+   "grid_export": 0.0,
+   "battery_charge": 2.69,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-23T03:00:00+00:00",
+   "grid_import": 7.51,
+   "grid_export": 0.0,
+   "battery_charge": 2.17,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 3.4
+  },
+  {
+   "start": "2026-11-23T04:00:00+00:00",
+   "grid_import": 7.25,
+   "grid_export": 0.0,
+   "battery_charge": 1.83,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 2.56
+  },
+  {
+   "start": "2026-11-23T05:00:00+00:00",
+   "grid_import": 2.08,
+   "grid_export": 0.0,
+   "battery_charge": 1.01,
+   "battery_discharge": 1.07,
+   "solar_generation": 0.0,
+   "ev_charge": 0.25
+  },
+  {
+   "start": "2026-11-23T06:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 0.86,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-23T07:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.93,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-23T08:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.79,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-23T09:00:00+00:00",
+   "grid_import": 3.76,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.1,
+   "ev_charge": 3.29
+  },
+  {
+   "start": "2026-11-23T10:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.14,
+   "solar_generation": 0.23,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-23T11:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 0.97,
+   "solar_generation": 0.22,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-23T12:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.86,
+   "solar_generation": 0.18,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-23T13:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.11,
+   "solar_generation": 0.22,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-23T14:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 0.85,
+   "solar_generation": 0.11,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-23T15:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.85,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-23T16:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.75,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-23T17:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.87,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-23T18:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 0.88,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-23T19:00:00+00:00",
+   "grid_import": 1.06,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.9,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-23T20:00:00+00:00",
+   "grid_import": 0.89,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 0.95,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-23T21:00:00+00:00",
+   "grid_import": 0.94,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-23T22:00:00+00:00",
+   "grid_import": 1.13,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-23T23:00:00+00:00",
+   "grid_import": 3.04,
+   "grid_export": 0.0,
+   "battery_charge": 1.07,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-24T00:00:00+00:00",
+   "grid_import": 3.14,
+   "grid_export": 0.0,
+   "battery_charge": 0.94,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-24T01:00:00+00:00",
+   "grid_import": 3.42,
+   "grid_export": 0.0,
+   "battery_charge": 1.84,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-24T02:00:00+00:00",
+   "grid_import": 1.9,
+   "grid_export": 0.0,
+   "battery_charge": 0.91,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-24T03:00:00+00:00",
+   "grid_import": 2.7,
+   "grid_export": 0.0,
+   "battery_charge": 0.88,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-24T04:00:00+00:00",
+   "grid_import": 3.09,
+   "grid_export": 0.0,
+   "battery_charge": 1.03,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-24T05:00:00+00:00",
+   "grid_import": 0.97,
+   "grid_export": 0.0,
+   "battery_charge": 0.95,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-24T06:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 0.97,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-24T07:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.73,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-24T08:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 0.94,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-24T09:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 0.95,
+   "solar_generation": 0.1,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-24T10:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.0,
+   "solar_generation": 0.1,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-24T11:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.09,
+   "solar_generation": 0.17,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-24T12:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 0.98,
+   "solar_generation": 0.29,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-24T13:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 2.13,
+   "solar_generation": 0.2,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-24T14:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 2.01,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-24T15:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 0.93,
+   "solar_generation": 0.11,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-24T16:00:00+00:00",
+   "grid_import": 1.02,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.97,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-24T17:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.8,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-24T18:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-24T19:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 0.94,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-24T20:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.13,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-24T21:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 0.97,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-24T22:00:00+00:00",
+   "grid_import": 1.11,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-24T23:00:00+00:00",
+   "grid_import": 2.74,
+   "grid_export": 0.0,
+   "battery_charge": 1.02,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-25T00:00:00+00:00",
+   "grid_import": 4.7,
+   "grid_export": 0.0,
+   "battery_charge": 2.82,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-25T01:00:00+00:00",
+   "grid_import": 6.98,
+   "grid_export": 0.0,
+   "battery_charge": 3.08,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 2.97
+  },
+  {
+   "start": "2026-11-25T02:00:00+00:00",
+   "grid_import": 8.01,
+   "grid_export": 0.0,
+   "battery_charge": 3.68,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 2.91
+  },
+  {
+   "start": "2026-11-25T03:00:00+00:00",
+   "grid_import": 11.49,
+   "grid_export": 0.0,
+   "battery_charge": 1.92,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 5.49
+  },
+  {
+   "start": "2026-11-25T04:00:00+00:00",
+   "grid_import": 10.36,
+   "grid_export": 0.0,
+   "battery_charge": 3.11,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 6.31
+  },
+  {
+   "start": "2026-11-25T05:00:00+00:00",
+   "grid_import": 7.95,
+   "grid_export": 0.0,
+   "battery_charge": 1.07,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 5.1
+  },
+  {
+   "start": "2026-11-25T06:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 0.94,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-25T07:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 2.11,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-25T08:00:00+00:00",
+   "grid_import": 26252.67,
+   "grid_export": 784.76,
+   "battery_charge": 11110.61,
+   "battery_discharge": 13567.15,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-25T09:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.98,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-25T10:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.04,
+   "solar_generation": 0.21,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-25T11:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 0.96,
+   "solar_generation": 0.1,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-25T12:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.97,
+   "solar_generation": 0.11,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-25T13:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 0.98,
+   "solar_generation": 0.11,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-25T14:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.02,
+   "solar_generation": 0.09,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-25T15:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.89,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-25T16:00:00+00:00",
+   "grid_import": 0.91,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 2.13,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-25T17:00:00+00:00",
+   "grid_import": 0.91,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 0.98,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-25T18:00:00+00:00",
+   "grid_import": 1.09,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 0.0,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-25T19:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 2.76,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-25T20:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 1.11,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-25T21:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 2.09,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-25T22:00:00+00:00",
+   "grid_import": 0.0,
+   "grid_export": 0.0,
+   "battery_charge": 0.0,
+   "battery_discharge": 2.19,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  },
+  {
+   "start": "2026-11-25T23:00:00+00:00",
+   "grid_import": 3.33,
+   "grid_export": 0.0,
+   "battery_charge": 1.84,
+   "battery_discharge": 0.97,
+   "solar_generation": 0.0,
+   "ev_charge": 0.0
+  }
+ ]
+}

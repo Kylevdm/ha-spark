@@ -977,10 +977,26 @@ measurements can fill in. Configure `backfill_source_entity` (default blank) to 
 | `derive_battery_charge_entity`, `derive_battery_discharge_entity` | Battery flows, in each direction. |
 | `derive_ev_charge_entity` | Energy used to charge the car. |
 
-Use `W` or `kW` for power, `Wh` or `kWh` for energy. Check the run report for unsupported units.
-For each direction `derive_invert_<component>` defaults to `false`; set it to `true` only if the
-source reverses sign. Per hour, add grid import, solar and battery discharge, then subtract grid
-export, battery charge and EV charge.
+Use `W` or `kW` for power, `Wh` or `kWh` for energy. An unsupported unit on any configured
+component stops the import; check the run report for the reason. For each direction
+`derive_invert_<component>` defaults to `false`; set it to `true` only if the source reverses sign.
+Per hour, add grid import, solar and battery discharge, then subtract grid export, battery charge
+and EV charge. If you derive base load, Octopus Intelligent or a detected dispatch triggers a
+health warning when `derive_ev_charge_entity` is unset. This does not stop the import, but without
+that component EV charging counts as house base load.
+
+Meter resets can make a single hour look like days of consumption. The hourly ceiling is the
+sum of the site's grid import and battery discharge limits. If any connection or battery bank
+has no positive effective limit, or any inverter is unconfirmed, the ceiling is 24 kWh per hour.
+Readiness uses half that energy limit for each half-hour. Hours above the ceiling and
+missing grid-import hours within the rewritten span are carried: the change is zero, the running
+total stays the same, and nothing is estimated. Invalid timestamps and values such as NaN and
+infinity are treated as missing. Grid import still needs at least one usable row in the span.
+
+A rolling refresh starts at the first whole hour in the window and ends at the last grid-import
+hour. If the target already has rows but no usable running total before that span, the refresh
+warns and leaves the statistic untouched. It resumes once usable history is older than the window;
+if the warning persists, run a full backfill. Only a full backfill or an empty target starts from zero.
 
 ### Load model
 

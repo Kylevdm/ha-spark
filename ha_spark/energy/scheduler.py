@@ -168,7 +168,14 @@ from ha_spark.energy.forecast import forecast_model_tag, load_timezone
 from ha_spark.energy.horizon import HorizonGeometry
 from ha_spark.energy.ledger import ForecastLedger
 from ha_spark.energy.ledger_backfill import backfill_energy_ledger
-from ha_spark.energy.models import ChargeIntent, ChargePlan, DispatchSlot, FreeSession, LoadForecast
+from ha_spark.energy.models import (
+    ChargeIntent,
+    ChargePlan,
+    DispatchSlot,
+    FreeSession,
+    LoadForecast,
+    PlannerInputs,
+)
 from ha_spark.energy.native_export_notices import notify_export_transitions
 from ha_spark.energy.plan_run import PlanRun, StoredPlanRun, current_plan
 from ha_spark.energy.publish import plan_to_payload
@@ -722,7 +729,7 @@ async def run_once(
     evening_task = asyncio.create_task(_record_evening_forecast(settings, run, source))
     _evening_forecast_tasks.add(evening_task)
     evening_task.add_done_callback(_evening_forecast_tasks.discard)
-    await _run_derived_rerive(settings)
+    await _run_derived_rerive(settings, inputs)
     return RunResult(
         plan, applied_plan, tuple(apply_lines),
         format_plan(
@@ -734,7 +741,7 @@ async def run_once(
     )
 
 
-async def _run_derived_rerive(settings: Settings) -> None:
+async def _run_derived_rerive(settings: Settings, inputs: PlannerInputs | None = None) -> None:
     """Re-derive the trailing 48h of base-load history (best-effort).
 
     No-op when grid import is unconfigured (the source-entity backfill path
@@ -751,6 +758,7 @@ async def _run_derived_rerive(settings: Settings) -> None:
             specs,
             statistic_id=BACKFILL_STATISTIC_ID,
             statistic_name=BACKFILL_NAME,
+            dispatch_seen=bool(inputs and (inputs.dispatches or inputs.unrated_dispatches)),
         )
     except Exception:
         log.exception("Derived base-load rerive failed; will retry next tick")

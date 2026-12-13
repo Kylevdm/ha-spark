@@ -19,7 +19,11 @@ from pydantic import BaseModel, ConfigDict
 
 from ha_spark.config import Settings
 from ha_spark.energy.db_path import db_exists
-from ha_spark.energy.derived_base_load import ComponentSeries, derive_base_load
+from ha_spark.energy.derived_base_load import (
+    ComponentSeries,
+    derive_base_load,
+    site_base_load_ceiling_kw,
+)
 from ha_spark.energy.forecast import load_timezone
 from ha_spark.energy.onboarding import statistic_unit
 from ha_spark.energy.readiness_ledger import ReadinessLedger, SlotRecord
@@ -166,6 +170,8 @@ async def snapshot_day(
                                           settings.timezone)
     slots = []
     instant = start
+    # The ceiling is kW; a half-hour slot can hold at most half as much.
+    ceiling_kw = site_base_load_ceiling_kw(settings)
     while instant < end:
         components = {}
         for name in COMPONENTS:
@@ -183,12 +189,23 @@ async def snapshot_day(
             reasons.append(f"{instant.isoformat()}: not Observe ({intent.operating_mode})")
         if intent is not None and intent.hold_state == "unknown":
             reasons.append(f"{instant.isoformat()}: hold intent unknown")
-        derived = derive_base_load(**{
+        component_series = {
             name: ComponentSeries(entities[name], {instant: components[name].kwh})
             for name in COMPONENTS[:-1]
-        })
+        }
+        derived = derive_base_load(
+            component_series["grid_import"],
+            grid_export=component_series["grid_export"],
+            solar_generation=component_series["solar_generation"],
+            battery_charge=component_series["battery_charge"],
+            battery_discharge=component_series["battery_discharge"],
+            ev_charge=component_series["ev_charge"],
+            ceiling_kw=ceiling_kw,
+            interval_hours=HALF_HOUR / timedelta(hours=1),
+        )
         if derived.negative_clamped:
             reasons.append(f"{instant.isoformat()}: negative base load clamped")
+        reasons.extend(f"{instant.isoformat()}: {note}" for note in derived.degradation)
         slots.append(MeasuredSlot(
             slot_start=instant, intent=intent, components=components,
             load_kwh=derived.hourly[0][1] + components["v2l"].kwh,

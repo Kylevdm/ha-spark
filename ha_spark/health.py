@@ -43,6 +43,7 @@ from ha_spark.devices.inverters.solis_clock import (
     describe_error,
 )
 from ha_spark.energy.axle import AxleApiError, read_axle_event
+from ha_spark.energy.derived_base_load import missing_ev_component_note
 from ha_spark.energy.energy_ledger import missing_ledger_components
 from ha_spark.energy.evidence_freshness import EvidenceFreshness
 from ha_spark.energy.forecast import intervals_from_hourly_stats, load_timezone
@@ -424,6 +425,13 @@ async def check_ledger_components(settings: Settings, now: datetime) -> CheckRes
         f"{names} recorded nothing for a whole day. "
         "Statistics and savings may be incomplete. History can be refilled for about 10 days.",
     )
+
+
+def _derived_ev_warnings(settings: Settings, *, dispatch_seen: bool = False) -> list[CheckResult]:
+    if not settings.derive_grid_import_entity:
+        return []
+    note = missing_ev_component_note(settings, dispatch_seen=dispatch_seen)
+    return [CheckResult("Derived EV component", Status.WARN, note)] if note else []
 
 
 async def check_load_history(settings: Settings) -> CheckResult:
@@ -1022,6 +1030,9 @@ async def check_evidence_freshness(
             report_times=reports, read_all=True,
         )
     results = integration_rows
+    # run_health reports the provider warning even if an evidence read fails.
+    if settings.tariff_provider != "octopus_intelligent" and (dispatches or live is True):
+        results.extend(_derived_ev_warnings(settings, dispatch_seen=True))
     for source, evidence in snapshot.freshness.items():
         if integration and source not in ("battery_power", "octopus_dispatch"):
             continue  # The integration's own rows above gate holds on this site.
@@ -1256,7 +1267,7 @@ async def run_health(settings: Settings) -> list[CheckResult]:
             )]
     ledger_sensors = await check_ledger_components(settings, datetime.now(UTC))
     return [*results, *native_rows, *check_discharge_ceiling(settings, loaded),
-            check_entity_config(settings), ledger_sensors,
+            check_entity_config(settings), ledger_sensors, *_derived_ev_warnings(settings),
             *check_hold_release(settings), *evidence]
 
 
