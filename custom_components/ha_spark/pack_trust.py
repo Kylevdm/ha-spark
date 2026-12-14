@@ -136,6 +136,11 @@ def judge_pack(pack: PackMap, bank: BankPacks, states: StateGetter, now: datetim
     soc_state = states(pack.soc_entity)
     if soc_state is None or (not seen and _missing(soc_state)):
         return untrusted
+    if any(states(entity) is None for entity in (
+            pack.voltage_entity, pack.current_entity, pack.max_cell_entity, pack.min_cell_entity)
+           if entity is not None):
+        # A mapped entity that has disappeared is no reading (D2), not a bad value.
+        return untrusted
     if pack.link_entity is not None:
         link = states(pack.link_entity)
         if link is None or link.state != pack.link_good:

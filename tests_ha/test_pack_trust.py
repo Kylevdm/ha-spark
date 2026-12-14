@@ -55,6 +55,18 @@ def test_bad_readings_withhold_the_whole_pack(field: str, value: str, unit: str)
     assert (view.trusted, view.reason, view.reading) == (False, "bad_value", None)
 
 
+@pytest.mark.parametrize("field", ["voltage_entity", "current_entity", "max_cell_entity",
+                                   "min_cell_entity"])
+def test_a_disappeared_mapped_entity_is_no_reading(field: str) -> None:
+    """Batch review of #968 (D2): an entity gone from Home Assistant is no reading."""
+    states = reports(PACK)
+    entity = getattr(PACK, field)
+    assert entity is not None
+    del states[entity]
+    view = judge_pack(PACK, BANK, states.get, NOW, Policy(), seen=True)
+    assert (view.trusted, view.reason, view.reading) == (False, "no_reading", None)
+
+
 def test_first_failing_pack_rule_wins() -> None:
     states = reports(PACK, soc="unavailable", age=-1)
     states.pop("sensor.pack_a_link")

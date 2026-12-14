@@ -76,6 +76,7 @@ class NativeSoc:
             self.topology and self.policy) else {}
         self._good: dict[str, Reading] = {}
         self.pack_monitors: dict[str, PackSocMonitor] = {}
+        self.legacy_monitors: dict[str, SocMonitor] = {}
         self._streak: dict[str, tuple[int, int]] = {}
         self._lead: set[str] = set()
         self._disagree: dict[str, _Disagreement] = {}
@@ -155,6 +156,14 @@ class NativeSoc:
                 count=bank.id not in pack_banks,
             )
             if bank.id in pack_banks:
+                # Below api_version 9 a peer gets the inverter's view exactly as before #968:
+                # a separate monitor fed as before, read only by `snapshot` (never by a write).
+                self.legacy_monitors.setdefault(bank.id, SocMonitor(self.policy)).observe(
+                    value, read_at=good.read_at if good else None, now=now,
+                    power_w=power if isinstance(power, float) and reading is not None else None,
+                    capacity_kwh=bank.usable_capacity_kwh, valid=valid, fallback_active=fallback,
+                    v2l_power_w=self._v2l_power(bank.id, now),
+                )
                 self._observe_packs(bank.id, evidence.get(bank.id), now, fallback)
 
     def _observe_packs(self, bank_id: str, evidence: BankPackEvidence | None, now: datetime,
@@ -279,9 +288,14 @@ class NativeSoc:
         d = self._disagree.get(bank_id)
         return d is not None and d.latched and bank_id in self._pack_banks()
 
-    def inverter_view(self, bank_id: str) -> BankTrust:
-        """The inverter's own view; live masking applies between ticks and before the first read."""
-        monitor = self.monitors.get(bank_id)
+    def inverter_view(self, bank_id: str, *, legacy: bool = False) -> BankTrust:
+        """The inverter's own view; live masking applies between ticks and before the first read.
+
+        `legacy` reads a bank with packs through the monitor fed as before #968, for the wire
+        below api_version 9 only.
+        """
+        monitor = (self.legacy_monitors.get(bank_id)
+                   if legacy and bank_id in self._pack_banks() else self.monitors.get(bank_id))
         source = self._source(bank_id)
         if monitor is None or source is None or not self._owned():
             return BankTrust()
@@ -365,7 +379,7 @@ class NativeSoc:
             if api_version >= 9:
                 view = self.bank(bank.id)
             else:
-                view = self.inverter_view(bank.id)
+                view = self.inverter_view(bank.id, legacy=True)
                 if self.disagreement(bank.id):
                     view = BankTrust(view.value, view.read_at, "untrusted", "implausible")
             banks.append({"id": bank.id, "soc": {

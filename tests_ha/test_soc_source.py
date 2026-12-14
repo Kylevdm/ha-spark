@@ -906,3 +906,19 @@ async def test_trust_sensor_source_is_masked_when_the_soc_gate_closes(
         monkeypatch.setattr(type(site.authority), "state", property(lambda self: None))
     assert sensor.extra_state_attributes == {"reason": "unavailable", "source": None}
     assert writes(native_transport) == []
+
+
+@pytest.mark.parametrize("site", [{"policy": {"soc_failure_threshold": 2,
+                                              "soc_recovery_minutes": 4}}], indirect=True)
+async def test_v8_snapshot_keeps_the_inverter_monitors_old_recovery(
+    site: SparkCoordinator, freezer: FrozenDateTimeFactory,
+) -> None:
+    """Batch review of #968: below v9 a peer sees the inverter exactly as before packs existed."""
+    await optimise(site)
+    for minute in range(2):
+        tick(site, freezer, minute, inv=None, pack=None)
+    tick(site, freezer, 2, pack=None)
+    # Before #968 the inverter monitor held recovery after its own failures.
+    soc = site.soc.snapshot(8)[0]["soc"]
+    assert isinstance(soc, dict) and soc["trust"] == "recovering"
+    assert not site.soc.trusted("bank")
