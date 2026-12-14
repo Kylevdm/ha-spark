@@ -49,7 +49,7 @@ def full_soc(c: SparkCoordinator, monkeypatch: pytest.MonkeyPatch) -> None:
         trusted=lambda bank: True, increases_allowed=lambda bank: True,
         fallback_requested=False, recovery_ready=False, all_trusted=True, recovered=True,
         bank=lambda bank: SimpleNamespace(trust="trusted", reason=None),
-        snapshot=lambda: [], observe=lambda now: None))
+        snapshot=lambda api_version=8: [], observe=lambda now: None))
 
 
 def slot_registers(transport: FakeSolisDevice, address: int) -> list[int]:

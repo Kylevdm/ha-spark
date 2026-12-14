@@ -41,8 +41,8 @@ from ha_spark.energy.v2l import V2LSession, delivered_fraction, savings
 if TYPE_CHECKING:
     from ha_spark.energy.plan_run import PlanRun
 
-API_VERSION: Final = 8
-SUPPORTED_API_VERSIONS: Final = frozenset({1, 2, 3, 4, 5, 6, 7, 8})
+API_VERSION: Final = 9
+SUPPORTED_API_VERSIONS: Final = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9})
 
 
 class SiteSnapshot(BaseModel):
@@ -262,7 +262,7 @@ def plan_summary(
             plan, plan_at, soc_observation_ok, built_at,
             settings.timezone if settings is not None else "UTC",
             authority.state.holds if authority is not None and authority.state is not None else (),
-            guard_limited=guard_limited,
+            guard_limited=guard_limited, api_version=api_version,
         ),
         "v2l": v2l_block(session, settings),
         "authority": authority_block(authority or AuthorityInputs(None, False, False)),
@@ -395,7 +395,7 @@ def _finite(value: object, ndigits: int) -> float | None:
 def plan_block(
     plan: ChargePlan | None, computed_at: datetime | None, soc_observation_ok: bool,
     now: datetime, timezone: str, holds: tuple[HoldRecord, ...],
-    *, guard_limited: bool = False,
+    *, guard_limited: bool = False, api_version: int = API_VERSION,
 ) -> dict[str, object] | None:
     """Allowlisted numbers and status; never device identifiers or driver text."""
     if plan is None or computed_at is None:
@@ -415,6 +415,9 @@ def plan_block(
             soc_reason = "".join(c for c in plan.soc.reason if c.isprintable())[:200]
         except (ArithmeticError, TypeError, ValueError):
             soc_reason = ""
+    soc_status = plan.soc.status
+    if api_version < 9 and soc_status == SocStatus.DISAGREEMENT:
+        soc_status = SocStatus.IMPLAUSIBLE
     soc_trusted = plan.soc.ok and soc_observation_ok
     export_pct = _finite(plan.export_soc_needed_pct, 0) if soc_trusted else None
     export_at = _instant(plan.export_soc_needed_at) if export_pct is not None else None
@@ -433,9 +436,9 @@ def plan_block(
             "reason": (status.reason if soc_trusted else _SOC_MASKED) if status else None,
             "model": plan.model if plan.model in {"daily", "slots"} else "daily",
             "strategy": plan.strategy if plan.strategy in {"deficit", "fill"} else "deficit",
-            "soc_status": plan.soc.status.value,
+            "soc_status": soc_status.value,
             # The reason can embed the SoC entity's raw state: printable, bounded, never empty.
-            "soc_reason": soc_reason or plan.soc.status.value,
+            "soc_reason": soc_reason or soc_status.value,
             "export_soc_needed_pct": export_pct if export_at is not None else None,
             "export_soc_needed_at": export_at,
         },

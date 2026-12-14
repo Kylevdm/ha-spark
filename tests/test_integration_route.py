@@ -135,7 +135,7 @@ def test_agent_and_standalone_separation(state, standalone, discovery):
 
 @pytest.mark.parametrize("body", [b"not-json-CANARY-HEARTBEAT-SECRET", b"[]",
     b'"CANARY-HEARTBEAT-SECRET"', b"[" * 3000 + b"]" * 3000,
-    CANARY.encode() + b"x" * 65537, b'{"x": NaN}', b'{"x": -Infinity}'],
+    CANARY.encode() + b"x" * (128 * 1024), b'{"x": NaN}', b'{"x": -Infinity}'],
     ids=["invalid-json", "array", "string", "deep-nesting", "content-length-cap", "nan",
          "infinity"])
 async def test_invalid_body(state, discovery, body, caplog):
@@ -152,7 +152,7 @@ async def test_chunked_body_cap(state, discovery, caplog):
     caplog.set_level(logging.DEBUG)
 
     async def chunks() -> AsyncIterator[bytes]:
-        yield CANARY.encode() + b"x" * 65536
+        yield CANARY.encode() + b"x" * (128 * 1024 + 1 - len(CANARY.encode()))
         raise AssertionError("must stop reading at the cap")
 
     response = await request(state, discovery, content=chunks(),
@@ -241,7 +241,7 @@ async def test_golden_envelope_and_no_mutation(state, discovery, monkeypatch, ve
     assert CANARY not in response.text
     contract = json.loads((FIXTURES / "contract.json").read_text())
     assert golden["api_version"] == version
-    assert contract["api_version"] == 8
+    assert contract["api_version"] == 9
     assert (state.current_options(), state.settings_service.revision,
             state.settings.model_dump(), state.plan, state.plan_at) == before
     assert load_authority(state.settings) == authority_before
@@ -284,7 +284,7 @@ def test_http_reports_loop_tick_without_refreshing(state, discovery, monkeypatch
     assert state.loop_tick == tick
 
 
-@pytest.mark.parametrize("version", [9, 99])
+@pytest.mark.parametrize("version", [10, 99])
 def test_version_skew_keeps_snapshot_and_returns_refusal(state, discovery, version):
     snapshot = json.loads((FIXTURES / "site_snapshot.json").read_text())
     with TestClient(build_app(state, ingress_peer="testclient", integration=discovery)) as client:
@@ -297,7 +297,7 @@ def test_version_skew_keeps_snapshot_and_returns_refusal(state, discovery, versi
             "api_version": version, "release_version": "1.0.0", "site_id": [],
             "sent_at": False, "v2": {"new": True}})
     assert response.status_code == 409
-    refusal = json.loads((FIXTURES / "version_refusal_v8.json").read_text())
+    refusal = json.loads((FIXTURES / "version_refusal_v9.json").read_text())
     assert response.json() == refusal
     assert refusal["api_version"] == json.loads((FIXTURES / "contract.json").read_text())[
         "api_version"]
@@ -424,6 +424,28 @@ async def test_summary_masks_soc_figures(state, discovery, monkeypatch, failed_c
         },
         "next_change": expected["next_change"] | {"reason": _SOC_MASKED},
     }
+
+
+@pytest.mark.parametrize(("version", "expected"), [(8, "implausible"), (9, "disagreement")])
+async def test_disagreement_summary_for_old_and_new_peers(state, discovery, version, expected):
+    from dataclasses import replace
+
+    from ha_spark.energy.soc_integrity import SocMeasurement, SocStatus
+    from tests.test_api import _plan
+
+    now = datetime(2026, 10, 24, 12, tzinfo=UTC)
+    state.plan = replace(_plan(), soc=SocMeasurement(SocStatus.DISAGREEMENT, now))
+    state.plan_at = now
+    body = json.loads((FIXTURES / "site_snapshot_v8.json").read_text()) | {"api_version": version}
+    response = await request(state, discovery, content=json.dumps(body).encode(), headers={
+        "Authorization": f"Bearer {discovery.auth_token}",
+    })
+    assert response.status_code == 200
+    summary = response.json()
+    assert summary["api_version"] == version
+    assert summary["plan"]["status"]["soc_status"] == expected
+    assert not summary["plan"]["soc_trusted"]
+    assert _wire_module().parse_summary(summary).plan.status.soc_status == expected
 
 
 @pytest.mark.parametrize("field", [

@@ -23,6 +23,11 @@ from ha_spark.energy.topology import EntityId, FrozenModel, Percent, SafeId, Top
 Mode = Literal["observe", "protect", "optimise"]
 Owner = Literal["addon", "pending_integration", "integration", "pending_addon"]
 Code = Annotated[str, Field(strict=True, pattern=r"^[a-z_]{1,64}$")]
+SocReason = Literal[
+    "ok", "implausible", "read_failed", "unavailable", "malformed", "not_finite",
+    "out_of_range", "report_time_unusable", "report_time_future", "stale",
+    "unchanged_too_long", "disagreement",
+]
 
 
 def _timestamp_string(value: object) -> str:
@@ -97,15 +102,14 @@ class Soc(FrozenModel):
     value: Percent | None
     read_at: Instant | None
     trust: Literal["trusted", "untrusted", "recovering"]
-    reason: Literal[
-        "ok", "implausible", "read_failed", "unavailable", "malformed", "not_finite",
-        "out_of_range", "report_time_unusable", "report_time_future", "stale",
-        "unchanged_too_long",
-    ]
+    reason: SocReason
 
     @model_validator(mode="after")
     def trusted_observation(self) -> Self:
         if self.trust == "trusted" and (self.value is None or self.read_at is None):
+            raise ValueError("invalid_soc")
+        if self.trust == "trusted" and self.reason == "disagreement":
+            # A disagreement is never a trusted observation.
             raise ValueError("invalid_soc")
         return self
 
@@ -115,6 +119,47 @@ class BankSoc(FrozenModel):
 
     id: SafeId
     soc: Soc | None = None
+
+
+Voltage = Annotated[float, Field(strict=True, gt=0, allow_inf_nan=False)]
+
+
+class PackTelemetry(FrozenModel):
+    """Display evidence only; planning reads the bank's SoC, never these readings."""
+
+    trust: Literal["trusted", "untrusted"]
+    reason: Literal[
+        "ok", "no_reading", "bad_value", "link_down", "bus_problem", "report_time_future", "stale",
+    ]
+    read_at: Instant | None
+    age_s: float | None = Field(strict=True, ge=0, allow_inf_nan=False)
+    soc_pct: Percent | None
+    voltage_v: Voltage | None
+    current_a: float | None = Field(strict=True, ge=-100_000, le=100_000, allow_inf_nan=False)
+    max_cell_v: Voltage | None
+    min_cell_v: Voltage | None
+    capacity_ah: float = Field(strict=True, gt=0, le=2000, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def trusted_readings(self) -> Self:
+        readings = (self.soc_pct, self.voltage_v, self.current_a, self.max_cell_v, self.min_cell_v)
+        if self.trust == "trusted" and (
+            self.reason != "ok" or None in (self.soc_pct, self.voltage_v, self.current_a,
+                                            self.read_at)
+        ):
+            raise ValueError("invalid_pack_telemetry")
+        if self.trust == "untrusted" and (self.reason == "ok" or readings != (None,) * 5):
+            # An untrusted pack carries no reading (the integration sends it as null).
+            raise ValueError("invalid_pack_telemetry")
+        return self
+
+
+class BankPackTelemetry(FrozenModel):
+    """The source in use and the mapped battery packs for one bank."""
+
+    source: Literal["packs", "inverter"] | None
+    reason: SocReason
+    packs: dict[SafeId, PackTelemetry] = Field(max_length=16)
 
 
 class Device(FrozenModel):
@@ -304,6 +349,11 @@ _WRITERS: TypeAdapter[tuple[Writer, ...]] = TypeAdapter(
 )
 
 
+_PACK_TELEMETRY: TypeAdapter[dict[str, BankPackTelemetry]] = TypeAdapter(
+    Annotated[dict[SafeId, BankPackTelemetry], Field(max_length=6)],
+)
+
+
 @dataclass(frozen=True)
 class SnapshotV4:
     """Accepted inert v4 facts, kept separately from legacy intake."""
@@ -322,6 +372,8 @@ class SnapshotV4:
     writers_reason: str | None = None
     flexibility_events: FlexibilityEvents | None = None
     flexibility_events_reason: str | None = None
+    pack_telemetry: dict[str, BankPackTelemetry] | None = None
+    pack_telemetry_reason: str | None = None
 
 
 def parse_snapshot_v4(raw: dict[str, object], topology: Topology | None) -> SnapshotV4:
@@ -369,6 +421,8 @@ def parse_snapshot_v4(raw: dict[str, object], topology: Topology | None) -> Snap
         except (ValidationError, ValueError, TypeError):
             flexibility_events = None
             flexibility_events_reason = "invalid_flexibility_events"
+    version = raw.get("api_version")
+    v9 = isinstance(version, int) and version >= 9
     banks: list[BankSoc] = []
     bank_raw = raw.get("banks")
     for bank in topology.banks if topology else ():
@@ -378,14 +432,27 @@ def parse_snapshot_v4(raw: dict[str, object], topology: Topology | None) -> Snap
         try:
             parsed = (BankSoc.model_validate(matches[0]) if len(matches) == 1
                       else BankSoc(id=bank.id))
+            if not v9 and parsed.soc is not None and parsed.soc.reason == "disagreement":
+                parsed = BankSoc(id=bank.id)
         except ValidationError:
             parsed = BankSoc(id=bank.id)
         banks.append(parsed)
+    pack_telemetry, pack_telemetry_reason = None, None
+    if "pack_telemetry" in raw and not (owner == "integration" and v9):
+        pack_telemetry_reason = "pack_telemetry_out_of_scope"
+    elif "pack_telemetry" in raw:
+        try:
+            block = _PACK_TELEMETRY.validate_python(raw["pack_telemetry"])
+            pack_ids = [pack_id for bank_packs in block.values() for pack_id in bank_packs.packs]
+            if not block.keys() <= {b.id for b in banks} or len(pack_ids) != len(set(pack_ids)):
+                raise ValueError
+            pack_telemetry = block
+        except (ValidationError, ValueError, TypeError):
+            pack_telemetry_reason = "invalid_pack_telemetry"
     evidence, evidence_reason = None, None
     if raw.get("evidence") is not None:
         try:
             parsed_evidence = Evidence.model_validate(raw["evidence"])
-            version = raw.get("api_version")
             if ((not isinstance(version, int) or version < 7)
                     and parsed_evidence.model_fields_set & _V7_EVIDENCE_FIELDS):
                 raise ValueError
@@ -413,4 +480,5 @@ def parse_snapshot_v4(raw: dict[str, object], topology: Topology | None) -> Snap
             writers, writers_reason = (), "invalid_writer"
     return SnapshotV4(owner, authority, holds, devices, devices_reason, tuple(banks), evidence,
                       evidence_reason, exports, export_reason, writers, writers_reason,
-                      flexibility_events, flexibility_events_reason)
+                      flexibility_events, flexibility_events_reason,
+                      pack_telemetry, pack_telemetry_reason)

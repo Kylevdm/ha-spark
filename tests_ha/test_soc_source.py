@@ -8,7 +8,11 @@ import pytest
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import issue_registry as ir
-from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
+from pytest_homeassistant_custom_component.test_util.aiohttp import (
+    AiohttpClientMocker,
+    AiohttpClientMockResponse,
+)
+from yarl import URL as YarlURL
 
 from custom_components.ha_spark import native_power, native_write
 from custom_components.ha_spark.authority_store import FallbackState, HoldRecord
@@ -42,7 +46,7 @@ from tests_ha.test_native_write import command
 from tests_ha.test_ownership import peer_body
 from tests_ha.test_pack_health import report_pack, set_mapping
 from tests_ha.test_pack_trust import BANK, PACK
-from tests_ha.test_polling import URL
+from tests_ha.test_polling import URL, fixture
 
 modbus = modbus_fixture
 
@@ -694,6 +698,122 @@ async def test_pack_led_bank_uses_oldest_live_soc_report(
     site.hass.states.async_set(PACK.soc_entity, "51", {"unit_of_measurement": "%"})
     assert site.soc.bank("bank") == BankTrust(51.75, now, "trusted", "ok")
     assert writes(native_transport) == []
+
+
+def heartbeat_reply(site: SparkCoordinator, now: datetime, version: int) -> dict[str, Any]:
+    return {
+        **peer_body(active="retired", version=version), "session_id": site.entry.data["session_id"],
+        "loop_tick": now.isoformat(),
+    }
+
+
+@pytest.mark.parametrize("site", [{"mapping": TWO_PACKS}], indirect=True)
+async def test_v9_pack_soc_and_v8_downgrade(
+    site: SparkCoordinator, freezer: FrozenDateTimeFactory, aioclient_mock: AiohttpClientMocker,
+) -> None:
+    for minute in range(10):
+        tick(site, freezer, minute, pack=50, other=52)
+    oldest = tick(site, freezer, 10, inv=None, pack=50, other=52)
+    now = oldest + timedelta(seconds=5)
+    freezer.move_to(now)
+    site.hass.states.async_set(PACK.soc_entity, "51", {"unit_of_measurement": "%"})
+
+    async def respond(_method: str, _url: Any, data: Any) -> AiohttpClientMockResponse:
+        if data["api_version"] == 9:
+            return AiohttpClientMockResponse("post", YarlURL(URL), status=409,
+                                            json=fixture("version_refusal_v8"))
+        return AiohttpClientMockResponse("post", YarlURL(URL), json=heartbeat_reply(site, now, 8))
+
+    aioclient_mock.clear_requests()
+    aioclient_mock.post(URL, side_effect=respond)
+    await site.async_refresh()
+    v9, v8 = [call[2] for call in aioclient_mock.mock_calls if call[0] == "POST"]
+    assert (v9["api_version"], v8["api_version"]) == (9, 8)
+    assert v9["banks"][0]["soc"] == {
+        "value": 51.75, "read_at": oldest.isoformat(), "trust": "trusted", "reason": "ok",
+    }
+    assert v9["pack_telemetry"]["bank"]["source"] == "packs"
+    assert v8["banks"][0]["soc"]["trust"] == "untrusted"
+    assert v8["banks"][0]["soc"]["value"] is None
+    assert "pack_telemetry" not in v8
+    assert site.connected and site.counted_api_version == 8
+
+
+async def test_v9_snapshot_sends_disagreement(
+    site: SparkCoordinator, freezer: FrozenDateTimeFactory, aioclient_mock: AiohttpClientMocker,
+) -> None:
+    for minute in range(5):
+        now = tick(site, freezer, minute, pack=53.1)
+    aioclient_mock.clear_requests()
+    aioclient_mock.post(URL, json=heartbeat_reply(site, now, 9))
+    await site.async_refresh()
+    [body] = [call[2] for call in aioclient_mock.mock_calls if call[0] == "POST"]
+    assert body["banks"][0]["soc"] == {
+        "value": None, "read_at": None, "trust": "untrusted", "reason": "disagreement",
+    }
+    block = body["pack_telemetry"]["bank"]
+    assert block["source"] is None and block["reason"] == "disagreement"
+
+
+@pytest.mark.parametrize("site", [{"mapping": TWO_PACKS}], indirect=True)
+async def test_v9_snapshot_projects_live_pack_readings(
+    site: SparkCoordinator, freezer: FrozenDateTimeFactory, aioclient_mock: AiohttpClientMocker,
+) -> None:
+    tick(site, freezer, 0, other=52)
+    now = NOW + timedelta(seconds=61)
+    freezer.move_to(now)
+    battery(site, now, 50)
+    packs(site.hass, 51, current=3)
+    aioclient_mock.clear_requests()
+    aioclient_mock.post(URL, json=heartbeat_reply(site, now, 9))
+    await site.async_refresh()
+    [body] = [call[2] for call in aioclient_mock.mock_calls if call[0] == "POST"]
+    golden = fixture("pack_telemetry_v9")
+    golden["bank"]["packs"]["pack_a"]["read_at"] = now.isoformat()
+    golden["bank"]["packs"]["pack_b"]["read_at"] = NOW.isoformat()
+    assert body["pack_telemetry"] == golden
+    assert site.counted_api_version == 9
+
+
+@pytest.mark.parametrize("gate", ["pending", "addon", "no-authority", "unverified"])
+async def test_v9_snapshot_masks_pack_block_outside_ownership_gate(
+    site: SparkCoordinator, gate: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if gate == "pending":
+        site.ownership.owner = "pending_integration"
+    elif gate == "addon":
+        site.ownership.owner = "addon"
+    elif gate == "unverified":
+        site.ownership.verified = False
+    else:
+        monkeypatch.setattr(type(site.authority), "state", property(lambda self: None))
+    snapshot: dict[str, Any] = {"api_version": 9}
+    with patch.object(site.packs, "banks", wraps=site.packs.banks) as read:
+        site._ownership_snapshot(snapshot)
+    assert read.call_args_list == []
+    assert "pack_telemetry" not in snapshot
+
+
+@pytest.mark.parametrize(("site", "broken"), [
+    ({"mapping": None}, False), ({}, True),
+], indirect=["site"])
+async def test_v9_heartbeat_counts_with_no_pack_block(
+    site: SparkCoordinator, freezer: FrozenDateTimeFactory, aioclient_mock: AiohttpClientMocker,
+    broken: bool,
+) -> None:
+    now = tick(site, freezer, 0)
+    aioclient_mock.clear_requests()
+    aioclient_mock.post(URL, json=heartbeat_reply(site, now, 9))
+    if broken:
+        with patch.object(site, "_pack_telemetry_snapshot", side_effect=ValueError) as build:
+            await site.async_refresh()
+        assert build.called
+    else:
+        await site.async_refresh()
+    [body] = [call[2] for call in aioclient_mock.mock_calls if call[0] == "POST"]
+    assert "pack_telemetry" not in body
+    assert body["banks"][0]["soc"]["trust"] == "trusted"
+    assert site.counted_api_version == 9
 
 
 async def test_missed_minute_tick_ends_the_pack_lead(
