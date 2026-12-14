@@ -52,6 +52,10 @@
       "title": "Pack telemetry mapping is invalid",
       "description": "Pack telemetry is off because the mapping is invalid or its battery bank was removed. Open Pack telemetry in the integration options to map the packs again or clear the mapping."
     },
+    "pack_disagreement": {
+      "title": "Battery packs and inverter disagree on charge",
+      "description": "For bank {bank}, the inverter's state of charge and the battery packs' average have differed by more than 3 points for 5 minutes. Charging and discharging that depend on state of charge are paused for this bank until both agree again for the recovery period. Check the pack mapping and the inverter's battery readings."
+    },
     "pack_untrusted": {
       "title": "Battery pack {pack} has been untrusted for 15 minutes",
       "description": "Check the pack's link, mapped entities, units and SoC report times. This repair clears when the pack is trusted again."
