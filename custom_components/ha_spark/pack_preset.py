@@ -14,8 +14,12 @@ _PACK_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
 def unmapped_packs(hass: HomeAssistant, mapping: PackTelemetry | None) -> list[str]:
-    """The preset checklist excludes packs already mapped and the bridge device."""
-    mapped = {p.id for b in mapping.banks for p in b.packs} if mapping is not None else set()
+    """The preset checklist excludes packs already mapped and the bridge device.
+
+    A pack is mapped when its own SoC entity is mapped: pack ids never carry the serial.
+    """
+    mapped = {p.soc_entity for b in mapping.banks for p in b.packs} if mapping else set()
+    entities = er.async_get(hass)
     registry = dr.async_get(hass)
     return sorted({
         serial for entry in hass.config_entries.async_entries("mqtt")
@@ -23,18 +27,33 @@ def unmapped_packs(hass: HomeAssistant, mapping: PackTelemetry | None) -> list[s
         for domain, identifier in device.identifiers
         if domain == "mqtt" and identifier.startswith(_PREFIX)
         and (serial := identifier.removeprefix(_PREFIX)) != "bridge"
-        and _PACK_ID.fullmatch(serial) and serial not in mapped
+        and _PACK_ID.fullmatch(serial)
+        and entities.async_get_entity_id(
+            "sensor", "mqtt", f"{_PREFIX}{serial}_reported_soc") not in mapped
     })
+
+
+def free_pack_ids(mapping: PackTelemetry | None, count: int) -> list[str]:
+    """The first `count` ids `pack_1`, `pack_2`, ... that no mapped pack uses."""
+    used = {p.id for b in mapping.banks for p in b.packs} if mapping else set()
+    ids: list[str] = []
+    index = 1
+    while len(ids) < count:
+        if (candidate := f"pack_{index}") not in used:
+            ids.append(candidate)
+        index += 1
+    return ids
 
 
 def checklist(packs: list[str]) -> dict[str, str]:
     return {"packs": ", ".join(f"`{pack}`" for pack in packs)}
 
 
-def pack_suggestions(hass: HomeAssistant, serial: str) -> dict[str, Any]:
+def pack_suggestions(hass: HomeAssistant, serial: str, pack_id: str) -> dict[str, Any]:
+    """One pack's suggested mapping. The serial only finds entities; it is never the id."""
     registry = er.async_get(hass)
     prefix = f"{_PREFIX}{serial}_"
-    suggested: dict[str, Any] = {"id": serial, "max_age_s": 60, "current_sign": "charge_positive"}
+    suggested: dict[str, Any] = {"id": pack_id, "max_age_s": 60, "current_sign": "charge_positive"}
     for field, name in (
         ("soc_entity", "reported_soc"), ("voltage_entity", "voltage"),
         ("current_entity", "current"), ("max_cell_entity", "max_cell_voltage"),

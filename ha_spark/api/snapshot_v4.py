@@ -158,6 +158,7 @@ class BankPackTelemetry(FrozenModel):
     """The source in use and the mapped battery packs for one bank."""
 
     source: Literal["packs", "inverter"] | None
+    trust: Literal["trusted", "untrusted", "recovering"]
     reason: SocReason
     packs: dict[SafeId, PackTelemetry] = Field(max_length=16)
 

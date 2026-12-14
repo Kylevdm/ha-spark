@@ -113,6 +113,8 @@ async def test_preset_prefills_renamed_entities_but_owner_confirms_capacity(
     assert result["description_placeholders"] == {"packs": "`OtherPack`, `SampleA`"}
     configure = hass.config_entries.options.async_configure
     result = await configure(flow_id, {"bank_id": "bank", "packs": ["SampleA"]})
+    # The serial never becomes the pack's id or display name (#968 batch review B).
+    assert result["description_placeholders"] == {"pack": "`pack_1`"}
     schema = result["data_schema"]
     assert schema is not None
     suggested = {field.schema: field.description["suggested_value"]
@@ -127,7 +129,67 @@ async def test_preset_prefills_renamed_entities_but_owner_confirms_capacity(
     assert (await configure(flow_id, suggested))["type"] is FlowResultType.CREATE_ENTRY
     bank = entry.options["pack_telemetry"]["banks"][0]
     assert bank == {"bank_id": "bank", **suggested,
-                    "packs": [{**mapped, "id": "SampleA", "capacity_ah": 110}]}
+                    "packs": [{**mapped, "id": "pack_1", "capacity_ah": 110}]}
+    assert "SampleA" not in str(entry.options["pack_telemetry"])
+
+
+async def test_preset_defaults_to_stable_pack_ids_not_the_serial(
+    hass: HomeAssistant,
+) -> None:
+    """Batch review of #968 (B): preset ids run pack_1, pack_2… in the checklist's order."""
+    bms_device(hass, "SerialZ")
+    bms_device(hass, "SerialA")
+    entry = entry_for(hass, topology=native_topology())
+    flow_id = (await hass.config_entries.options.async_init(entry.entry_id))["flow_id"]
+    await choose(hass, flow_id, "pack_telemetry")
+    result = await choose(hass, flow_id, "pack_preset")
+    assert result["description_placeholders"] == {"packs": "`SerialA`, `SerialZ`"}
+    configure = hass.config_entries.options.async_configure
+    # The selection order never decides the ids; the checklist's stable order does.
+    result = await configure(flow_id, {"bank_id": "bank", "packs": ["SerialZ", "SerialA"]})
+    assert result["description_placeholders"] == {"pack": "`pack_1`"}
+    for index in (1, 2):
+        assert result["step_id"] == "pack_item"
+        result = await configure(flow_id, {
+            "soc_entity": f"sensor.example_pack{index}_soc",
+            "voltage_entity": f"sensor.example_pack{index}_voltage",
+            "current_entity": f"sensor.example_pack{index}_current",
+            "current_sign": "charge_positive",
+            "capacity_ah": 100,
+            "max_age_s": 300,
+        })
+    assert result["step_id"] == "pack_bank"
+    result = await configure(flow_id, {})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    saved = entry.options["pack_telemetry"]["banks"][0]
+    assert [pack["id"] for pack in saved["packs"]] == ["pack_1", "pack_2"]
+    assert "SerialA" not in str(entry.options["pack_telemetry"])
+    assert "SerialZ" not in str(entry.options["pack_telemetry"])
+
+
+async def test_manual_pack_form_leaves_freshness_at_its_300_second_default(
+    hass: HomeAssistant,
+) -> None:
+    """Batch review of #968 (D4): a hand-mapped pack starts at the 300 s freshness default."""
+    entry = entry_for(hass, topology=native_topology())
+    flow_id = (await hass.config_entries.options.async_init(entry.entry_id))["flow_id"]
+    await choose(hass, flow_id, "pack_telemetry")
+    await choose(hass, flow_id, "pack_manual")
+    configure = hass.config_entries.options.async_configure
+    result = await configure(flow_id, {"bank_id": "bank"})
+    schema = result["data_schema"]
+    assert schema is not None
+    suggested = {field.schema: field.description["suggested_value"]
+                 for field in schema.schema if field.description}
+    assert suggested["max_age_s"] == 300
+    # The owner leaves the limit as shown; the saved mapping keeps the 300 s default.
+    pack = PACK.model_dump(mode="json", exclude_none=True)
+    result = await configure(flow_id, {**pack, "max_age_s": 300})
+    assert result["step_id"] == "pack_bank"
+    result = await configure(flow_id, {})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    saved = entry.options["pack_telemetry"]["banks"][0]["packs"][0]
+    assert saved["max_age_s"] == 300
 
 
 async def test_pack_options_translations(hass: HomeAssistant) -> None:

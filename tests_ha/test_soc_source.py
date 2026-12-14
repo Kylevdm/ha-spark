@@ -202,6 +202,19 @@ async def test_pack_streak_counts_ticks_not_new_reports(
     assert writes(native_transport) == []
 
 
+async def test_a_flapping_pack_never_leads_or_latches(
+    site: SparkCoordinator, freezer: FrozenDateTimeFactory, native_transport: FakeSolisDevice,
+) -> None:
+    """Batch review of #968 (D1): alternating trust can never build the lead streak."""
+    for minute in range(20):
+        now = tick(site, freezer, minute, pack=51 if minute % 2 == 0 else None)
+        assert site.soc.source_in_use("bank") == "inverter"
+        assert site.soc.bank("bank") == BankTrust(50, now, "trusted", "ok")
+        assert not site.soc.disagreement("bank")
+        assert not site.soc.fallback_requested
+    assert writes(native_transport) == []
+
+
 @pytest.mark.parametrize("site", [{"mapping": TWO_PACKS,
                                   "policy": {"soc_failure_threshold": 100}}], indirect=True)
 async def test_disagreement_uses_plain_mean_and_latches_until_both_recover(
@@ -445,6 +458,38 @@ async def test_reload_discards_pack_history_but_not_durable_fallback(
         assert not reloaded.soc.recovery_ready
     else:
         assert reloaded.soc.trusted("bank")
+    assert writes(native_transport) == []
+
+
+async def test_changing_the_pack_mapping_restarts_the_lead_wait(
+    site: SparkCoordinator, freezer: FrozenDateTimeFactory, aioclient_mock: AiohttpClientMocker,
+    native_transport: FakeSolisDevice,
+) -> None:
+    """Batch review of #968 (D5): any mapping change makes the inverter lead until a new streak."""
+    for minute in range(10):
+        tick(site, freezer, minute)
+    assert site.soc.source_in_use("bank") == "packs"
+    now = datetime.now(UTC)
+    aioclient_mock.clear_requests()
+    peer = peer_body(active="retired")
+    peer["legacy_overlay"] = {"inv1": False}
+    aioclient_mock.post(URL, json={**peer, "session_id": site.entry.data["session_id"],
+                                  "loop_tick": now.isoformat()})
+    await set_mapping(site.hass, site.entry, BANK.model_copy(update={"packs": (
+        PACK.model_copy(update={"max_age_s": 90}),
+    )}))
+    reloaded: SparkCoordinator = site.entry.runtime_data
+    assert reloaded is not site
+    settled(reloaded.native)
+    # The reload's own observation at the reload minute is the new streak's first
+    # tick, so the inverter leads for the remaining nine ticks of the wait.
+    for minute in range(10, 18):
+        now = tick(reloaded, freezer, minute)
+        assert reloaded.soc.source_in_use("bank") == "inverter"
+        assert reloaded.soc.bank("bank") == BankTrust(50, now, "trusted", "ok")
+    now = tick(reloaded, freezer, 18)
+    assert reloaded.soc.source_in_use("bank") == "packs"
+    assert reloaded.soc.bank("bank") == BankTrust(51, now, "trusted", "ok")
     assert writes(native_transport) == []
 
 
@@ -754,6 +799,46 @@ async def test_v9_snapshot_sends_disagreement(
     }
     block = body["pack_telemetry"]["bank"]
     assert block["source"] is None and block["reason"] == "disagreement"
+
+
+async def test_v9_pack_block_carries_the_recovering_bank_trust(
+    site: SparkCoordinator, freezer: FrozenDateTimeFactory, aioclient_mock: AiohttpClientMocker,
+    native_transport: FakeSolisDevice,
+) -> None:
+    """Batch review of #968 (A): a pack-led bank in soc_integrity recovery says so on the wire."""
+    state = site.authority.state
+    assert state is not None
+    assert await site.authority.async_save(state.model_copy(update={"fallback": FallbackState(
+        active=True, causes=("soc_integrity",), entered_at=NOW,
+    )}))
+    for minute in range(10):
+        now = tick(site, freezer, minute)
+    assert site.soc.source_in_use("bank") == "packs"
+    assert site.soc.bank("bank").trust == "recovering"
+    aioclient_mock.clear_requests()
+    aioclient_mock.post(URL, json=heartbeat_reply(site, now, 9))
+    await site.async_refresh()
+    [body] = [call[2] for call in aioclient_mock.mock_calls if call[0] == "POST"]
+    block = body["pack_telemetry"]["bank"]
+    assert (block["source"], block["trust"], block["reason"]) == ("packs", "recovering", "ok")
+    assert body["banks"][0]["soc"]["trust"] == "recovering"
+    assert writes(native_transport) == []
+
+
+async def test_v8_snapshot_keeps_the_inverter_while_packs_lead_and_it_is_healthy(
+    site: SparkCoordinator, freezer: FrozenDateTimeFactory, native_transport: FakeSolisDevice,
+) -> None:
+    """Batch review of #968 (D3): below v9 a healthy inverter stays the peer's own trusted value."""
+    for minute in range(11):
+        now = tick(site, freezer, minute)
+    assert site.soc.source_in_use("bank") == "packs"
+    assert site.soc.bank("bank").value == 51
+    v8 = site.soc.snapshot(8)[0]["soc"]
+    assert v8 == {"value": 50, "read_at": now.isoformat(), "trust": "trusted", "reason": "ok"}
+    v9 = site.soc.snapshot(9)[0]["soc"]
+    assert isinstance(v9, dict)
+    assert (v9["value"], v9["trust"], v9["reason"]) == (51, "trusted", "ok")
+    assert writes(native_transport) == []
 
 
 @pytest.mark.parametrize("site", [{"mapping": TWO_PACKS}], indirect=True)

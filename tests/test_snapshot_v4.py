@@ -52,6 +52,17 @@ def test_invalid_pack_reading_drops_only_the_block(facts, key, value):
     assert_dropped(raw, topology)
 
 
+@pytest.mark.parametrize("trust", ["bogus", "Trusted", True, 1, None, "missing"])
+def test_invalid_bank_trust_drops_only_the_block(facts, trust):
+    """Batch review of #968 (A): the v9 bank entry must carry a usable trust."""
+    raw, topology = facts
+    if trust == "missing":
+        del raw["pack_telemetry"]["bank"]["trust"]
+    else:
+        raw["pack_telemetry"]["bank"]["trust"] = trust
+    assert_dropped(raw, topology)
+
+
 @pytest.mark.parametrize("case", [
     "foreign_bank", "duplicate_pack", "too_many_packs", "too_many_banks", "not_dict", "null",
 ])

@@ -6,8 +6,13 @@ import pytest
 from homeassistant.core import State
 
 from custom_components.ha_spark.pack_options import BankPacks, PackMap, validate_pack_telemetry
-from custom_components.ha_spark.pack_trust import PackJudgement, bank_evidence, judge_pack
-from custom_components.ha_spark.soc_trust import Policy
+from custom_components.ha_spark.pack_trust import (
+    BankPackEvidence,
+    PackJudgement,
+    bank_evidence,
+    judge_pack,
+)
+from custom_components.ha_spark.soc_trust import PackSocMonitor, Policy
 from custom_components.ha_spark.topology import Topology
 from tests_ha.test_topology_flow import STORED_TOPOLOGY
 
@@ -109,6 +114,57 @@ def test_bank_requires_every_pack_and_uses_weighted_soc_and_signed_current() -> 
     assert view.packs[1].reason == "report_time_future"
     assert not view.trusted
     assert (view.weighted_soc, view.mean_soc, view.current_a, view.read_at) == (None,) * 4
+
+
+def test_opposing_pack_currents_leave_no_bank_flow_for_the_jump_check() -> None:
+    """Batch review of #968 (D2): packs charging each other are no bank flow, so a jump fails.
+
+    Two packs at +50 A and -50 A give a bank current of zero: the D5 check moves no Ah,
+    and a 2.99-point jump is implausible. The same jump on one pack really charging at
+    50 A into 50 Ah is explained by its flow, so the check still works when it is real.
+    """
+    charging = PackMap(id="pack_a", soc_entity="sensor.a_soc", voltage_entity="sensor.a_voltage",
+                       current_entity="sensor.a_current", capacity_ah=50, max_age_s=60)
+    discharging = PackMap(id="pack_b", soc_entity="sensor.b_soc",
+                           voltage_entity="sensor.b_voltage", current_entity="sensor.b_current",
+                           current_sign="discharge_positive", capacity_ah=50, max_age_s=60)
+    bank = BankPacks(bank_id="bank", packs=(charging, discharging))
+    states = reports(charging) | reports(discharging)
+    states[charging.current_entity] = sample(charging.current_entity, "50", "A")
+    states[discharging.current_entity] = sample(discharging.current_entity, "50", "A")
+
+    def evidence(now: datetime, soc: str, *, age: int = 0) -> BankPackEvidence:
+        moved = {
+            pack.soc_entity: sample(pack.soc_entity, soc, "%", age=age)
+            for pack in bank.packs
+        }
+        judged = [judge_pack(p, bank, (states | moved).get, now, Policy(), seen=True)
+                  for p in bank.packs]
+        return bank_evidence(bank, judged)
+
+    first = evidence(NOW, "50")
+    assert first.current_a == 0.0 and first.weighted_soc == 50
+    monitor = PackSocMonitor(Policy())
+    assert monitor.observe(first, NOW).reason == "ok"
+    later = NOW + timedelta(minutes=1)
+    jump = evidence(later, "52.99", age=-60)
+    verdict = monitor.observe(jump, later)
+    assert (verdict.trust, verdict.reason, verdict.value) == (
+        "untrusted", "implausible", 52.99)
+
+    solo = BankPacks(bank_id="bank", packs=(charging,))
+    solo_states = reports(charging)
+    solo_states[charging.current_entity] = sample(charging.current_entity, "50", "A")
+
+    def solo_evidence(now: datetime, soc: str, *, age: int = 0) -> BankPackEvidence:
+        moved = {charging.soc_entity: sample(charging.soc_entity, soc, "%", age=age)}
+        judged = [judge_pack(charging, solo, (solo_states | moved).get, now, Policy(), seen=True)]
+        return bank_evidence(solo, judged)
+
+    solo_monitor = PackSocMonitor(Policy())
+    assert solo_monitor.observe(solo_evidence(NOW, "50"), NOW).reason == "ok"
+    charged = solo_monitor.observe(solo_evidence(later, "52.99", age=-60), later)
+    assert (charged.trust, charged.value) == ("trusted", 52.99)
 
 
 @pytest.mark.parametrize("report_at", [None, NOW.replace(tzinfo=None)])

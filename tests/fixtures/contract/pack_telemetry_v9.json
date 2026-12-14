@@ -1,6 +1,7 @@
 {
   "bank": {
     "source": "inverter",
+    "trust": "trusted",
     "reason": "ok",
     "packs": {
       "pack_a": {

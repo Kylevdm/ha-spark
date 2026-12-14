@@ -355,9 +355,11 @@ class SparkCoordinator(CommandDispatch, ExportSupervisor, DataUpdateCoordinator[
                     "min_cell_v": reading.min_cell_v if reading is not None else None,
                     "capacity_ah": pack.capacity_ah,
                 }
+            bank_view = self.soc.bank(bank_id)
             block[bank_id] = {
                 "source": self.soc.source_in_use(bank_id),
-                "reason": self.soc.bank(bank_id).reason,
+                "trust": bank_view.trust,
+                "reason": bank_view.reason,
                 "packs": packs,
             }
         return block

@@ -577,7 +577,7 @@ def test_max_v9_pack_snapshot_and_heartbeat_body_limit(client, state):
     body = fixture("site_snapshot_v4_max") | {"api_version": 9}
     template = fixture("pack_telemetry_v9")["bank"]["packs"]["pack_a"]
     body["pack_telemetry"] = {
-        bank["id"]: {"source": "packs", "reason": "ok", "packs": {
+        bank["id"]: {"source": "packs", "trust": "trusted", "reason": "ok", "packs": {
             f"p{i:02d}_{j:02d}_".ljust(64, "x"): template for j in range(16)
         }} for i, bank in enumerate(body["banks"])
     }
