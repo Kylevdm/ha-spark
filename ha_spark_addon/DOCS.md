@@ -154,7 +154,11 @@ own action is marked **Paused**.
 Below them, Home shows the battery's SoC when it is trusted, or the reason it
 isn't; the plan's figures are hidden while it isn't trusted. It also shows the
 integration link (integration-owned sites) and any read-only device with its
-reason.
+reason. On integration-owned sites with [pack telemetry](#pack-telemetry) mapped,
+Home names the SoC source in use and lists each battery pack with its trust, SoC,
+current and cell voltages; an untrusted pack shows its reason and how old its
+last report is. Pack rows appear only while the integration link is connected,
+like the native SoC figure.
 
 **Battery savings** shows this week (from Monday), this month and since the ledger began,
 with coverage and any estimated Axle earnings. Do not add the Free sessions figure to it.
@@ -335,7 +339,10 @@ See [Integration and ingress connections](#integration-and-ingress-connections) 
 Native inverter devices also expose PV, meter, consumption and battery telemetry, inverter
 clock and grid-charge permission. The gateway exposes connectivity, ownership claim and caching.
 A bank with one native SoC source exposes **SoC** and **SoC trust**: Trusted, Untrusted or
-Recovering. **Charge current**, **Discharge current**, **Slot 1 charge start/end**, **Slot 1
+Recovering. **SoC** always shows the inverter's own reading, so its history keeps its meaning;
+with [pack telemetry](#pack-telemetry) mapped, **SoC trust** gains a `source` attribute
+(`packs` or `inverter`, empty while no source is trusted) and its reason can be `disagreement`.
+**Charge current**, **Discharge current**, **Slot 1 charge start/end**, **Slot 1
 discharge start/end** and **Power switch** follow the
 [owner edit rules](#owner-services-and-temporary-manual-control).
 Use matching start and end times of `00:00` to disable a schedule half; otherwise use different
@@ -486,7 +493,9 @@ restart, normal native planning and automatic fallback wait for a two-minute gra
 reconciliation.
 
 **Options → Native SoC trust policy** applies to successful inverter reads, not the add-on's HA
-entity mappings. Saving restarts recovery progress.
+entity mappings. Saving restarts recovery progress. `soc_max_report_age_minutes` also caps the
+freshness limit of every mapped [pack telemetry](#pack-telemetry) pack, on save and at read
+time, so a pack is never trusted on an older report than the inverter would be.
 
 | Setting | Default | What it does |
 |---|---|---|
@@ -497,6 +506,50 @@ entity mappings. Saving restarts recovery progress.
 Native SoC is checked against battery energy flow with a two-percentage-point margin. A bad read
 may retain the last good value until it ages out; lost device validation fails immediately.
 See [SoC integrity and fallback](#soc-integrity-and-fallback) for triggers and recovery.
+
+#### Pack telemetry
+
+**Options → Pack telemetry** maps the battery's packs as a second SoC source, on
+integration-owned sites only. It is offered when the topology has a native inverter and saves
+on its own, without changing the site topology or its revision. Add-on-owned sites and banks
+with no mapped packs behave exactly as before.
+
+- **bms-flux preset** lists the bms-flux packs Home Assistant reports but ha-spark hasn't
+  mapped. Select the packs that belong to each battery bank, review the suggested entities and
+  enter each pack's full capacity. The preset needs bms-flux's reported SoC sensor to have
+  `force_update` on (bms-flux 0.1.3 or later): without it a resting pack's report time stops
+  advancing, the pack goes stale and the inverter leads, as before.
+- **Add or edit a pack manually** maps any BMS reader: an id, SoC (%), voltage (V) and current
+  (A) entities, the current's sign convention, full capacity in Ah (over 0 and at most 2000),
+  a per-pack SoC freshness limit (10 to 86400 seconds; the preset proposes 60) and, optionally,
+  highest and lowest cell voltage entities, a link entity with its good value, and problem
+  entities. Without the cell voltages the cell checks planned for 0.52.0 can't run. An entity
+  mapped twice, or a pack in two banks, fails validation. At the bank level, an optional bus
+  problem entity and finding entities can be mapped.
+- **Clear the mapping** removes every pack. Any change to the mapping restarts the packs'
+  recovery wait below.
+
+A pack is trusted when its SoC report is fresh within the lesser of its own limit and
+`soc_max_report_age_minutes`, its link (when mapped) is good, the bank's bus reports no problem,
+and every mapped reading is numeric and sane. The bank uses the packs' capacity-weighted mean
+SoC once every mapped pack has been trusted at each minute tick for `soc_recovery_minutes`
+without a gap; until then it uses the trusted inverter, and if neither qualifies the bank's SoC
+is untrusted and today's rules apply. If both sources are trusted and the inverter differs from
+the packs' plain mean by more than 3 points for 5 minutes, the bank is untrusted with reason
+`disagreement` until both agree again for `soc_recovery_minutes`. See
+[ADR-0018](../docs/adr/0018-pack-telemetry-as-a-soc-source.md) for the plausibility check,
+source choice and fallback counting.
+
+Pack telemetry doesn't make the inverter's link better: while that link is down, writes to the
+inverter still fail. Once both halves run 0.51.0 (API version 9), the add-on plans on the SoC
+source in use, which can read up to about 1 point above the inverter's rounded-down figure, so
+plans may buy slightly less; an older add-on keeps planning on the inverter's SoC.
+
+Home Assistant raises a repair when a mapped pack has been untrusted for 15 minutes, when the
+sources disagree (cleared with the disagreement), when bms-flux publishes a pack that isn't
+mapped (its fix opens the pack checklist), when the mapping is invalid or names a bank that no
+longer exists (cleared when it validates), and when a mapped problem entity reports a finding
+(held until a fresh `off`; it doesn't block pack trust) or is unavailable.
 
 #### Native protection evidence
 
@@ -1161,7 +1214,10 @@ verify any seeded defaults before requesting control.
 current. It doesn't depend on SoC, but holds and the supply guard still take precedence.
 On add-on-owned sites, sustained failed SoC checks start the configured Solis fallback below.
 On integration-owned sites, `soc_integrity` (untrusted SoC) or `addon_liveness` (lost add-on
-contact) starts the [native fallback schedule](#native-fallback-schedule).
+contact) starts the [native fallback schedule](#native-fallback-schedule). With
+[pack telemetry](#pack-telemetry) mapped, `soc_integrity` counts minutes in which a bank has no
+trusted SoC source in use, so a failure in a source that isn't in use never counts, and a change
+of source restarts the recovery wait.
 Native entry cancels supervision and tries verified export cleanup first; a failed clear still
 needs retrying. Contact must hold for five minutes to clear the liveness cause. Native fallback
 writes back off for five minutes after three failures.

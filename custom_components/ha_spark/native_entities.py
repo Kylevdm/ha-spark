@@ -229,8 +229,9 @@ class BankSocTrust(BankEntity):
         return True
 
     @property
-    def extra_state_attributes(self) -> dict[str, str]:
-        return {"reason": self.coordinator.soc.bank(self.bank_id).reason}
+    def extra_state_attributes(self) -> dict[str, str | None]:
+        return {"reason": self.coordinator.soc.bank(self.bank_id).reason,
+                "source": self.coordinator.soc.source_in_use(self.bank_id)}
 
 
 def native_sensors(coordinator: SparkCoordinator) -> list[SensorEntity]:

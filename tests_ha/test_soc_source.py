@@ -19,6 +19,7 @@ from custom_components.ha_spark.authority_store import FallbackState, HoldRecord
 from custom_components.ha_spark.commands import IntentResult
 from custom_components.ha_spark.const import DOMAIN
 from custom_components.ha_spark.coordinator import SparkCoordinator
+from custom_components.ha_spark.native_entities import BankSoC, BankSocTrust
 from custom_components.ha_spark.native_hold import hold_device
 from custom_components.ha_spark.pack_options import BankPacks
 from custom_components.ha_spark.soc_trust import BankTrust
@@ -852,3 +853,56 @@ async def test_inverter_monitor_clock_never_vetoes_bank_recovery(
     assert site.soc.monitors["bank"].view.trust == "trusted"
     assert not site.soc.monitors["bank"].fallback_requested
     assert site.soc.bank("bank").trust == "recovering"
+
+
+# --- display (#974): the bank sensors stay the inverter.s and name the source in use ----------
+
+
+async def test_bank_soc_sensor_keeps_the_inverter_figure_while_packs_lead(
+    site: SparkCoordinator, freezer: FrozenDateTimeFactory, native_transport: FakeSolisDevice,
+) -> None:
+    soc_sensor = BankSoC(site, "bank")
+    trust_sensor = BankSocTrust(site, "bank")
+    for minute in range(10):
+        now = tick(site, freezer, minute)
+        # The sensor decodes the inverter's register; only the bank view carries the packs.
+        assert soc_sensor.native_value == 50
+        assert trust_sensor.extra_state_attributes == (
+            {"reason": "ok", "source": "packs"} if minute == 9
+            else {"reason": "ok", "source": "inverter"})
+    now = tick(site, freezer, 10)
+    assert site.soc.bank("bank") == BankTrust(51, now, "trusted", "ok")
+    assert soc_sensor.native_value == 50
+    assert trust_sensor.native_value == "trusted"
+    assert trust_sensor.extra_state_attributes == {"reason": "ok", "source": "packs"}
+    assert writes(native_transport) == []
+
+
+async def test_trust_sensor_names_no_source_while_disagreement_latches(
+    site: SparkCoordinator, freezer: FrozenDateTimeFactory, native_transport: FakeSolisDevice,
+) -> None:
+    trust_sensor = BankSocTrust(site, "bank")
+    for minute in range(5):
+        tick(site, freezer, minute, pack=53.1)
+    tick(site, freezer, 5, pack=53.1)
+    assert site.soc.bank("bank").reason == "disagreement"
+    assert trust_sensor.native_value == "untrusted"
+    assert trust_sensor.extra_state_attributes == {"reason": "disagreement", "source": None}
+    assert writes(native_transport) == []
+
+
+@pytest.mark.parametrize("gate", ["unverified", "no-authority"])
+async def test_trust_sensor_source_is_masked_when_the_soc_gate_closes(
+    site: SparkCoordinator, freezer: FrozenDateTimeFactory, native_transport: FakeSolisDevice,
+    gate: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for minute in range(10):
+        tick(site, freezer, minute)
+    sensor = BankSocTrust(site, "bank")
+    assert sensor.extra_state_attributes == {"reason": "ok", "source": "packs"}
+    if gate == "unverified":
+        site.ownership.verified = False
+    else:
+        monkeypatch.setattr(type(site.authority), "state", property(lambda self: None))
+    assert sensor.extra_state_attributes == {"reason": "unavailable", "source": None}
+    assert writes(native_transport) == []

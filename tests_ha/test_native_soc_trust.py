@@ -68,7 +68,7 @@ async def test_native_soc_snapshot_preconditions_live_fences_and_no_writes(
     assert set(c.soc.snapshot()[0]["soc"]) == set(reference)
     sensor = BankSocTrust(c, bank_id)
     assert sensor.native_value == "trusted"
-    assert sensor.extra_state_attributes == {"reason": "ok"}
+    assert sensor.extra_state_attributes == {"reason": "ok", "source": "inverter"}
     registry = er.async_get(hass)
     assert sensor.unique_id is not None
     entity_id = registry.async_get_entity_id("sensor", DOMAIN, sensor.unique_id)
