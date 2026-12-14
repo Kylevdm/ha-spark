@@ -140,7 +140,7 @@ UNTRUSTED_PACK = PackTelemetry(
 def pack_block() -> BankPackTelemetry:
     """The inverter leads while the packs wait: one trusted, one stale pack."""
     return BankPackTelemetry(
-        source="inverter", reason="ok",
+        source="inverter", trust="trusted", reason="ok",
         packs={"pack_a": trusted_pack(31.0), "pack_b": UNTRUSTED_PACK},
     )
 
@@ -401,7 +401,7 @@ def test_pack_rows_show_the_source_and_each_packs_own_readings(tmp_path: Path) -
 
 def test_payload_names_the_packs_once_they_lead(tmp_path: Path) -> None:
     block = BankPackTelemetry(
-        source="packs", reason="ok",
+        source="packs", trust="trusted", reason="ok",
         packs={"pack_a": trusted_pack(31.0), "pack_b": trusted_pack(33.0, 300.0)},
     )
     payload = get_status(pack_state(tmp_path, block=block))
@@ -410,11 +410,19 @@ def test_payload_names_the_packs_once_they_lead(tmp_path: Path) -> None:
     assert bank["reason"] is None
 
 
+def test_a_recovering_bank_names_no_source_and_keeps_its_trust(tmp_path: Path) -> None:
+    """Batch review of #968 (A): a recovering bank rides its trust through to Home."""
+    block = pack_block().model_copy(update={"source": "packs", "trust": "recovering"})
+    payload = get_status(pack_state(tmp_path, block=block))
+    bank = payload["link"]["pack_telemetry"]["bank"]
+    assert (bank["source"], bank["trust"], bank["reason"]) == ("packs", "recovering", None)
+
+
 def test_a_trusted_pack_still_shows_while_the_bank_soc_is_untrusted(
     tmp_path: Path,
 ) -> None:
     state = pack_state(tmp_path, block=pack_block().model_copy(update={
-        "source": None, "reason": "disagreement",
+        "source": None, "trust": "untrusted", "reason": "disagreement",
     }))
     link = state.integration_link
     reading = link.v4.banks[0].soc

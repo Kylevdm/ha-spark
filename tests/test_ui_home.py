@@ -26,8 +26,8 @@ SAVINGS_SCENARIOS = (
     *MISSING_SENSOR_NAMES,
 )
 HOME_SCENARIOS = (
-    "base", "native", "home-packs", "home-unreachable", "home-untrusted", "home-fallback",
-    "home-unknown", "home-noplan", *SAVINGS_SCENARIOS,
+    "base", "native", "home-packs", "home-packs-recovering", "home-unreachable",
+    "home-untrusted", "home-fallback", "home-unknown", "home-noplan", *SAVINGS_SCENARIOS,
 )
 
 
@@ -122,6 +122,13 @@ def test_home_renders_each_scenario(
                     "last report 1 min ago.") in soc
             # Pack reason codes never render raw.
             assert "report_time_future" not in soc and "no_reading" not in soc
+        elif scenario == "home-packs-recovering":
+            assert NOTHING_APPLIED not in main.inner_text()
+            # A recovering bank never says planning uses a source; it waits.
+            assert "Planning uses" not in soc
+            assert "Recovering — planning waits for the SoC to stay trusted." in soc
+            assert ("pack_a — Trusted: 31%, 3 A, cells 3.2–3.3 V." in soc
+                    and "pack_b — Untrusted: the pack's report is stale" in soc)
         elif scenario == "home-unreachable":
             assert NOTHING_APPLIED in main.inner_text()
             assert main.inner_text().count(MASKED) == 1

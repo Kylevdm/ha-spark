@@ -393,8 +393,13 @@ class HaSparkOptionsFlow(OptionsFlowWithReload):
                 self._pack_bank_id = bank
                 self._pack_edit_id = None
                 self._pack_is_preset = True
-                self._pack_forms = [pack_preset.pack_suggestions(self.hass, pack)
-                                    for pack in packs if pack in selected]
+                chosen = [pack for pack in packs if pack in selected]
+                self._pack_forms = [
+                    pack_preset.pack_suggestions(self.hass, serial, pack_id)
+                    for serial, pack_id in zip(
+                        chosen, pack_preset.free_pack_ids(self._pack_mapping(), len(chosen)),
+                        strict=True)
+                ]
                 self._pack_items = []
                 return await self.async_step_pack_item()
             errors["base"] = "invalid_pack_mapping"
@@ -447,9 +452,10 @@ class HaSparkOptionsFlow(OptionsFlowWithReload):
         """Validate each pack before staging it, including its owner-entered capacity."""
         errors: dict[str, str] = {}
         suggested = self._pack_forms[len(self._pack_items)]
-        serial = suggested.get("id") if self._pack_is_preset else None
+        preset_id = suggested.get("id") if self._pack_is_preset else None
         if user_input is not None:
-            suggested = {**user_input, "id": serial} if serial is not None else user_input
+            suggested = ({**user_input, "id": preset_id} if preset_id is not None
+                         else user_input)
             try:
                 pack = PackMap.model_validate(_clean_item(PackMap, suggested))
                 existing = [p for b in self._pack_mapping().banks for p in b.packs
@@ -466,7 +472,7 @@ class HaSparkOptionsFlow(OptionsFlowWithReload):
                     return await self.async_step_pack_item()
             except ValidationError:
                 errors["base"] = "invalid_pack_mapping"
-        fields: dict[Any, Any] = {probatio.Required("id"): _TEXT} if serial is None else {}
+        fields: dict[Any, Any] = {probatio.Required("id"): _TEXT} if preset_id is None else {}
         fields.update({
             probatio.Required("soc_entity"): _ENTITY,
             probatio.Required("voltage_entity"): _ENTITY,
@@ -482,7 +488,7 @@ class HaSparkOptionsFlow(OptionsFlowWithReload):
         })
         return self.async_show_form(
             step_id="pack_item", errors=errors,
-            description_placeholders={"pack": f"`{serial}`" if serial is not None else ""},
+            description_placeholders={"pack": f"`{preset_id}`" if preset_id is not None else ""},
             data_schema=self.add_suggested_values_to_schema(probatio.Schema(fields), suggested),
         )
 

@@ -60,6 +60,7 @@ export const HOME_TEXT = {
     socHiddenUntilConnected:
         "The battery reading is shown only while the integration link is connected.",
     socNoSource: "Not trusted — no trusted SoC source is in use.",
+    socRecovering: "Recovering — planning waits for the SoC to stay trusted.",
     statusUnavailable: "Status unavailable. Reload to try again.",
 };
 
@@ -359,13 +360,16 @@ function packRows(rows, packs) {
     for (const bankId of bankIds) {
         const bank = packs[bankId];
         if (bank == null) continue;
-        const untrusted = bank.source == null || bank.reason != null;
-        const line = untrusted
-            ? (bank.reason == null ? HOME_TEXT.socNoSource : `Not trusted — ${bank.reason}.`)
-            : `Planning uses ${sourceWords(bank.source)}.`;
+        // The bank's own trust decides the line: only a trusted bank ever says
+        // planning uses a source; recovering is a wait, never a lead.
+        const line = bank.trust === "trusted"
+            ? `Planning uses ${sourceWords(bank.source)}.`
+            : bank.trust === "recovering" ? HOME_TEXT.socRecovering
+            : bank.reason == null ? HOME_TEXT.socNoSource
+            : `Not trusted — ${bank.reason}.`;
         const entries = Object.entries(bank.packs ?? {});
         rows.push(html`<${Row} label=${`SoC source${bankIds.length > 1 ? ` (${bankId})` : ""}`}
-            warn=${untrusted}>
+            warn=${bank.trust !== "trusted"}>
             ${line}
             ${entries.length > 0 && html`<ul class="home-devices">${entries.map(
                 ([id, pack]) => html`<li key=${id}>${packLine(id, pack)}</li>`)}</ul>`}

@@ -5,7 +5,7 @@ import re
 from dataclasses import replace
 from datetime import datetime, timedelta, tzinfo
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlencode
 
 import pytest
@@ -255,11 +255,14 @@ NATIVE_MODE_SCENARIOS = {
 }
 
 
-def pack_telemetry_block() -> dict[str, BankPackTelemetry]:
+def pack_telemetry_block(
+    *, source: Literal["packs", "inverter"] = "inverter",
+    trust: Literal["trusted", "untrusted", "recovering"] = "trusted",
+) -> dict[str, BankPackTelemetry]:
     """The home-packs fixture's wire block: the inverter leads, one pack is stale."""
     reported = FIXED_TIME - timedelta(seconds=12)
     return {"bank": BankPackTelemetry(
-        source="inverter", reason="ok",
+        source=source, trust=trust, reason="ok",
         packs={
             "pack_a": PackTelemetry(
                 trust="trusted", reason="ok", read_at=reported.isoformat(), age_s=12.0,
@@ -285,7 +288,9 @@ def contract_state(directory: Path, scenario: str) -> AppState:
     store.initialise()
     executor.authority = store
     state = AppState(settings, directory / "options.json", executor=executor)
-    if scenario in NATIVE_MODE_SCENARIOS or scenario in ("home-unreachable", "home-packs"):
+    if scenario in NATIVE_MODE_SCENARIOS or scenario in (
+        "home-unreachable", "home-packs", "home-packs-recovering",
+    ):
         link = native_link(settings)
         assert link.snapshot is not None and link.v4 is not None
         reading = link.v4.banks[0].soc
@@ -319,8 +324,10 @@ def contract_state(directory: Path, scenario: str) -> AppState:
                     manual_session=None, fallback=Fallback(active=False, causes=()),
                     store_state="ok",
                 ),
-                **({"pack_telemetry": pack_telemetry_block()}
-                   if scenario == "home-packs" else {}),
+                **({"pack_telemetry": pack_telemetry_block(
+                    source="packs" if scenario == "home-packs-recovering" else "inverter",
+                    trust="recovering" if scenario == "home-packs-recovering" else "trusted",
+                )} if scenario in ("home-packs", "home-packs-recovering") else {}),
             ),
         )
         # The daemon's SoC projection as the scheduler would store it (#854):
@@ -384,5 +391,5 @@ def test_fixture_keys_match_real_routes(
                     if fixture["plan"]["next"] is not None and real["plan"]["next"] is not None:
                         assert fixture["plan"]["next"].keys() == real["plan"]["next"].keys()
     native_shaped = (scenario in NATIVE_MODE_SCENARIOS
-                     or scenario in ("home-unreachable", "home-packs"))
+                     or scenario in ("home-unreachable", "home-packs", "home-packs-recovering"))
     assert respx_mock.calls.call_count == (0 if native_shaped else 1)

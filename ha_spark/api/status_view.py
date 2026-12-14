@@ -102,7 +102,8 @@ def _pack_rows(link: dict[str, object]) -> dict[str, object]:
     The whole block is null unless the integration link is connected, the
     native SoC figure's rule (owner ruling 1). Each bank's reason code becomes
     the one-source ``soc_reason`` sentence, so no bank code reaches the
-    browser; pack reason codes stay for Home's fixed word tables. A trusted
+    browser; pack reason codes stay for Home's fixed word tables. The bank's
+    own trust rides along for Home's source line. A trusted
     pack's readings are that pack's own, never a bank figure (ruling 2): the
     SoC row stays ``soc_block``'s.
     """

@@ -34,6 +34,7 @@ def pack_view() -> dict[str, object]:
     return {
         "bank": {
             "source": "inverter",
+            "trust": "trusted",
             "reason": "ok",
             "packs": {
                 "pack_a": {

@@ -36,6 +36,7 @@
     "pack_telemetry": {
       "bank": {
         "source": "inverter",
+        "trust": "trusted",
         "reason": null,
         "packs": {
           "pack_a": {

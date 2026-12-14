@@ -531,7 +531,9 @@ with no mapped packs behave exactly as before.
 
 A pack is trusted when its SoC report is fresh within the lesser of its own limit and
 `soc_max_report_age_minutes`, its link (when mapped) is good, the bank's bus reports no problem,
-and every mapped reading is numeric and sane. The bank uses the packs' capacity-weighted mean
+and every mapped reading is numeric and sane. A pack whose mapped entity disappears from Home
+Assistant is untrusted as no reading, not a bad value. The bank uses the packs' capacity-weighted
+mean
 SoC once every mapped pack has been trusted at each minute tick for `soc_recovery_minutes`
 without a gap; until then it uses the trusted inverter, and if neither qualifies the bank's SoC
 is untrusted and today's rules apply. If both sources are trusted and the inverter differs from
@@ -547,7 +549,8 @@ plans may buy slightly less; an older add-on keeps planning on the inverter's So
 
 Home Assistant raises a repair when a mapped pack has been untrusted for 15 minutes, when the
 sources disagree (cleared with the disagreement), when bms-flux publishes a pack that isn't
-mapped (its fix opens the pack checklist), when the mapping is invalid or names a bank that no
+mapped (its fix lists the packs to map in **Options → Pack telemetry**; it doesn't open the
+options flow), when the mapping is invalid or names a bank that no
 longer exists (cleared when it validates), and when a mapped problem entity reports a finding
 (held until a fresh `off`; it doesn't block pack trust) or is unavailable.
 

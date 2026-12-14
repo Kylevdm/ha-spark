@@ -8,13 +8,15 @@ from freezegun.api import FrozenDateTimeFactory
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
 from custom_components.ha_spark.const import DOMAIN
-from custom_components.ha_spark.pack_options import BankPacks
+from custom_components.ha_spark.pack_options import BankPacks, PackTelemetry
+from custom_components.ha_spark.pack_preset import free_pack_ids
 from custom_components.ha_spark.repairs import async_create_fix_flow
 from tests_ha.fake_solis import FakeSolisDevice
 from tests_ha.test_native_device import hass_config_dir, hass_storage, native_entry  # noqa: F401
@@ -206,8 +208,13 @@ async def test_invalid_bank_repair_clears_and_unmapped_fix_opens_preset_checklis
     assert result["type"] is FlowResultType.FORM
     assert result["description_placeholders"] == {"packs": "`extra`"}
 
+    # The preset maps it as pack_1: a pack is mapped by its own SoC entity, never by its serial.
+    soc = er.async_get(hass).async_get_or_create(
+        "sensor", "mqtt", "bms_flux_extra_reported_soc", device_id=extra.id,
+        suggested_object_id=PACK.soc_entity.removeprefix("sensor."))
+    assert soc.entity_id == PACK.soc_entity
     await set_mapping(hass, entry, BANK.model_copy(update={"packs": (
-        PACK.model_copy(update={"id": "extra"}),
+        PACK.model_copy(update={"id": "pack_1"}),
     )}))
     assert pack_issues(hass) == set()
     _, removed = bms_device(hass, "removed")
@@ -233,3 +240,13 @@ async def test_restored_inactive_pack_issue_is_reactivated(
     registry.issues[key] = replace(registry.issues[key], active=False)
     entry.runtime_data.pack_health.check(dt_util.utcnow())
     assert registry.issues[key].active
+
+
+def test_preset_ids_skip_every_mapped_pack_id() -> None:
+    """Batch review of #968: a second preset run never reuses a mapped pack's id."""
+    # Only the ids matter here, so skip validation (two copies share their entities).
+    mapping = PackTelemetry.model_construct(banks=(BankPacks.model_construct(
+        bank_id="bank", packs=(PACK.model_copy(update={"id": "pack_1"}),
+                               PACK.model_copy(update={"id": "pack_3"}))),))
+    assert free_pack_ids(mapping, 3) == ["pack_2", "pack_4", "pack_5"]
+    assert free_pack_ids(None, 2) == ["pack_1", "pack_2"]

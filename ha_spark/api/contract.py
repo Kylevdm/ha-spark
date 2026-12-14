@@ -195,7 +195,8 @@ def _pack_telemetry_view(link: IntegrationLink, now: datetime) -> dict[str, obje
                 "current_a": pack.current_a, "max_cell_v": pack.max_cell_v,
                 "min_cell_v": pack.min_cell_v, "capacity_ah": pack.capacity_ah,
             }
-        banks[bank_id] = {"source": bank.source, "reason": bank.reason, "packs": packs}
+        banks[bank_id] = {"source": bank.source, "trust": bank.trust,
+                          "reason": bank.reason, "packs": packs}
     return banks
 
 
