@@ -69,7 +69,8 @@ class PackTelemetry(FrozenModel):
         bank_level = [e for b in self.banks for e in (
             *([b.bus_problem_entity] if b.bus_problem_entity else []), *b.problem_entities)]
         if (len(set(bank_ids)) != len(bank_ids) or len(set(pack_ids)) != len(pack_ids)
-                or len(set(entities)) != len(entities) or set(entities) & set(bank_level)):
+                or len(set(entities)) != len(entities) or set(entities) & set(bank_level)
+                or len(set(bank_level)) != len(bank_level)):
             raise ValueError("duplicate bank, pack or entity")
         return self
 
