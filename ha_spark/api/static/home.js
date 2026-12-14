@@ -27,6 +27,25 @@ const LINK_WORDS = {
     other: "Unknown",
 };
 
+// link.pack_telemetry bank sources (native_soc.source_in_use).
+const SOURCE_WORDS = {
+    packs: "the battery packs",
+    inverter: "the inverter",
+    other: "another source",
+};
+
+// link.pack_telemetry pack reason codes; the bank's own reason arrives as a
+// server-side sentence, so only pack codes need words here.
+const PACK_REASON_WORDS = {
+    no_reading: "no reading yet",
+    bad_value: "a reading is not valid",
+    link_down: "the pack's link is down",
+    bus_problem: "the bank's bus reported a problem",
+    report_time_future: "the pack's report time is in the future",
+    stale: "the pack's report is stale",
+    other: "an unlisted problem",
+};
+
 function tableWords(table, code) {
     return Object.hasOwn(table, code) ? table[code] : table.other;
 }
@@ -40,6 +59,7 @@ export const HOME_TEXT = {
     noSocYet: "No battery reading yet.",
     socHiddenUntilConnected:
         "The battery reading is shown only while the integration link is connected.",
+    socNoSource: "Not trusted — no trusted SoC source is in use.",
     statusUnavailable: "Status unavailable. Reload to try again.",
 };
 
@@ -160,6 +180,20 @@ function Savings({savings, dates}) {
 
 export function deviceReasonWords(reason) {
     return tableWords(DEVICE_REASONS, reason);
+}
+
+export function sourceWords(source) {
+    return tableWords(SOURCE_WORDS, source);
+}
+
+export function packReasonWords(reason) {
+    return tableWords(PACK_REASON_WORDS, reason);
+}
+
+export function packFigure(value, digits = 1) {
+    if (value == null || !Number.isFinite(value)) return "unavailable";
+    const factor = 10 ** digits;
+    return `${Math.round(value * factor) / factor}`;
 }
 
 export function linkWords(state) {
@@ -305,6 +339,40 @@ function PlanRows({plan, now, greyed, dates, timeZone}) {
     </dl>`;
 }
 
+function packLine(id, pack) {
+    // The server already withholds every figure for an untrusted pack.
+    if (pack.trust !== "trusted") {
+        const last = pack.age_s == null ? "unknown" : `${ageWords(pack.age_s)} ago`;
+        return html`<strong>${id}</strong> — Untrusted: ${packReasonWords(pack.reason)},
+            last report ${last}.`;
+    }
+    const cells = pack.max_cell_v != null && pack.min_cell_v != null
+        ? `, cells ${packFigure(pack.min_cell_v, 2)}–${packFigure(pack.max_cell_v, 2)} V` : "";
+    return html`<strong>${id}</strong> — Trusted: ${packFigure(pack.soc_pct)}%,
+        ${packFigure(pack.current_a)} A${cells}.`;
+}
+
+function packRows(rows, packs) {
+    // One row per bank: the source in use and each pack's own readings, never
+    // a bank figure from packs (the SoC row keeps the bank's measurement).
+    const bankIds = Object.keys(packs ?? {});
+    for (const bankId of bankIds) {
+        const bank = packs[bankId];
+        if (bank == null) continue;
+        const untrusted = bank.source == null || bank.reason != null;
+        const line = untrusted
+            ? (bank.reason == null ? HOME_TEXT.socNoSource : `Not trusted — ${bank.reason}.`)
+            : `Planning uses ${sourceWords(bank.source)}.`;
+        const entries = Object.entries(bank.packs ?? {});
+        rows.push(html`<${Row} label=${`SoC source${bankIds.length > 1 ? ` (${bankId})` : ""}`}
+            warn=${untrusted}>
+            ${line}
+            ${entries.length > 0 && html`<ul class="home-devices">${entries.map(
+                ([id, pack]) => html`<li key=${id}>${packLine(id, pack)}</li>`)}</ul>`}
+        <//>`);
+    }
+}
+
 function SiteRows({status}) {
     const link = status.link ?? {};
     const soc = socText(status.soc ?? {});
@@ -317,6 +385,9 @@ function SiteRows({status}) {
             <strong>${linkWords(link.state)}</strong>
             <span class="home-muted"> ${linkDetail(link)}</span>
         <//>`);
+        // Pack rows follow the native SoC figure's rule: the payload carries
+        // the block only while the link is connected.
+        packRows(rows, link.pack_telemetry);
     }
     const devices = (link.devices ?? []).filter(device => device.validation === "read_only");
     if (devices.length > 0) {

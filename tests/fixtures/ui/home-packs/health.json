@@ -1,0 +1,108 @@
+{
+  "status": "ok",
+  "plan_at": "2026-01-16T12:00:00+00:00",
+  "daemon": "running",
+  "integration_link": {
+    "solar_source": "entities",
+    "devices": [
+      {
+        "id": "inverter_a",
+        "transport": "native",
+        "validation": "validated",
+        "reason": null
+      }
+    ],
+    "authority_owner": "integration",
+    "evidence": null,
+    "flexibility_events": null,
+    "pack_telemetry": {
+      "bank": {
+        "source": "inverter",
+        "reason": "ok",
+        "packs": {
+          "pack_a": {
+            "trust": "trusted",
+            "reason": "ok",
+            "read_at": "2026-01-16T11:59:48+00:00",
+            "age_s": 12.0,
+            "soc_pct": 31.0,
+            "voltage_v": 51.5,
+            "current_a": 3.0,
+            "max_cell_v": 3.3,
+            "min_cell_v": 3.2,
+            "capacity_ah": 100.0
+          },
+          "pack_b": {
+            "trust": "untrusted",
+            "reason": "stale",
+            "read_at": "2026-01-16T11:58:59+00:00",
+            "age_s": 61.0,
+            "soc_pct": null,
+            "voltage_v": null,
+            "current_a": null,
+            "max_cell_v": null,
+            "min_cell_v": null,
+            "capacity_ah": 300.0
+          }
+        }
+      }
+    },
+    "topology_source": "native",
+    "topology_revision": 1,
+    "topology_reason": null,
+    "major_loads_reason": null,
+    "supply_guard_reason": null,
+    "state": "connected",
+    "site_id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+    "integration_release_version": "0.30.0",
+    "api_version": 5,
+    "sent_at": "2026-01-16T11:59:48+00:00",
+    "snapshot_age_s": 12,
+    "refused_site_id": null,
+    "native_soc_status": "ok",
+    "native_soc_pct": 30.0,
+    "native_soc_age_s": 12
+  },
+  "operating_mode": "observe",
+  "authority": {
+    "authority_owner": "integration",
+    "save_failed": false,
+    "transition": null,
+    "failing_actions": [],
+    "holds": [],
+    "last_changed_at": null,
+    "requester_kind": null,
+    "preconditions": {
+      "observe": {
+        "passed": false,
+        "reasons": [
+          "checked by the integration when requested"
+        ]
+      },
+      "protect": {
+        "passed": false,
+        "reasons": [
+          "checked by the integration when requested"
+        ]
+      },
+      "optimise": {
+        "passed": false,
+        "reasons": [
+          "checked by the integration when requested"
+        ]
+      }
+    },
+    "planned_export": null,
+    "mode": "observe",
+    "epoch": 7,
+    "store_identity": "example_store",
+    "manual_session": null,
+    "fallback": {
+      "active": false,
+      "causes": []
+    },
+    "store_state": "ok",
+    "command_results": [],
+    "supervisions": []
+  }
+}

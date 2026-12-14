@@ -169,6 +169,36 @@ def major_load_observations(link: IntegrationLink) -> tuple[MajorLoadObservation
     )
 
 
+def _pack_telemetry_view(link: IntegrationLink, now: datetime) -> dict[str, object] | None:
+    """Allowlisted pack display evidence (#968 D10); never a planning input.
+
+    The age is computed at request time from the SoC report, not the wire's
+    send-time age. An untrusted pack carries no reading (the wire model
+    guarantees it), so no figure is copied for one.
+    """
+    v4 = link.v4
+    if v4 is None or v4.owner != "integration" or v4.pack_telemetry_reason is not None:
+        return None
+    if v4.pack_telemetry is None:
+        return None
+    banks: dict[str, object] = {}
+    for bank_id, bank in v4.pack_telemetry.items():
+        packs: dict[str, object] = {}
+        for pack_id, pack in bank.packs.items():
+            age = (
+                max(0, int((now - pack.read_at).total_seconds()))
+                if pack.read_at is not None else None
+            )
+            packs[pack_id] = {
+                "trust": pack.trust, "reason": pack.reason, "age_s": age,
+                "soc_pct": pack.soc_pct, "voltage_v": pack.voltage_v,
+                "current_a": pack.current_a, "max_cell_v": pack.max_cell_v,
+                "min_cell_v": pack.min_cell_v, "capacity_ah": pack.capacity_ah,
+            }
+        banks[bank_id] = {"source": bank.source, "reason": bank.reason, "packs": packs}
+    return banks
+
+
 def link_view(link: IntegrationLink, now: datetime) -> dict[str, object]:
     """Allowlisted read-only diagnostics; liveness grants no authority."""
     snapshot = link.snapshot
@@ -210,6 +240,7 @@ def link_view(link: IntegrationLink, now: datetime) -> dict[str, object]:
             and link.v4.flexibility_events is not None
             and link.v4.flexibility_events_reason is None
         ) else None,
+        "pack_telemetry": _pack_telemetry_view(link, now),
         "topology_source": link.topology.kind,
         "topology_revision": link.topology.revision,
         "topology_reason": link.topology.reason,

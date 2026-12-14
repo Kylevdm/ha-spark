@@ -14,7 +14,14 @@ from fastapi.testclient import TestClient
 
 from ha_spark.api.native_apply import snapshot_soc
 from ha_spark.api.server import _PAGE_HEADERS, AppState
-from ha_spark.api.snapshot_v4 import Authority, BankSoc, Device, Fallback
+from ha_spark.api.snapshot_v4 import (
+    Authority,
+    BankPackTelemetry,
+    BankSoc,
+    Device,
+    Fallback,
+    PackTelemetry,
+)
 from ha_spark.api.static_assets import packaged_assets
 from ha_spark.api.status_view import SocProjection
 from ha_spark.authority import AuthorityStore
@@ -248,6 +255,27 @@ NATIVE_MODE_SCENARIOS = {
 }
 
 
+def pack_telemetry_block() -> dict[str, BankPackTelemetry]:
+    """The home-packs fixture's wire block: the inverter leads, one pack is stale."""
+    reported = FIXED_TIME - timedelta(seconds=12)
+    return {"bank": BankPackTelemetry(
+        source="inverter", reason="ok",
+        packs={
+            "pack_a": PackTelemetry(
+                trust="trusted", reason="ok", read_at=reported.isoformat(), age_s=12.0,
+                soc_pct=31.0, voltage_v=51.5, current_a=3.0,
+                max_cell_v=3.3, min_cell_v=3.2, capacity_ah=100.0,
+            ),
+            "pack_b": PackTelemetry(
+                trust="untrusted", reason="stale",
+                read_at=(FIXED_TIME - timedelta(seconds=61)).isoformat(),
+                age_s=61.0, soc_pct=None, voltage_v=None, current_a=None,
+                max_cell_v=None, min_cell_v=None, capacity_ah=300.0,
+            ),
+        },
+    )}
+
+
 def contract_state(directory: Path, scenario: str) -> AppState:
     settings = preview_settings(directory).model_copy(update={
         "carbon_region": 10, "soc_entity": "sensor.example_soc",
@@ -257,7 +285,7 @@ def contract_state(directory: Path, scenario: str) -> AppState:
     store.initialise()
     executor.authority = store
     state = AppState(settings, directory / "options.json", executor=executor)
-    if scenario in NATIVE_MODE_SCENARIOS or scenario == "home-unreachable":
+    if scenario in NATIVE_MODE_SCENARIOS or scenario in ("home-unreachable", "home-packs"):
         link = native_link(settings)
         assert link.snapshot is not None and link.v4 is not None
         reading = link.v4.banks[0].soc
@@ -291,6 +319,8 @@ def contract_state(directory: Path, scenario: str) -> AppState:
                     manual_session=None, fallback=Fallback(active=False, causes=()),
                     store_state="ok",
                 ),
+                **({"pack_telemetry": pack_telemetry_block()}
+                   if scenario == "home-packs" else {}),
             ),
         )
         # The daemon's SoC projection as the scheduler would store it (#854):
@@ -353,5 +383,6 @@ def test_fixture_keys_match_real_routes(
                     assert fixture["plan"]["now"].keys() == real["plan"]["now"].keys(), route
                     if fixture["plan"]["next"] is not None and real["plan"]["next"] is not None:
                         assert fixture["plan"]["next"].keys() == real["plan"]["next"].keys()
-    native_shaped = scenario in NATIVE_MODE_SCENARIOS or scenario == "home-unreachable"
+    native_shaped = (scenario in NATIVE_MODE_SCENARIOS
+                     or scenario in ("home-unreachable", "home-packs"))
     assert respx_mock.calls.call_count == (0 if native_shaped else 1)
