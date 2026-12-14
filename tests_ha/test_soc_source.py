@@ -569,6 +569,9 @@ async def test_every_soc_write_gate_uses_the_same_bank_view(
     await prepare_window(site, native_transport, monkeypatch, path, now)
     if source != "inverter":
         battery(site, now, None)  # live invalid SoC, gateway and other registers still readable
+        # The device itself reports the invalid SoC too, so a scheduled poll that lands before
+        # the write reads the same (CI once polled the fake's default 0 % here).
+        native_transport.input[33139] = 101
     native_transport.traffic.clear()
     result = await attempt(site, path)
     if source == "neither":
