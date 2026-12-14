@@ -22,18 +22,19 @@ from math import isfinite
 from typing import Final, Literal, cast
 from uuid import UUID
 
-API_VERSION: Final = 8
+API_VERSION: Final = 9
 # Display codes the add-on sends at this api_version (its planner, SoC check and fallback).
 PLAN_MODELS: Final = frozenset({"daily", "slots"})
 PLAN_STRATEGIES: Final = frozenset({"deficit", "fill"})
 SOC_STATUSES: Final = frozenset({
     "ok", "implausible", "read_failed", "unavailable", "malformed", "not_finite",
     "out_of_range", "report_time_unusable", "report_time_future", "stale", "unchanged_too_long",
+    "disagreement",
 })
 FALLBACK_CAUSES: Final = frozenset({"soc_integrity"})
 
 # Every `api_version` this integration can send and accept replies to.
-SUPPORTED_API_VERSIONS: Final = frozenset({1, 2, 3, 4, 5, 6, 7, 8})
+SUPPORTED_API_VERSIONS: Final = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9})
 
 
 class MalformedSummary(ValueError):

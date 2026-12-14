@@ -92,7 +92,7 @@ def test_maximum_snapshot_under_cap(state, discovery, monkeypatch):
         response = client.post("/integration/heartbeat", content=body, headers=headers)
         assert response.status_code == 200
         assert len(state.integration_link.solar_forecast.forecast.slots) == 120
-        assert client.post("/integration/heartbeat", content=body + b" " * 65536,
+        assert client.post("/integration/heartbeat", content=body + b" " * (128 * 1024),
                            headers=headers).status_code == 400
 
 

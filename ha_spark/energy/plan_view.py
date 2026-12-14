@@ -78,6 +78,7 @@ class PlanView:
 # Fixed wording only: SocMeasurement.reason can contain raw upstream state.
 _SOC_WARNINGS = {
     SocStatus.IMPLAUSIBLE: "SoC disagrees with battery energy flow",
+    SocStatus.DISAGREEMENT: "SoC sources disagree",
     SocStatus.READ_FAILED: "SoC read from Home Assistant failed",
     SocStatus.UNAVAILABLE: "SoC sensor unavailable",
     SocStatus.MALFORMED: "SoC state is not a number",

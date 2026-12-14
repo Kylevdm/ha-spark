@@ -336,6 +336,32 @@ class SparkCoordinator(CommandDispatch, ExportSupervisor, DataUpdateCoordinator[
         except Exception:  # noqa: BLE001 - a preview field never blocks the heartbeat
             return {}
 
+    def _pack_telemetry_snapshot(self, now: datetime) -> dict[str, object]:
+        block: dict[str, object] = {}
+        for bank_id, bank in self.packs.banks(now).items():
+            packs: dict[str, object] = {}
+            for pack in bank.packs:
+                reading, read_at = pack.reading, pack.read_at
+                packs[pack.pack_id] = {
+                    "trust": pack.trust,
+                    "reason": pack.reason,
+                    "read_at": read_at.isoformat() if read_at is not None else None,
+                    "age_s": ((now - read_at).total_seconds()
+                              if read_at is not None and read_at <= now else None),
+                    "soc_pct": reading.soc if reading is not None else None,
+                    "voltage_v": reading.voltage_v if reading is not None else None,
+                    "current_a": reading.current_a if reading is not None else None,
+                    "max_cell_v": reading.max_cell_v if reading is not None else None,
+                    "min_cell_v": reading.min_cell_v if reading is not None else None,
+                    "capacity_ah": pack.capacity_ah,
+                }
+            block[bank_id] = {
+                "source": self.soc.source_in_use(bank_id),
+                "reason": self.soc.bank(bank_id).reason,
+                "packs": packs,
+            }
+        return block
+
     def _ownership_snapshot(self, snapshot: dict[str, object]) -> None:
         """Project local validation without granting hardware permission."""
         version = snapshot["api_version"]
@@ -408,7 +434,13 @@ class SparkCoordinator(CommandDispatch, ExportSupervisor, DataUpdateCoordinator[
                     dispatch_liveness_entity=evidence.dispatch_liveness_entity,
                 )
             snapshot["evidence"] = sources
-        snapshot["banks"] = self.soc.snapshot()
+        snapshot["banks"] = self.soc.snapshot(version)
+        if version >= 9:
+            try:
+                if pack_telemetry := self._pack_telemetry_snapshot(dt_util.utcnow()):
+                    snapshot["pack_telemetry"] = pack_telemetry
+            except Exception:  # noqa: BLE001 - a display block never blocks the heartbeat
+                snapshot.pop("pack_telemetry", None)
         try:
             options = flexibility_events.stored(
                 self.entry.options.get(flexibility_events.OPTION_KEY))

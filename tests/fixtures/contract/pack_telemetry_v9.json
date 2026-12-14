@@ -1,0 +1,32 @@
+{
+  "bank": {
+    "source": "inverter",
+    "reason": "ok",
+    "packs": {
+      "pack_a": {
+        "trust": "trusted",
+        "reason": "ok",
+        "read_at": "2026-10-24T12:00:00+00:00",
+        "age_s": 0.0,
+        "soc_pct": 51.0,
+        "voltage_v": 50.0,
+        "current_a": 3.0,
+        "max_cell_v": 3.3,
+        "min_cell_v": 3.2,
+        "capacity_ah": 100.0
+      },
+      "pack_b": {
+        "trust": "untrusted",
+        "reason": "stale",
+        "read_at": "2026-10-24T11:58:59+00:00",
+        "age_s": 61.0,
+        "soc_pct": null,
+        "voltage_v": null,
+        "current_a": null,
+        "max_cell_v": null,
+        "min_cell_v": null,
+        "capacity_ah": 300.0
+      }
+    }
+  }
+}

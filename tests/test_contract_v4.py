@@ -151,9 +151,9 @@ def test_flexibility_events_never_changes_snapshot_acceptance(client, state, cha
 
 def test_shared_versions():
     contract = fixture("contract")
-    assert API_VERSION == contract["api_version"] == 8
+    assert API_VERSION == contract["api_version"] == 9
     assert sorted(SUPPORTED_API_VERSIONS) == contract["supported_api_versions"] == [
-        1, 2, 3, 4, 5, 6, 7, 8]
+        1, 2, 3, 4, 5, 6, 7, 8, 9]
 
 
 def test_v3_refusal_envelope_is_backward_compatible() -> None:
@@ -569,7 +569,30 @@ def test_max_v4_fits_and_is_accepted(client, state):
     v4 = state.integration_link.v4
     assert len(v4.devices) == 8 and len(v4.banks) == 6
     assert len(v4.writers) == 4 and len(v4.export) == 8
-    assert client.post("/integration/heartbeat", content=b" " * (64 * 1024 + 1)).status_code == 400
+    assert client.post("/integration/heartbeat", content=b" " * (128 * 1024 + 1)).status_code == 400
+
+
+@pytest.mark.usefixtures("retired_addon")
+def test_max_v9_pack_snapshot_and_heartbeat_body_limit(client, state):
+    body = fixture("site_snapshot_v4_max") | {"api_version": 9}
+    template = fixture("pack_telemetry_v9")["bank"]["packs"]["pack_a"]
+    body["pack_telemetry"] = {
+        bank["id"]: {"source": "packs", "reason": "ok", "packs": {
+            f"p{i:02d}_{j:02d}_".ljust(64, "x"): template for j in range(16)
+        }} for i, bank in enumerate(body["banks"])
+    }
+    encoded = json.dumps(body).encode()  # aiohttp json= uses default separators
+    limit = 128 * 1024
+    assert 64 * 1024 < len(encoded) < limit
+    assert client.post("/integration/heartbeat", content=encoded.ljust(limit)).status_code == 200
+    accepted = state.integration_link
+    assert accepted.snapshot.api_version == 9
+    block = accepted.v4.pack_telemetry
+    assert block is not None and [len(bank.packs) for bank in block.values()] == [16] * 6
+    refused = client.post("/integration/heartbeat", content=encoded.ljust(limit + 1))
+    assert refused.status_code == 400
+    assert refused.json() == {"error": "invalid heartbeat"}
+    assert state.integration_link is accepted
 
 
 @pytest.mark.usefixtures("retired_addon")

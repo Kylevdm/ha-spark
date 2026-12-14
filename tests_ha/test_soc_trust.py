@@ -405,13 +405,12 @@ def test_pack_live_check_neither_rebaselines_nor_advances_recalibration(
 
 
 def test_disagreement_is_a_recognised_soc_status() -> None:
-    # The integration knows it; the wire (SOC_STATUSES) gains it at api_version 9 (#973).
     from typing import get_args
 
     from custom_components.ha_spark.soc_trust import SocStatus
 
     assert "disagreement" in get_args(SocStatus)
-    assert "disagreement" not in SOC_STATUSES
+    assert "disagreement" in SOC_STATUSES
 
 
 def test_pack_frozen_check_runs_without_a_new_report() -> None:
