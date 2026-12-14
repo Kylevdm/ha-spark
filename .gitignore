@@ -41,3 +41,5 @@ consumption*.csv
 # Handoff / transfer artifacts (git bundles & patches)
 *.bundle
 *.patch
+# pytest --basetemp folders inside a worktree
+.pytest-*/
