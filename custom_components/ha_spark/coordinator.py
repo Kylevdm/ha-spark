@@ -40,6 +40,8 @@ from .native_soc import NativeSoc
 from .native_tripwire import ExportTripwire
 from .native_write import NativeChargeBoundary
 from .ownership import OwnershipStore
+from .pack_health import PackHealth
+from .pack_trust import PackView
 from .topology import Topology, validate_topology
 from .transitions import Preconditions
 from .wire import Summary, build_snapshot
@@ -104,6 +106,8 @@ class SparkCoordinator(CommandDispatch, ExportSupervisor, DataUpdateCoordinator[
         )
         self.clock = NativeClock(self)
         self.soc = NativeSoc(self)
+        self.packs = PackView(self)
+        self.pack_health = PackHealth(self)
         self.control.preconditions = lambda: Preconditions(
             devices_validated=self._devices_validated(),
             evidence_configured=self.holds.evidence.configured,
@@ -432,7 +436,9 @@ class SparkCoordinator(CommandDispatch, ExportSupervisor, DataUpdateCoordinator[
             self.last_outcome = Outcome.MALFORMED
             self.last_outcome_at = dt_util.utcnow()
             return False
-        self.soc.observe(dt_util.utcnow())
+        now = dt_util.utcnow()
+        self.soc.observe(now)
+        self.packs.observe(now)
         data = self.entry.data
         api_version = self.api_version
         envelope = None
