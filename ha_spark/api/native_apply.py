@@ -379,6 +379,9 @@ def snapshot_soc(link: IntegrationLink, now: datetime, settings: Settings) -> So
         return unavailable
     bank_id = link.topology.topology.banks[0].id
     reading = next((b.soc for b in link.v4.banks if b.id == bank_id), None)
+    if reading is not None and reading.reason == "disagreement":
+        # Disagreement is a bank verdict, not a timestamped observation.
+        return SocMeasurement(SocStatus.DISAGREEMENT, now)
     if reading is None or reading.read_at is None:
         return unavailable
     age = (now - reading.read_at).total_seconds()

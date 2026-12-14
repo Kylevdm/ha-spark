@@ -1629,7 +1629,7 @@ def build_app(
     return app
 
 
-_HEARTBEAT_MAX_BODY = 64 * 1024
+_HEARTBEAT_MAX_BODY = 128 * 1024
 # A body that never finishes must not hold the handler: bytes and time are both bounded.
 _HEARTBEAT_BODY_TIMEOUT_S = 5.0
 

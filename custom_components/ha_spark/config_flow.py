@@ -43,10 +43,11 @@ from homeassistant.helpers.selector import (
 from homeassistant.helpers.service_info.hassio import HassioServiceInfo
 from pydantic import BaseModel, ValidationError
 
-from . import flexibility_events, native, native_handover, notify_target
+from . import flexibility_events, native, native_handover, notify_target, pack_preset
 from .const import ADDON_SLUG, DOMAIN
 from .native_fallback import FallbackOptions, validate_fallback
 from .native_hold import SOURCES, EvidenceOptions
+from .pack_options import BankPacks, PackMap, PackTelemetry, validate_pack_telemetry
 from .soc_trust import Policy
 from .solcast import Outcome, async_list_sites
 from .solcast_budget import async_get_budget
@@ -202,6 +203,11 @@ _TEXT = TextSelector(TextSelectorConfig(type=TextSelectorType.TEXT))
 _NUMBER = NumberSelector(NumberSelectorConfig(mode=NumberSelectorMode.BOX, step="any"))
 _ENTITY = EntitySelector()
 _BOOLEAN = BooleanSelector()
+_ENTITIES = EntitySelector({"multiple": True})
+_CURRENT_SIGNS = SelectSelector(SelectSelectorConfig(options=[
+    SelectOptionDict(value="charge_positive", label="Positive when charging"),
+    SelectOptionDict(value="discharge_positive", label="Positive when discharging"),
+]))
 _DRIVER_KINDS = SelectSelector(SelectSelectorConfig(options=[
     SelectOptionDict(value="solis", label="Solis"),
     SelectOptionDict(value="alphaess", label="AlphaESS"),
@@ -325,6 +331,11 @@ class HaSparkOptionsFlow(OptionsFlowWithReload):
     _load_kind: str | None = None
     _remove_key: str | None = None
     _evidence: EvidenceOptions | None = None
+    _pack_bank_id: str
+    _pack_edit_id: str | None
+    _pack_is_preset: bool
+    _pack_forms: list[dict[str, Any]]
+    _pack_items: list[PackMap]
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None,
@@ -338,7 +349,205 @@ class HaSparkOptionsFlow(OptionsFlowWithReload):
             menu.append("fallback")
             menu.append("flexibility_events")
             menu.append("dispatch_handover")
+            menu.append("pack_telemetry")
         return self.async_show_menu(step_id="init", menu_options=menu)
+
+    def _pack_topology(self) -> Topology | None:
+        topology = validate_topology(self.config_entry.options.get("topology"))
+        if isinstance(topology, Topology) and any(i.transport == "native"
+                                                  for i in topology.inverters):
+            return topology
+        return None
+
+    def _pack_mapping(self) -> PackTelemetry:
+        return validate_pack_telemetry(
+            self.config_entry.options.get("pack_telemetry"), self._pack_topology(),
+        ) or PackTelemetry()
+
+    async def async_step_pack_telemetry(
+        self, user_input: dict[str, Any] | None = None,
+    ) -> ConfigFlowResult:
+        """Edit pack telemetry independently of the topology document."""
+        if self._pack_topology() is None:
+            return self.async_abort(reason="pack_topology_missing")
+        return self.async_show_menu(step_id="pack_telemetry", menu_options=[
+            "pack_preset", "pack_manual", "pack_clear",
+        ])
+
+    async def async_step_pack_preset(
+        self, user_input: dict[str, Any] | None = None,
+    ) -> ConfigFlowResult:
+        """Let the owner choose which discovered packs share a battery bank."""
+        topology = self._pack_topology()
+        if topology is None:
+            return self.async_abort(reason="pack_topology_missing")
+        packs = pack_preset.unmapped_packs(self.hass, self._pack_mapping())
+        if not packs:
+            return self.async_abort(reason="pack_preset_empty")
+        banks = [b.id for b in topology.banks]
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            bank = user_input["bank_id"]
+            selected = user_input["packs"]
+            if bank in banks and selected and set(selected) <= set(packs):
+                self._pack_bank_id = bank
+                self._pack_edit_id = None
+                self._pack_is_preset = True
+                chosen = [pack for pack in packs if pack in selected]
+                self._pack_forms = [
+                    pack_preset.pack_suggestions(self.hass, serial, pack_id)
+                    for serial, pack_id in zip(
+                        chosen, pack_preset.free_pack_ids(self._pack_mapping(), len(chosen)),
+                        strict=True)
+                ]
+                self._pack_items = []
+                return await self.async_step_pack_item()
+            errors["base"] = "invalid_pack_mapping"
+        return self.async_show_form(
+            step_id="pack_preset", errors=errors,
+            description_placeholders=pack_preset.checklist(packs),
+            data_schema=probatio.Schema({
+                probatio.Required("bank_id"): SelectSelector(SelectSelectorConfig(options=banks)),
+                probatio.Required("packs"): SelectSelector(
+                    SelectSelectorConfig(options=packs, multiple=True)),
+            }),
+        )
+
+    async def async_step_pack_manual(
+        self, user_input: dict[str, Any] | None = None,
+    ) -> ConfigFlowResult:
+        """Choose the battery bank and, for an edit, an existing battery pack."""
+        topology = self._pack_topology()
+        if topology is None:
+            return self.async_abort(reason="pack_topology_missing")
+        existing = {p.id: p for b in self._pack_mapping().banks for p in b.packs}
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            self._pack_bank_id = user_input["bank_id"]
+            self._pack_edit_id = user_input.get("existing_pack")
+            if self._pack_bank_id in {b.id for b in topology.banks} and (
+                self._pack_edit_id is None or self._pack_edit_id in existing
+            ):
+                old = existing.get(self._pack_edit_id or "")
+                self._pack_forms = [old.model_dump(mode="json", exclude_none=True) if old else {
+                    "max_age_s": 300, "current_sign": "charge_positive",
+                }]
+                self._pack_items = []
+                self._pack_is_preset = False
+                return await self.async_step_pack_item()
+            errors["base"] = "invalid_pack_mapping"
+        fields: dict[Any, Any] = {
+            probatio.Required("bank_id"): SelectSelector(SelectSelectorConfig(
+                options=[b.id for b in topology.banks])),
+        }
+        if existing:
+            fields[probatio.Optional("existing_pack")] = SelectSelector(
+                SelectSelectorConfig(options=sorted(existing)))
+        return self.async_show_form(step_id="pack_manual", data_schema=probatio.Schema(fields),
+                                    errors=errors)
+
+    async def async_step_pack_item(
+        self, user_input: dict[str, Any] | None = None,
+    ) -> ConfigFlowResult:
+        """Validate each pack before staging it, including its owner-entered capacity."""
+        errors: dict[str, str] = {}
+        suggested = self._pack_forms[len(self._pack_items)]
+        preset_id = suggested.get("id") if self._pack_is_preset else None
+        if user_input is not None:
+            suggested = ({**user_input, "id": preset_id} if preset_id is not None
+                         else user_input)
+            try:
+                pack = PackMap.model_validate(_clean_item(PackMap, suggested))
+                existing = [p for b in self._pack_mapping().banks for p in b.packs
+                            if p.id != self._pack_edit_id] + self._pack_items
+                entities = pack.entities()
+                if (len(entities) != len(set(entities)) or any(
+                    p.id == pack.id or set(p.entities()).intersection(entities) for p in existing
+                )):
+                    errors["base"] = "invalid_pack_mapping"
+                else:
+                    self._pack_items.append(pack)
+                    if len(self._pack_items) == len(self._pack_forms):
+                        return await self.async_step_pack_bank()
+                    return await self.async_step_pack_item()
+            except ValidationError:
+                errors["base"] = "invalid_pack_mapping"
+        fields: dict[Any, Any] = {probatio.Required("id"): _TEXT} if preset_id is None else {}
+        fields.update({
+            probatio.Required("soc_entity"): _ENTITY,
+            probatio.Required("voltage_entity"): _ENTITY,
+            probatio.Required("current_entity"): _ENTITY,
+            probatio.Required("current_sign"): _CURRENT_SIGNS,
+            probatio.Required("capacity_ah"): _NUMBER,
+            probatio.Required("max_age_s"): _NUMBER,
+            probatio.Optional("max_cell_entity"): _ENTITY,
+            probatio.Optional("min_cell_entity"): _ENTITY,
+            probatio.Optional("link_entity"): _ENTITY,
+            probatio.Optional("link_good"): _TEXT,
+            probatio.Optional("problem_entities"): _ENTITIES,
+        })
+        return self.async_show_form(
+            step_id="pack_item", errors=errors,
+            description_placeholders={"pack": f"`{preset_id}`" if preset_id is not None else ""},
+            data_schema=self.add_suggested_values_to_schema(probatio.Schema(fields), suggested),
+        )
+
+    async def async_step_pack_bank(
+        self, user_input: dict[str, Any] | None = None,
+    ) -> ConfigFlowResult:
+        """Save the complete mapping only after checking all packs and bank entities."""
+        kept: list[BankPacks] = []
+        packs = list(self._pack_items)
+        suggested: dict[str, Any] = {}
+        for bank in self._pack_mapping().banks:
+            remaining = tuple(p for p in bank.packs if p.id != self._pack_edit_id)
+            if bank.bank_id == self._pack_bank_id:
+                packs[:0] = remaining
+                suggested = bank.model_dump(mode="json", exclude={"packs"}, exclude_none=True)
+            elif remaining:
+                kept.append(bank.model_copy(update={"packs": remaining}))
+        if self._pack_is_preset:
+            suggested = {**pack_preset.bank_suggestions(self.hass), **suggested}
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            suggested = user_input
+            mapping = validate_pack_telemetry({"banks": [*kept, {
+                **_clean_item(BankPacks, user_input), "bank_id": self._pack_bank_id, "packs": packs,
+            }]}, self._pack_topology())
+            try:
+                policy = Policy.model_validate(dict(self.config_entry.options))
+            except ValidationError:
+                return self.async_abort(reason="pack_policy_invalid")
+            if mapping is not None:
+                stored = mapping.model_dump(mode="json")
+                for bank_data in stored["banks"]:
+                    for pack_data in bank_data["packs"]:
+                        pack_data["max_age_s"] = min(pack_data["max_age_s"],
+                                                     policy.soc_max_report_age_minutes * 60)
+                # The cap must still leave a legal limit, or the save would store a mapping
+                # that is invalid on reload.
+                if validate_pack_telemetry(stored, self._pack_topology()) is not None:
+                    return self.async_create_entry(title="", data={
+                        **self.config_entry.options, "pack_telemetry": stored,
+                    })
+            errors["base"] = "invalid_pack_mapping"
+        return self.async_show_form(
+            step_id="pack_bank", errors=errors,
+            data_schema=self.add_suggested_values_to_schema(probatio.Schema({
+                probatio.Optional("bus_problem_entity"): _ENTITY,
+                probatio.Optional("problem_entities"): _ENTITIES,
+            }), suggested),
+        )
+
+    async def async_step_pack_clear(
+        self, user_input: dict[str, Any] | None = None,
+    ) -> ConfigFlowResult:
+        """Confirm removal, including when the stored mapping is invalid."""
+        if user_input is not None:
+            return self.async_create_entry(title="", data={
+                k: v for k, v in self.config_entry.options.items() if k != "pack_telemetry"
+            })
+        return self.async_show_form(step_id="pack_clear", data_schema=probatio.Schema({}))
 
     async def async_step_dispatch_handover(
         self, user_input: dict[str, Any] | None = None,

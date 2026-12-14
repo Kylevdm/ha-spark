@@ -30,6 +30,7 @@ from .dispatch_refresh import DispatchRefresh
 from .entity import async_clear_unregistered_state
 from .guard_loop import SupplyGuardLoop
 from .owner_services import async_handover, async_register
+from .pack_health import clear_pack_issues
 from .solcast_coordinator import SolcastCoordinator
 from .topology import Topology, validate_topology
 
@@ -57,6 +58,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: SparkConfigEntry) -> boo
     async_register(hass)
     await coordinator.native.async_start()
     coordinator.clock.cleanup_repairs()
+    now = dt_util.utcnow()
+    coordinator.packs.observe(now)
+    coordinator.pack_health.check(now)
     dispatch_refresh = DispatchRefresh(coordinator)
 
     async def native_tick(now: datetime) -> None:
@@ -67,6 +71,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: SparkConfigEntry) -> boo
         # Any identity change seen by a probe ends that inverter's bound.
         await coordinator.async_drop_stale_bounds(now=now)
         coordinator.soc.observe(now)
+        coordinator.packs.observe(now)
+        coordinator.pack_health.check(now)
         if coordinator.control.startup_complete:
             await coordinator.holds.async_reconcile(now)
             await coordinator.fallback.async_evaluate(now)
@@ -167,6 +173,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: SparkConfigEntry) -> bo
 
 async def async_remove_entry(hass: HomeAssistant, entry: SparkConfigEntry) -> None:
     """Removal can follow unloading; reload durable authority for that case."""
+    clear_pack_issues(hass, entry.entry_id, set())
     control = hass.data.setdefault(f"{DOMAIN}.unloaded_authority", {}).pop(entry.entry_id, None)
     if control is None:
         coordinator = SparkCoordinator(hass, entry, "unknown")

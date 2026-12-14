@@ -61,6 +61,61 @@ def test_link_words(code: str, words: str) -> None:
     assert run_module(script) == words
 
 
+@pytest.mark.parametrize("code,words", [
+    ("packs", "the battery packs"),
+    ("inverter", "the inverter"),
+    ("source_canary", "another source"),
+    ("__proto__", "another source"),
+    ("constructor", "another source"),
+    (None, "another source"),
+])
+def test_source_words(code: str | None, words: str) -> None:
+    script = (
+        f"const {{sourceWords}} = await import({json.dumps(SCREEN.as_uri())});"
+        f"console.log(JSON.stringify(sourceWords({json.dumps(code)})));"
+    )
+    assert run_module(script) == words
+
+
+PACK_WORDS = [
+    ("no_reading", "no reading yet"),
+    ("bad_value", "a reading is not valid"),
+    ("link_down", "the pack's link is down"),
+    ("bus_problem", "the bank's bus reported a problem"),
+    ("report_time_future", "the pack's report time is in the future"),
+    ("stale", "the pack's report is stale"),
+]
+
+
+@pytest.mark.parametrize("code,words", [*PACK_WORDS, *[
+    ("ok", "an unlisted problem"),
+    ("reason_canary", "an unlisted problem"),
+    ("__proto__", "an unlisted problem"),
+    ("constructor", "an unlisted problem"),
+    (None, "an unlisted problem"),
+]])
+def test_pack_reason_words(code: str | None, words: str) -> None:
+    script = (
+        f"const {{packReasonWords}} = await import({json.dumps(SCREEN.as_uri())});"
+        f"console.log(JSON.stringify(packReasonWords({json.dumps(code)})));"
+    )
+    assert run_module(script) == words
+
+
+def test_pack_figure_rounds_and_never_shows_a_bad_value() -> None:
+    script = (
+        f"const {{packFigure}} = await import({json.dumps(SCREEN.as_uri())});"
+        "console.log(JSON.stringify(["
+        "packFigure(51.06), packFigure(3.3125, 2), packFigure(null),"
+        "packFigure(undefined), packFigure(NaN), packFigure(Infinity),"
+        "packFigure('51'), packFigure(true)]));"
+    )
+    assert run_module(script) == [
+        "51.1", "3.31", "unavailable", "unavailable", "unavailable", "unavailable",
+        "unavailable", "unavailable",
+    ]
+
+
 # --- the 60 s refresh loop, with fake timers and a stubbed visibilityState ------------------------
 #
 # Each case is a list of steps ("advance" runs the due repeating timers):

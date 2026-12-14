@@ -15,6 +15,7 @@
     "authority_owner": "integration",
     "evidence": null,
     "flexibility_events": null,
+    "pack_telemetry": null,
     "topology_source": "native",
     "topology_revision": 1,
     "topology_reason": null,

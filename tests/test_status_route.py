@@ -17,7 +17,13 @@ import pytest
 from ha_spark.api.contract import AuthorityInputs, plan_summary
 from ha_spark.api.native_apply import snapshot_soc
 from ha_spark.api.server import AppState
-from ha_spark.api.snapshot_v4 import Authority, BankSoc, Fallback
+from ha_spark.api.snapshot_v4 import (
+    Authority,
+    BankPackTelemetry,
+    BankSoc,
+    Fallback,
+    PackTelemetry,
+)
 from ha_spark.api.status_view import SocProjection, soc_block, soc_reason
 from ha_spark.authority import authority_view
 from ha_spark.daemon_channel import DaemonChannel
@@ -112,6 +118,42 @@ def native_state(tmp_path: Path, *, received: datetime = NOW) -> AppState:
     state.soc_observation_ok = measurement.ok
     state.plan = _plan()
     state.plan_at = NOW
+    return state
+
+
+def trusted_pack(soc: float, capacity_ah: float = 100.0) -> PackTelemetry:
+    return PackTelemetry(
+        trust="trusted", reason="ok", read_at=NOW.isoformat(), age_s=0.0,
+        soc_pct=soc, voltage_v=51.5, current_a=3.0,
+        max_cell_v=3.3, min_cell_v=3.2, capacity_ah=capacity_ah,
+    )
+
+
+UNTRUSTED_PACK = PackTelemetry(
+    trust="untrusted", reason="stale",
+    read_at=(NOW - timedelta(seconds=61)).isoformat(),
+    age_s=61.0, soc_pct=None, voltage_v=None, current_a=None,
+    max_cell_v=None, min_cell_v=None, capacity_ah=300.0,
+)
+
+
+def pack_block() -> BankPackTelemetry:
+    """The inverter leads while the packs wait: one trusted, one stale pack."""
+    return BankPackTelemetry(
+        source="inverter", trust="trusted", reason="ok",
+        packs={"pack_a": trusted_pack(31.0), "pack_b": UNTRUSTED_PACK},
+    )
+
+
+def pack_state(
+    tmp_path: Path, *, received: datetime = NOW, block: BankPackTelemetry | None = None,
+) -> AppState:
+    """An integration-owned site whose v9 snapshot carries pack telemetry."""
+    state = native_state(tmp_path, received=received)
+    link = state.integration_link
+    state.integration_link = replace(
+        link, v4=replace(link.v4, pack_telemetry={"bank": block or pack_block()}),
+    )
     return state
 
 
@@ -334,6 +376,94 @@ def test_soc_block_gates_the_native_percentage_in_python() -> None:
                      link_state="never_connected")["pct"] == 55.0
 
 
+# --- pack telemetry rows (#974) -------------------------------------------------------------------
+
+
+def test_pack_rows_show_the_source_and_each_packs_own_readings(tmp_path: Path) -> None:
+    payload = get_status(pack_state(tmp_path))
+    # The SoC row keeps the bank measurement; packs never replace it.
+    assert payload["soc"]["pct"] == 30.0
+    bank = payload["link"]["pack_telemetry"]["bank"]
+    assert bank["source"] == "inverter"
+    assert bank["reason"] is None  # Trusted: no failure sentence.
+    assert bank["packs"]["pack_a"] == {
+        "trust": "trusted", "reason": "ok", "age_s": 0,
+        "soc_pct": 31.0, "voltage_v": 51.5, "current_a": 3.0,
+        "max_cell_v": 3.3, "min_cell_v": 3.2, "capacity_ah": 100.0,
+    }
+    untrusted = bank["packs"]["pack_b"]
+    assert (untrusted["trust"], untrusted["reason"], untrusted["age_s"]) == (
+        "untrusted", "stale", 61)
+    assert all(untrusted[key] is None for key in (
+        "soc_pct", "voltage_v", "current_a", "max_cell_v", "min_cell_v"))
+    assert "sensor." not in json.dumps(payload)
+
+
+def test_payload_names_the_packs_once_they_lead(tmp_path: Path) -> None:
+    block = BankPackTelemetry(
+        source="packs", trust="trusted", reason="ok",
+        packs={"pack_a": trusted_pack(31.0), "pack_b": trusted_pack(33.0, 300.0)},
+    )
+    payload = get_status(pack_state(tmp_path, block=block))
+    bank = payload["link"]["pack_telemetry"]["bank"]
+    assert bank["source"] == "packs"
+    assert bank["reason"] is None
+
+
+def test_a_recovering_bank_names_no_source_and_keeps_its_trust(tmp_path: Path) -> None:
+    """Batch review of #968 (A): a recovering bank rides its trust through to Home."""
+    block = pack_block().model_copy(update={"source": "packs", "trust": "recovering"})
+    payload = get_status(pack_state(tmp_path, block=block))
+    bank = payload["link"]["pack_telemetry"]["bank"]
+    assert (bank["source"], bank["trust"], bank["reason"]) == ("packs", "recovering", None)
+
+
+def test_a_trusted_pack_still_shows_while_the_bank_soc_is_untrusted(
+    tmp_path: Path,
+) -> None:
+    state = pack_state(tmp_path, block=pack_block().model_copy(update={
+        "source": None, "trust": "untrusted", "reason": "disagreement",
+    }))
+    link = state.integration_link
+    reading = link.v4.banks[0].soc
+    assert reading is not None
+    state.integration_link = replace(link, v4=replace(link.v4, banks=(
+        BankSoc(id=link.v4.banks[0].id, soc=reading.model_copy(update={
+            "value": None, "trust": "untrusted", "reason": "disagreement"})),),
+    ))
+    measurement = snapshot_soc(state.integration_link, NOW, state.settings)
+    state.soc_projection = SocProjection.from_measurement(measurement)
+    state.soc_observation_ok = measurement.ok
+    payload = get_status(state)
+    assert payload["soc"]["pct"] is None
+    bank = payload["link"]["pack_telemetry"]["bank"]
+    assert bank["reason"] == "SoC sources disagree"
+    # A trusted pack's own reading is that pack's, never a bank figure.
+    assert bank["packs"]["pack_a"]["soc_pct"] == 31.0
+
+
+@pytest.mark.parametrize(("reason", "sentence"), [
+    ("ok", None),
+    ("disagreement", "SoC sources disagree"),
+    ("stale", "SoC report is stale"),
+])
+def test_bank_reason_becomes_the_one_source_sentence(
+    tmp_path: Path, reason: str, sentence: str | None,
+) -> None:
+    state = pack_state(tmp_path, block=pack_block().model_copy(update={
+        "source": None, "reason": reason,
+    }))
+    payload = get_status(state)
+    assert payload["link"]["pack_telemetry"]["bank"]["reason"] == sentence
+
+
+def test_pack_rows_are_null_when_the_link_is_not_connected(tmp_path: Path) -> None:
+    payload = get_status(pack_state(tmp_path, received=NOW - timedelta(seconds=200)))
+    assert payload["link"]["state"] == "unreachable"
+    assert payload["link"]["pack_telemetry"] is None
+    assert payload["soc"]["pct"] is None
+
+
 # --- applied and fallback -------------------------------------------------------------------------
 
 
@@ -424,6 +554,23 @@ def test_status_fixtures_are_self_consistent(scenario: str) -> None:
         # Native SoC is shown only while connected and ok, in both blocks.
         assert soc["pct"] is None
         assert link["native_soc_pct"] is None
+    packs = link.get("pack_telemetry")
+    if not (link["authority_owner"] == "integration" and link["state"] == "connected"):
+        # Pack rows follow the native SoC figure's rule: never while out of touch.
+        assert packs is None
+    if packs is not None:
+        readings = ("soc_pct", "voltage_v", "current_a", "max_cell_v", "min_cell_v")
+        for bank in packs.values():
+            # The bank's reason is the server's one-source sentence, never a code;
+            # a named source is a trusted one.
+            assert bank["source"] is None or bank["source"] in ("packs", "inverter")
+            assert (bank["reason"] is None) == (bank["source"] is not None)
+            for pack in bank["packs"].values():
+                if pack["trust"] == "trusted":
+                    assert pack["reason"] == "ok" and pack["soc_pct"] is not None
+                else:
+                    assert pack["reason"] != "ok"
+                    assert all(pack[key] is None for key in readings)
     if plan is not None:
         # Nothing is applied under unknown authority, a failed authority save, an
         # unsettled ownership handshake or a link out of touch; the payload rule.

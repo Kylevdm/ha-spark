@@ -3,7 +3,10 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from custom_components.ha_spark import soc_trust
+from custom_components.ha_spark.pack_trust import BankPackEvidence
 from custom_components.ha_spark.soc_trust import BankTrust, Policy, SocMonitor, check_soc
+from custom_components.ha_spark.wire import SOC_STATUSES
 
 NOW = datetime(2026, 10, 31, tzinfo=UTC)
 
@@ -285,3 +288,154 @@ def test_missing_power_discards_interval_and_breaks_rejected_sequence() -> None:
     assert at(100, 121).trust == "untrusted"
     at(50, 122)
     assert at(100, 123).trust == "untrusted"
+
+
+def pack_evidence(minute: int, value: float, current: float = 0) -> BankPackEvidence:
+    return BankPackEvidence("bank", (), 100, weighted_soc=value, mean_soc=value, current_a=current,
+                            read_at=NOW + timedelta(minutes=minute))
+
+
+def test_pack_jump_is_unrounded_and_recalibration_requires_a_later_report() -> None:
+    monitor = soc_trust.PackSocMonitor(Policy())
+    assert monitor.observe(pack_evidence(0, 50.01), NOW) == BankTrust(50.01, NOW, "trusted", "ok")
+    jump = pack_evidence(1, 52.99)
+    at = NOW + timedelta(minutes=1)
+    assert monitor.observe(jump, at).reason == "implausible"
+    assert monitor.observe(jump, at + timedelta(seconds=30)).reason == "implausible"
+    assert monitor.observe(jump, at + timedelta(minutes=1)).reason == "implausible"
+    later = at + timedelta(minutes=2)
+    assert monitor.observe(pack_evidence(3, 52.99), later) == BankTrust(
+        52.99, later, "trusted", "ok",
+    )
+
+
+@pytest.mark.parametrize(("value", "reason"), [(52.9, "ok"), (53.1, "implausible")])
+def test_pack_jump_budget_integrates_absolute_net_current_in_ah(value: float, reason: str) -> None:
+    monitor = soc_trust.PackSocMonitor(Policy())
+    monitor.observe(pack_evidence(0, 50, -120), NOW)
+    # The trapezoid is 1 Ah in one minute, giving a 3-point jump budget, not 2 or 4.
+    assert monitor.observe(pack_evidence(1, value), NOW + timedelta(minutes=1)).reason == reason
+
+
+def test_pack_jump_budget_integrates_magnitudes_when_net_current_reverses() -> None:
+    monitor = soc_trust.PackSocMonitor(Policy())
+    monitor.observe(pack_evidence(0, 50, -30), NOW)
+    # Magnitudes average to 60 A, not the 30 A magnitude of the signed average.
+    assert monitor.observe(pack_evidence(1, 52.75, 90), NOW + timedelta(minutes=1)).trust == (
+        "trusted"
+    )
+
+
+def test_changed_pack_soc_rebaselines_jump_and_consumes_its_flow_budget() -> None:
+    monitor = soc_trust.PackSocMonitor(Policy())
+    for minute, value in enumerate((50, 51.5, 53)):
+        assert monitor.observe(
+            pack_evidence(minute, value), NOW + timedelta(minutes=minute),
+        ).trust == "trusted"
+    assert monitor.observe(
+        pack_evidence(3, 55.9, 120), NOW + timedelta(minutes=3),
+    ).trust == "trusted"  # One Ah moved since 53%.
+    assert monitor.observe(
+        pack_evidence(4, 59.2, 0), NOW + timedelta(minutes=4),
+    ).reason == "implausible"  # Only one Ah moved since 55.9%.
+
+
+def test_pack_frozen_check_floors_soc_and_resets_on_whole_point_change() -> None:
+    def sample(minute: int, value: float) -> tuple[BankPackEvidence, datetime]:
+        return pack_evidence(minute, value, 90), NOW + timedelta(minutes=minute)
+
+    frozen = soc_trust.PackSocMonitor(Policy())
+    assert frozen.observe(*sample(0, 50.01)).trust == "trusted"
+    assert frozen.observe(*sample(1, 50.5)).trust == "trusted"
+    assert frozen.observe(*sample(2, 50.99)).reason == "implausible"
+
+    moving = soc_trust.PackSocMonitor(Policy())
+    for minute, value in enumerate((50.01, 50.5, 51.01, 51.5)):
+        assert moving.observe(*sample(minute, value)).trust == "trusted"
+    assert moving.observe(*sample(4, 51.99)).reason == "implausible"
+
+
+@pytest.mark.parametrize("missing", [None, BankPackEvidence("bank", (), 100)])
+def test_untrusted_pack_evidence_breaks_flow_integration(missing: BankPackEvidence | None) -> None:
+    monitor = soc_trust.PackSocMonitor(Policy())
+    monitor.observe(pack_evidence(0, 50, 60), NOW)
+    result = monitor.observe(missing, NOW + timedelta(minutes=5))
+    assert (result.trust, result.reason) == ("untrusted", "unavailable")
+    resumed = monitor.observe(pack_evidence(10, 50, 60), NOW + timedelta(minutes=10))
+    assert resumed.trust == "trusted"
+
+
+def test_pack_observation_deduplicates_minutes_and_ages_cached_report() -> None:
+    monitor = soc_trust.PackSocMonitor(Policy(soc_max_report_age_minutes=2))
+    first = monitor.observe(pack_evidence(0, 50.01), NOW)
+    assert monitor.observe(None, NOW + timedelta(seconds=30)) == first
+    # Without a new report each counted minute still judges the current sample: an unexplained
+    # change is refused, never ignored for the cached value (review of #972).
+    for minute in (1, 2):
+        result = monitor.observe(pack_evidence(0, 90), NOW + timedelta(minutes=minute))
+        assert (result.trust, result.reason) == ("untrusted", "implausible")
+    assert monitor.observe(pack_evidence(0, 90), NOW + timedelta(minutes=3)).reason == "stale"
+
+
+def test_pack_live_check_rejects_aged_and_missing_evidence_without_changing_view() -> None:
+    monitor = soc_trust.PackSocMonitor(Policy(soc_max_report_age_minutes=2))
+    evidence = pack_evidence(0, 50)
+    before = monitor.observe(evidence, NOW)
+    assert monitor.check(evidence, NOW + timedelta(minutes=2)) == before
+    at = NOW + timedelta(minutes=2, seconds=1)
+    assert monitor.check(evidence, at).reason == "stale"
+    assert monitor.check(None, at).reason == "unavailable"
+    assert monitor.view == before
+
+
+@pytest.mark.parametrize(("live", "reason"), [(51.8, "ok"), (53.7, "implausible")])
+def test_pack_live_check_neither_rebaselines_nor_advances_recalibration(
+    live: float, reason: str,
+) -> None:
+    monitor = soc_trust.PackSocMonitor(Policy())
+    before = monitor.observe(pack_evidence(0, 50), NOW)
+    at = NOW + timedelta(minutes=1)
+    for _ in range(2):
+        assert monitor.check(pack_evidence(1, live), at).reason == reason
+        assert monitor.view == before
+    at = NOW + timedelta(minutes=2)
+    assert monitor.observe(pack_evidence(2, 53.7), at).reason == "implausible"
+    at = NOW + timedelta(minutes=3)
+    assert monitor.observe(pack_evidence(3, 53.7), at).trust == "trusted"
+
+
+def test_disagreement_is_a_recognised_soc_status() -> None:
+    from typing import get_args
+
+    from custom_components.ha_spark.soc_trust import SocStatus
+
+    assert "disagreement" in get_args(SocStatus)
+    assert "disagreement" in SOC_STATUSES
+
+
+def test_pack_frozen_check_runs_without_a_new_report() -> None:
+    """Review of #972: an unchanged report time never skips the counted frozen check."""
+    monitor = soc_trust.PackSocMonitor(Policy())
+    assert monitor.observe(pack_evidence(0, 50.0, 90), NOW).reason == "ok"
+    # 90 A on 100 Ah is 1.5 % a minute; the same report stays fresh under the 10-minute policy.
+    assert monitor.observe(pack_evidence(0, 50.0, 90), NOW + timedelta(minutes=1)).reason == "ok"
+    assert monitor.observe(
+        pack_evidence(0, 50.0, 90), NOW + timedelta(minutes=2)).reason == "implausible"
+
+
+def test_pack_recalibration_never_excuses_a_frozen_reading() -> None:
+    """Review of #972: a repeated value confirms only an unexplained jump."""
+    monitor = soc_trust.PackSocMonitor(Policy())
+    assert monitor.observe(pack_evidence(0, 50.1, 180), NOW).reason == "ok"
+    for minute in (1, 2):
+        result = monitor.observe(pack_evidence(minute, 50.2, 180),
+                                 NOW + timedelta(minutes=minute))
+        assert (result.trust, result.reason) == ("untrusted", "implausible")
+
+
+def test_pack_live_check_refuses_non_finite_current() -> None:
+    """Review of #972: the live check rejects a non-finite current on its own."""
+    monitor = soc_trust.PackSocMonitor(Policy())
+    assert monitor.observe(pack_evidence(0, 50), NOW).reason == "ok"
+    result = monitor.check(pack_evidence(0, 50, float("nan")), NOW + timedelta(seconds=30))
+    assert result.trust == "untrusted"

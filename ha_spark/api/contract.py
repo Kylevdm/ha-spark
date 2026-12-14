@@ -41,8 +41,8 @@ from ha_spark.energy.v2l import V2LSession, delivered_fraction, savings
 if TYPE_CHECKING:
     from ha_spark.energy.plan_run import PlanRun
 
-API_VERSION: Final = 8
-SUPPORTED_API_VERSIONS: Final = frozenset({1, 2, 3, 4, 5, 6, 7, 8})
+API_VERSION: Final = 9
+SUPPORTED_API_VERSIONS: Final = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9})
 
 
 class SiteSnapshot(BaseModel):
@@ -169,6 +169,37 @@ def major_load_observations(link: IntegrationLink) -> tuple[MajorLoadObservation
     )
 
 
+def _pack_telemetry_view(link: IntegrationLink, now: datetime) -> dict[str, object] | None:
+    """Allowlisted pack display evidence (#968 D10); never a planning input.
+
+    The age is computed at request time from the SoC report, not the wire's
+    send-time age. An untrusted pack carries no reading (the wire model
+    guarantees it), so no figure is copied for one.
+    """
+    v4 = link.v4
+    if v4 is None or v4.owner != "integration" or v4.pack_telemetry_reason is not None:
+        return None
+    if v4.pack_telemetry is None:
+        return None
+    banks: dict[str, object] = {}
+    for bank_id, bank in v4.pack_telemetry.items():
+        packs: dict[str, object] = {}
+        for pack_id, pack in bank.packs.items():
+            age = (
+                max(0, int((now - pack.read_at).total_seconds()))
+                if pack.read_at is not None else None
+            )
+            packs[pack_id] = {
+                "trust": pack.trust, "reason": pack.reason, "age_s": age,
+                "soc_pct": pack.soc_pct, "voltage_v": pack.voltage_v,
+                "current_a": pack.current_a, "max_cell_v": pack.max_cell_v,
+                "min_cell_v": pack.min_cell_v, "capacity_ah": pack.capacity_ah,
+            }
+        banks[bank_id] = {"source": bank.source, "trust": bank.trust,
+                          "reason": bank.reason, "packs": packs}
+    return banks
+
+
 def link_view(link: IntegrationLink, now: datetime) -> dict[str, object]:
     """Allowlisted read-only diagnostics; liveness grants no authority."""
     snapshot = link.snapshot
@@ -210,6 +241,7 @@ def link_view(link: IntegrationLink, now: datetime) -> dict[str, object]:
             and link.v4.flexibility_events is not None
             and link.v4.flexibility_events_reason is None
         ) else None,
+        "pack_telemetry": _pack_telemetry_view(link, now),
         "topology_source": link.topology.kind,
         "topology_revision": link.topology.revision,
         "topology_reason": link.topology.reason,
@@ -262,7 +294,7 @@ def plan_summary(
             plan, plan_at, soc_observation_ok, built_at,
             settings.timezone if settings is not None else "UTC",
             authority.state.holds if authority is not None and authority.state is not None else (),
-            guard_limited=guard_limited,
+            guard_limited=guard_limited, api_version=api_version,
         ),
         "v2l": v2l_block(session, settings),
         "authority": authority_block(authority or AuthorityInputs(None, False, False)),
@@ -395,7 +427,7 @@ def _finite(value: object, ndigits: int) -> float | None:
 def plan_block(
     plan: ChargePlan | None, computed_at: datetime | None, soc_observation_ok: bool,
     now: datetime, timezone: str, holds: tuple[HoldRecord, ...],
-    *, guard_limited: bool = False,
+    *, guard_limited: bool = False, api_version: int = API_VERSION,
 ) -> dict[str, object] | None:
     """Allowlisted numbers and status; never device identifiers or driver text."""
     if plan is None or computed_at is None:
@@ -415,6 +447,9 @@ def plan_block(
             soc_reason = "".join(c for c in plan.soc.reason if c.isprintable())[:200]
         except (ArithmeticError, TypeError, ValueError):
             soc_reason = ""
+    soc_status = plan.soc.status
+    if api_version < 9 and soc_status == SocStatus.DISAGREEMENT:
+        soc_status = SocStatus.IMPLAUSIBLE
     soc_trusted = plan.soc.ok and soc_observation_ok
     export_pct = _finite(plan.export_soc_needed_pct, 0) if soc_trusted else None
     export_at = _instant(plan.export_soc_needed_at) if export_pct is not None else None
@@ -433,9 +468,9 @@ def plan_block(
             "reason": (status.reason if soc_trusted else _SOC_MASKED) if status else None,
             "model": plan.model if plan.model in {"daily", "slots"} else "daily",
             "strategy": plan.strategy if plan.strategy in {"deficit", "fill"} else "deficit",
-            "soc_status": plan.soc.status.value,
+            "soc_status": soc_status.value,
             # The reason can embed the SoC entity's raw state: printable, bounded, never empty.
-            "soc_reason": soc_reason or plan.soc.status.value,
+            "soc_reason": soc_reason or soc_status.value,
             "export_soc_needed_pct": export_pct if export_at is not None else None,
             "export_soc_needed_at": export_at,
         },

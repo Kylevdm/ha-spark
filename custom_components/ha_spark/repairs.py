@@ -1,4 +1,4 @@
-"""Observe-only authority recovery and explicit native inverter clock repair.
+"""Authority recovery, explicit inverter clock repair and the pack mapping checklist.
 
 Uses HA's repairs issue_handler.ConfirmRepairFlow confirm-step contract and
 helpers.issue_registry issue data to select the affected config entry.
@@ -15,6 +15,8 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import issue_registry as ir
 
 from .const import DOMAIN
+from .pack_preset import checklist, unmapped_packs
+from .pack_trust import owned
 
 if TYPE_CHECKING:
     from . import SparkConfigEntry
@@ -96,9 +98,38 @@ class ClockRepairFlow(RepairsFlow):
         )
 
 
+class UnmappedPackRepairFlow(RepairsFlow):
+    """Show the preset checklist without dismissing an unresolved mapping issue."""
+
+    def __init__(self, entry: SparkConfigEntry | None) -> None:
+        super().__init__()
+        self._entry = entry
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None,
+    ) -> RepairsFlowResult:
+        return await self.async_step_confirm()
+
+    async def async_step_confirm(
+        self, user_input: dict[str, Any] | None = None,
+    ) -> RepairsFlowResult:
+        entry = self._entry
+        if entry is None or not hasattr(entry, "runtime_data") or not owned(entry.runtime_data):
+            return self.async_abort(reason="entry_unavailable")
+        packs = unmapped_packs(self.hass, entry.runtime_data.packs.mapping)
+        if not packs:
+            return self.async_abort(reason="pack_preset_empty")
+        if user_input is not None:
+            return self.async_abort(reason="mapping_required")
+        return self.async_show_form(
+            step_id="confirm", data_schema=probatio.Schema({}),
+            description_placeholders=checklist(packs),
+        )
+
+
 async def async_create_fix_flow(
     hass: HomeAssistant, issue_id: str, data: dict[str, str | int | float | None] | None,
-) -> AuthorityRepairFlow | ClockRepairFlow:
+) -> AuthorityRepairFlow | ClockRepairFlow | UnmappedPackRepairFlow:
     """Resolve the issue's entry without accepting owner-entered paths or modes."""
     entry_id = data.get("entry_id") if data else None
     entry: SparkConfigEntry | None = (
@@ -107,4 +138,8 @@ async def async_create_fix_flow(
     if issue_id.startswith("clock_drift_"):
         inverter_id = data.get("inverter_id") if data else None
         return ClockRepairFlow(entry, inverter_id if isinstance(inverter_id, str) else None)
+    if issue_id.startswith("pack_unmapped_"):
+        return UnmappedPackRepairFlow(
+            entry if entry is not None and entry.domain == DOMAIN else None,
+        )
     return AuthorityRepairFlow(entry)

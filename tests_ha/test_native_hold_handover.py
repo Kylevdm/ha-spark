@@ -83,7 +83,7 @@ async def held(c: SparkCoordinator, monkeypatch: pytest.MonkeyPatch,
     monkeypatch.setattr(c, "soc", SimpleNamespace(
         trusted=lambda b: bank.trust == "trusted",
         increases_allowed=lambda b: bank.trust == "trusted",
-        bank=lambda b: bank, snapshot=lambda: [], observe=lambda now: None,
+        bank=lambda b: bank, snapshot=lambda api_version=8: [], observe=lambda now: None,
         fallback_requested=False, recovery_ready=False))
     c.hass.states.async_set("sensor.ev", "charging")
     report_dispatch(c)

@@ -7,7 +7,10 @@ link view and the mode facts. Nothing here writes, opens a store or grants
 authority; every field is display-only. Untrusted SoC masks every SoC-derived
 sentence with the one fixed ``plan_view._SOC_MASKED`` line before serialisation,
 and ``SocMeasurement.reason`` never reaches the payload: failure wording comes
-only from ``plan_view._SOC_WARNINGS``.
+only from ``plan_view._SOC_WARNINGS``. The link's pack telemetry block is
+copied for Home under the same rules: null unless the link is connected, each
+bank's reason turned into the one-source sentence, and every pack figure shown
+per pack, never as a bank SoC.
 """
 
 from __future__ import annotations
@@ -93,6 +96,33 @@ def soc_block(
     return {"status": status, "pct": pct, "age_s": age_s, "reason": soc_reason(status)}
 
 
+def _pack_rows(link: dict[str, object]) -> dict[str, object]:
+    """The pack telemetry block as Home shows it (#968 D12); display only.
+
+    The whole block is null unless the integration link is connected, the
+    native SoC figure's rule (owner ruling 1). Each bank's reason code becomes
+    the one-source ``soc_reason`` sentence, so no bank code reaches the
+    browser; pack reason codes stay for Home's fixed word tables. The bank's
+    own trust rides along for Home's source line. A trusted
+    pack's readings are that pack's own, never a bank figure (ruling 2): the
+    SoC row stays ``soc_block``'s.
+    """
+    if link.get("state") != "connected":
+        if link.get("pack_telemetry") is None:
+            return link
+        return {**link, "pack_telemetry": None}
+    packs = link.get("pack_telemetry")
+    if not isinstance(packs, dict):
+        return link
+    blocks: dict[str, object] = {}
+    for bank_id, bank in packs.items():
+        if isinstance(bank, dict):
+            reason = bank.get("reason")
+            blocks[bank_id] = {**bank, "reason": soc_reason(
+                reason if isinstance(reason, str) else None)}
+    return {**link, "pack_telemetry": blocks}
+
+
 def _fallback_block(authority: dict[str, Any]) -> dict[str, list[str]] | None:
     """The active fallback's causes as codes; None while off or unknown."""
     view = authority.get("fallback")
@@ -133,6 +163,7 @@ def status_payload(
     operating_mode = mode_word if isinstance(mode_word, str) else None
     owner = link.get("authority_owner")
     link_state = link.get("state")
+    link = _pack_rows(link)
     # Nothing is being applied while the authority mode is unknown, an authority
     # save has failed, the ownership handshake is still pending or unknown, or
     # an integration-owned site is out of touch with the integration: the same

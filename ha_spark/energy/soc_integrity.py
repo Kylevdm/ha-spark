@@ -47,6 +47,7 @@ class SocStatus(StrEnum):
 
     OK = "ok"
     IMPLAUSIBLE = "implausible"
+    DISAGREEMENT = "disagreement"
     READ_FAILED = "read_failed"
     UNAVAILABLE = "unavailable"
     MALFORMED = "malformed"
@@ -103,6 +104,8 @@ class SocMeasurement:
             return f"SoC {self.soc_now:.0f}% reported {self.age_s:.0f}s ago"
         if self.status is SocStatus.IMPLAUSIBLE:
             return self.energy_reason or "SoC disagrees with battery energy flow"
+        if self.status is SocStatus.DISAGREEMENT:
+            return "SoC sources disagree"
         if self.status is SocStatus.READ_FAILED:
             return "SoC read from Home Assistant failed"
         if self.status is SocStatus.UNAVAILABLE:
