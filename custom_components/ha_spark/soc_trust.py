@@ -11,14 +11,18 @@ SoC, persistence, fallback application or write permission lives here.
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from math import isfinite
-from typing import Annotated, Literal
+from math import floor, isfinite
+from typing import TYPE_CHECKING, Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+
+if TYPE_CHECKING:
+    from .pack_trust import BankPackEvidence
 
 SocStatus = Literal[
     "ok", "implausible", "read_failed", "unavailable", "malformed", "not_finite",
     "out_of_range", "report_time_unusable", "report_time_future", "stale", "unchanged_too_long",
+    "disagreement",
 ]
 ENERGY_TOLERANCE_PCT = 2.0
 
@@ -234,5 +238,144 @@ class SocMonitor:
                 result = BankTrust(result.value, result.read_at, "recovering", "ok")
         else:
             self.failures = 0
+        self.view = result
+        return result
+
+
+_PACK_REASONS: dict[str, SocStatus] = {
+    "stale": "stale", "report_time_future": "report_time_future", "bad_value": "malformed",
+    "link_down": "read_failed", "bus_problem": "read_failed", "no_reading": "unavailable",
+}
+
+
+def _missing_evidence(evidence: BankPackEvidence | None) -> BankTrust:
+    """Untrusted, with the first untrusted pack's reason in SoC vocabulary."""
+    reason: SocStatus = "unavailable"
+    if evidence is not None:
+        first = next((p for p in evidence.packs if not p.trusted), None)
+        if first is not None:
+            reason = _PACK_REASONS.get(first.reason, "unavailable")
+    return BankTrust(None, None, "untrusted", reason)
+
+
+class PackSocMonitor:
+    """Pack SoC plausibility for one bank (#968 D5, ADR-0018). No failure counting.
+
+    The flow is the magnitude of the packs' signed current sum, integrated by
+    trapezoid in Ah and compared with total mapped capacity. Jumps are judged on
+    the unrounded capacity-weighted SoC; a later read with the same rejected
+    value confirms a BMS recalibration, which excuses a jump and nothing else.
+    The frozen check uses the SoC rounded down to a whole percent: its baseline
+    and flow reset whenever that changes. Every counted minute judges the current
+    sample, whether or not its report time advanced. `check` judges a live sample
+    the same way without changing any state, and never passes while the last
+    counted minute's verdict is a failure.
+    """
+
+    def __init__(self, policy: Policy | None = None) -> None:
+        self.policy = policy or Policy()
+        self.view = BankTrust()
+        self._minute: int | None = None
+        self._read_at: datetime | None = None
+        self._baseline: float | None = None
+        self._flow_ah = 0.0
+        self._frozen_floor: int | None = None
+        self._frozen_ah = 0.0
+        self._current_at: datetime | None = None
+        self._current: float | None = None
+        self._rejected: float | None = None
+
+    @property
+    def last_minute(self) -> int | None:
+        return self._minute
+
+    def _judge(self, value: float, read_at: datetime, now: datetime, capacity_ah: float,
+               flow_ah: float, frozen_ah: float) -> tuple[BankTrust, bool]:
+        """The verdict, and whether it failed only on a jump (recalibration may excuse that)."""
+        max_age = timedelta(minutes=self.policy.soc_max_report_age_minutes)
+        result = check_soc(value, read_at, now=now, max_age=max_age)
+        if result.reason != "ok":
+            return result, False
+        bad = BankTrust(value, read_at, "untrusted", "implausible")
+        if not (isfinite(capacity_ah) and capacity_ah > 0 and isfinite(flow_ah)
+                and isfinite(frozen_ah)):
+            return bad, False
+        if (self._frozen_floor is not None and floor(value) == self._frozen_floor
+                and frozen_ah / capacity_ah * 100 > ENERGY_TOLERANCE_PCT):
+            return bad, False
+        if self._baseline is not None and abs(value - self._baseline) > (
+                flow_ah / capacity_ah * 100 + ENERGY_TOLERANCE_PCT):
+            return bad, True
+        return result, False
+
+    def _flow(self, current: float, now: datetime) -> float:
+        if self._current_at is None or self._current is None:
+            return 0.0
+        elapsed = max(0.0, (now - self._current_at).total_seconds())
+        return (abs(self._current) + abs(current)) / 2 * elapsed / 3600
+
+    @staticmethod
+    def _usable(evidence: BankPackEvidence | None) -> bool:
+        return (evidence is not None and evidence.trusted and evidence.weighted_soc is not None
+                and evidence.read_at is not None and evidence.current_a is not None
+                and isfinite(evidence.current_a) and isfinite(evidence.weighted_soc))
+
+    def check(self, evidence: BankPackEvidence | None, now: datetime) -> BankTrust:
+        """Judge a live sample like `observe`, without advancing anything."""
+        if self.view.reason != "ok":
+            return BankTrust(None, None, "untrusted", self.view.reason)
+        if not self._usable(evidence):
+            return _missing_evidence(evidence)
+        assert evidence is not None and evidence.weighted_soc is not None
+        assert evidence.read_at is not None and evidence.current_a is not None
+        added = self._flow(evidence.current_a, now)
+        result, _ = self._judge(evidence.weighted_soc, evidence.read_at, now,
+                                evidence.capacity_ah, self._flow_ah + added,
+                                self._frozen_ah + added)
+        # Never more permissive than observe: no recalibration is accepted here.
+        return result
+
+    def observe(self, evidence: BankPackEvidence | None, now: datetime) -> BankTrust:
+        """At most one counted observation per wall minute; earlier minutes are ignored."""
+        minute = int(now.timestamp() // 60)
+        if self._minute is not None and minute <= self._minute:
+            return self.view
+        self._minute = minute
+        if not self._usable(evidence):
+            # Missing evidence breaks the flow integration; the baselines stay.
+            self._current_at = self._current = None
+            self._rejected = None
+            self.view = (_missing_evidence(evidence) if evidence is None or not evidence.trusted
+                         else BankTrust(None, None, "untrusted", "implausible"))
+            return self.view
+        assert evidence is not None and evidence.weighted_soc is not None
+        assert evidence.read_at is not None and evidence.current_a is not None
+        value, read_at = evidence.weighted_soc, evidence.read_at
+        added = self._flow(evidence.current_a, now)
+        self._flow_ah += added
+        self._frozen_ah += added
+        self._current_at, self._current = now, evidence.current_a
+        fresh = self._read_at is None or read_at > self._read_at
+        result, jump_only = self._judge(value, read_at, now, evidence.capacity_ah,
+                                        self._flow_ah, self._frozen_ah)
+        if not fresh:
+            # No new report: judge the sample, but never rebaseline or confirm a recalibration.
+            if result.reason == "ok" and self.view.reason != "ok":
+                result = BankTrust(value, read_at, "untrusted", self.view.reason)
+            self.view = result
+            return result
+        self._read_at = read_at
+        if jump_only and value != self._baseline:
+            if value == self._rejected:
+                # The same changed value on a later report: a BMS recalibration.
+                result = BankTrust(value, read_at, "trusted", "ok")
+            self._rejected = value if result.reason != "ok" else None
+        else:
+            self._rejected = None
+        if result.reason == "ok":
+            if value != self._baseline:
+                self._baseline, self._flow_ah = value, 0.0
+            if floor(value) != self._frozen_floor:
+                self._frozen_floor, self._frozen_ah = floor(value), 0.0
         self.view = result
         return result

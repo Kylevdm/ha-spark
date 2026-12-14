@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 
 _GRACE = timedelta(minutes=15)
 _KEYS = ("pack_mapping_invalid", "pack_untrusted", "pack_unmapped", "pack_finding",
-         "pack_problem_unavailable")
+         "pack_problem_unavailable", "pack_disagreement")
 
 
 def clear_pack_issues(hass: HomeAssistant, entry_id: str, keep: set[str]) -> None:
@@ -85,6 +85,8 @@ class PackHealth:
         if mapping is not None and policy is not None:
             evidence = c.packs.banks(now)
             for bank in mapping.banks:
+                if c.soc.disagreement(bank.bank_id):
+                    issue("pack_disagreement", bank.bank_id, bank=bank.bank_id)
                 for view in evidence[bank.bank_id].packs:
                     if view.trusted:
                         self._untrusted_since.pop(view.pack_id, None)
