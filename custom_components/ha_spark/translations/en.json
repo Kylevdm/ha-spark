@@ -48,6 +48,38 @@
     }
   },
   "issues": {
+    "pack_mapping_invalid": {
+      "title": "Pack telemetry mapping is invalid",
+      "description": "Pack telemetry is off because the mapping is invalid or its battery bank was removed. Open Pack telemetry in the integration options to map the packs again or clear the mapping."
+    },
+    "pack_untrusted": {
+      "title": "Battery pack {pack} has been untrusted for 15 minutes",
+      "description": "Check the pack's link, mapped entities, units and SoC report times. This repair clears when the pack is trusted again."
+    },
+    "pack_unmapped": {
+      "title": "bms-flux pack {pack} is not mapped",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "bms-flux pack checklist",
+            "description": "Unmapped bms-flux packs: {packs}. Open the [ha-spark integration options](/config/integrations/integration/ha_spark) and choose Pack telemetry → bms-flux preset to select the packs and confirm their mapping. This repair clears when its pack is mapped or removed."
+          }
+        },
+        "abort": {
+          "entry_unavailable": "The config entry is not loaded or the integration does not own this site.",
+          "pack_preset_empty": "No unmapped bms-flux packs found.",
+          "mapping_required": "Use Pack telemetry in the integration options to map these packs."
+        }
+      }
+    },
+    "pack_finding": {
+      "title": "Battery pack telemetry finding: {name}",
+      "description": "The problem entity `{entity}` reported a finding. This repair stays until the entity reports a fresh off. A finding does not block pack trust."
+    },
+    "pack_problem_unavailable": {
+      "title": "Battery pack health entity unavailable: {name}",
+      "description": "Check that `{entity}` still reports on or off, or update the mapping in Pack telemetry."
+    },
     "evidence_options_invalid": {
       "title": "Protection evidence options need saving again",
       "description": "The stored native protection evidence settings are invalid, for example an entity source without a maximum age. Open the integration options, choose Native protection evidence, check every source and its maximum age, then continue to Site topology and Save. Until then no new protection hold starts, and an existing hold is kept until its last trusted dispatch end or an explicit handover."
@@ -324,7 +356,13 @@
     }
   },
   "options": {
+    "abort": {
+      "pack_topology_missing": "Pack telemetry requires a topology with a native inverter.",
+      "pack_preset_empty": "No unmapped bms-flux packs found. Check the MQTT devices or map a pack manually.",
+      "pack_policy_invalid": "Save a valid Native SoC trust policy before mapping packs."
+    },
     "error": {
+      "invalid_pack_mapping": "Check the pack mapping. Use each pack id and entity only once, enter a capacity above 0 and at most 2000 Ah, and set a freshness limit of 10–86400 seconds. A link entity needs a good value.",
       "invalid_notify_target": "Enter a bare lowercase notify service name using letters, numbers and underscores, not notify. or send_message.",
       "unknown_notify_target": "This notify service is not available. Choose an existing service or leave the field empty.",
       "invalid_manual_time": "Enter a valid HH:MM deadline and household time zone.",
@@ -381,8 +419,63 @@
           "fallback": "Native fallback schedule",
           "flexibility_events": "Flexibility events",
           "dispatch_handover": "Dispatch purchase handover",
+          "pack_telemetry": "Pack telemetry",
           "topology": "Site topology and limits"
         }
+      },
+      "pack_telemetry": {
+        "title": "Pack telemetry",
+        "menu_options": {
+          "pack_preset": "bms-flux preset",
+          "pack_manual": "Add or edit a pack manually",
+          "pack_clear": "Clear the mapping"
+        }
+      },
+      "pack_preset": {
+        "title": "bms-flux pack checklist",
+        "description": "Unmapped bms-flux packs: {packs}. Select the packs that belong to this battery bank. Review the suggested entities and enter the full capacity of each pack.",
+        "data": {
+          "bank_id": "Battery bank",
+          "packs": "Battery packs to map"
+        }
+      },
+      "pack_manual": {
+        "title": "Map a battery pack",
+        "description": "Choose the battery bank. Leave the existing pack blank to add a pack.",
+        "data": {
+          "bank_id": "Battery bank",
+          "existing_pack": "Existing battery pack (optional)"
+        }
+      },
+      "pack_item": {
+        "title": "Battery pack {pack}",
+        "description": "Map numeric entities reporting %, V and A. Enter full capacity in Ah. The Native SoC trust policy caps the freshness limit.",
+        "data": {
+          "id": "Pack id",
+          "soc_entity": "Reported SoC (%)",
+          "voltage_entity": "Pack voltage (V)",
+          "current_entity": "Pack current (A)",
+          "current_sign": "Current sign convention",
+          "max_cell_entity": "Highest cell voltage (V, optional)",
+          "min_cell_entity": "Lowest cell voltage (V, optional)",
+          "capacity_ah": "Full capacity (Ah)",
+          "max_age_s": "SoC freshness limit (seconds)",
+          "link_entity": "Link status (optional)",
+          "link_good": "Link status when good (optional)",
+          "problem_entities": "Pack finding entities (optional)"
+        }
+      },
+      "pack_bank": {
+        "title": "Battery bank health",
+        "description": "A bus problem blocks pack trust. Finding entities raise a repair without blocking trust. Save to apply the mapping without changing the site topology.",
+        "data": {
+          "bus_problem_entity": "Bus problem (optional)",
+          "problem_entities": "Bank finding entities (optional)"
+        }
+      },
+      "pack_clear": {
+        "title": "Clear pack telemetry",
+        "description": "Remove all pack telemetry mappings. The site topology and limits will not change."
       },
       "notify": {
         "title": "Notify target",
