@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.51.0
+
+- When a base-load hour exceeds the site's power limits or has no grid import reading, it keeps
+  the previous running total instead of writing an estimate or leaving a stale value. If the
+  site's limits are incomplete, the ceiling is 24 kWh per hour.
+- Rolling refreshes leave existing history alone if they cannot continue its running total.
+  They resume once usable history is older than the refresh window. Run a full backfill if the
+  warning persists. Unsupported units stop the import, and invalid readings such as NaN count
+  as missing.
+- On sites that derive base load, `ha-spark health` warns when Octopus Intelligent is configured
+  or an EV dispatch is detected but no EV energy sensor is set. Without that sensor, car charging
+  counts as house load.
+- **Battery packs as a second SoC source (#968).** On integration-owned sites, planning keeps a trusted SoC while the inverter's battery link drops, because it can lead from the battery packs. This doesn't make the inverter's link better: writes to the inverter still fail while its link is down.
+- **Options → Pack telemetry (#971).** Map the battery packs in the integration options, with a bms-flux preset or by hand for any other BMS reader: each pack's readings, full capacity and freshness limit. Home Assistant raises a repair when a pack has been untrusted for 15 minutes, when bms-flux publishes an unmapped pack (its fix lists what to map in **Options → Pack telemetry**), when the mapping is invalid, and for a pack problem finding. The preset needs bms-flux's reported SoC to use `force_update` (bms-flux 0.1.3 or later); without it a resting pack goes stale and the inverter leads.
+- **Disagreement between SoC sources (#972).** If the inverter and the packs' average differ by more than 3 points for 5 minutes, the bank's SoC is untrusted until both agree again for the recovery period. `soc_integrity` fallback counts minutes with no trusted source in use, so a failure in a source that isn't in use never counts.
+- **API version 9 carries the SoC in use (#973).** From version 9 the integration sends the SoC source in use and each pack's telemetry; an older add-on keeps planning on the inverter's SoC. Both halves must be updated to 0.51.0 for the add-on to plan on the packs' figure, which can read up to about 1 point above the inverter's rounded-down figure.
+- **Home and the SoC trust sensor show the packs (#974).** Home names the SoC source in use and lists each pack with its trust, readings and, for an untrusted pack, its reason and report age. The SoC trust sensor gains a `source` attribute; the SoC sensor keeps the inverter's own reading.
+
 ## 0.50.0
 
 - Legacy Solis holds: after a restart, a hold whose Off write was never confirmed is no longer adopted as ha-spark's own just because the power switch reads Off, since that Off may be yours. ha-spark never turns that switch back On; it sends **ha-spark hold not confirmed** once, and you switch it On yourself.
