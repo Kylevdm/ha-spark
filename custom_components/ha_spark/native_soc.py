@@ -352,16 +352,22 @@ class NativeSoc:
         return (state is not None and "soc_integrity" not in state.fallback.causes
                 and self.all_trusted)
 
-    def snapshot(self) -> list[dict[str, object]]:
+    def snapshot(self, api_version: int = 8) -> list[dict[str, object]]:
+        """Per-bank SoC for the wire (#968 D10).
+
+        From api_version 9 it is the SoC in use (`bank`), `disagreement` included. Below 9 it is
+        the inverter's SoC, and a disagreement is sent as implausible (owner ruling).
+        """
         banks: list[dict[str, object]] = []
         if self.topology is None:
             return banks
         for bank in self.topology.banks:
-            # Below api_version 9 the wire carries the inverter's SoC; a disagreement is sent as
-            # implausible (#968 D10, owner ruling).
-            view = self.inverter_view(bank.id)
-            if self.disagreement(bank.id):
-                view = BankTrust(view.value, view.read_at, "untrusted", "implausible")
+            if api_version >= 9:
+                view = self.bank(bank.id)
+            else:
+                view = self.inverter_view(bank.id)
+                if self.disagreement(bank.id):
+                    view = BankTrust(view.value, view.read_at, "untrusted", "implausible")
             banks.append({"id": bank.id, "soc": {
                 "value": view.value, "read_at": view.read_at.isoformat() if view.read_at else None,
                 "trust": view.trust, "reason": view.reason,
