@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.51.1
+
+- **A gateway reconnect no longer cuts the overnight charge (#981).** On integration-owned Solis sites, if the gateway reconnected during an Octopus dispatch inside the overnight charge window, the next protection check couldn't see the window yet. It started a dispatch and EV hold and switched the inverter Off until the dispatch ended, which stopped the overnight charge. The check now reads the charge window and battery power from the inverter first. If that read fails, the hold still starts as before.
+
 ## 0.51.0
 
 - When a base-load hour exceeds the site's power limits or has no grid import reading, it keeps
