@@ -32,12 +32,17 @@ from .native_hold import (
     remapped,
 )
 from .native_power import async_write_power_locked, decode_power, polled_power
-from .solis_frames import Reading
+from .solis_frames import FRAMES, Reading
 from .solis_transport import valid_words
 from .topology import Inverter, Topology, validate_topology
 
 if TYPE_CHECKING:
     from .coordinator import SparkCoordinator
+
+# The frames the overnight exclusion reads: Slot 1 times and battery power.
+EXCLUSION_FRAMES = tuple(f for f in FRAMES if f.key in ("holding_43141", "input_33132"))
+# The resident window's own freshness limit in native_evidence._window.
+EXCLUSION_MAX_AGE_S = 60
 
 
 class NativeHolds:
@@ -231,6 +236,12 @@ class NativeHolds:
                                  "retained. Move to Observe before using the replacement mapping.")
                 return False
             self._clear_notice("remap")
+            # The overnight exclusion needs the resident window and battery
+            # direction from this connection; after a reconnect the poll may
+            # not have re-read them yet, so read them now (#981). A failed
+            # read stays unknown, which still holds.
+            for inverter in c.native.inverters.values():
+                await c.native.async_refresh(inverter, EXCLUSION_FRAMES, now, EXCLUSION_MAX_AGE_S)
             evidence = self.evidence.read(now)
             success = True
             for inverter in c.native.inverters.values():

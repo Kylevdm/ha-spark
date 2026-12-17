@@ -20,8 +20,8 @@ from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
 from .modbus_fence import hub_conflict
-from .native_hold import hold_identity_valid
-from .solis_frames import SOC_SETTLE_FRAMES, Reading, Schedule
+from .native_hold import fresh, hold_identity_valid
+from .solis_frames import SOC_SETTLE_FRAMES, Frame, Reading, Schedule
 from .solis_identity import caching_on, identity_reason
 from .solis_transport import PymodbusTcpTransport, Transport, TransportError, valid_words
 from .topology import Inverter, Topology, validate_topology
@@ -264,30 +264,54 @@ class NativeDevices:
             if item is None:
                 return
             inverter_id, frame = item
-            inverter = self.inverters[inverter_id]
-            transport = self.transport(inverter)
-            read = transport.read_input if frame.bank == "input" else transport.read_holding
-            registers = None
             self.poll_task = asyncio.current_task()
             try:
-                result = await read(frame.address, frame.count, device_id=inverter.gateway_unit_id)
-                if (result.error is None and len(result.registers) == frame.count
-                        and valid_words(result.registers)):
-                    registers = result.registers
-            except Exception:
-                # Fixed unknown result, with no untrusted transport exception text.
-                pass
+                await self._read_frame_locked(self.inverters[inverter_id], frame)
             finally:
                 self.poll_task = None
-            settling = False
-            if frame.key == "input_33132" and registers is not None:
-                epoch, count = self.battery_frames.get(inverter_id, (None, 0))
-                count = count + 1 if epoch == transport.connection_epoch else 1
-                self.battery_frames[inverter_id] = (transport.connection_epoch, count)
-                settling = count <= SOC_SETTLE_FRAMES
-            self.readings[inverter_id][frame.key] = Reading(
-                dt_util.utcnow(), registers, transport.connection_epoch, settling)
         self.changed()
+
+    async def async_refresh(self, inverter: Inverter, frames: tuple[Frame, ...],
+                            now: datetime, max_age_s: float) -> None:
+        """Read now any of these frames the current connection lacks or holds stale.
+
+        For a caller that must decide on a fresh frame before the next due poll
+        (#981); a failed read leaves it unknown, exactly as a failed poll does.
+        """
+        if self.closed or not self.polling or not self.connected(inverter):
+            return
+        due = tuple(f for f in frames if (r := self.reading(inverter, f.key)) is None
+                    or not fresh(r.read_at, now, max_age_s))
+        if not due:
+            return
+        async with self.lock:
+            if self.closed or not self.polling:
+                return
+            for frame in due:
+                await self._read_frame_locked(inverter, frame)
+        self.changed()
+
+    async def _read_frame_locked(self, inverter: Inverter, frame: Frame) -> None:
+        """One frame read and stored as the poll stores it; the caller holds ``lock``."""
+        transport = self.transport(inverter)
+        read = transport.read_input if frame.bank == "input" else transport.read_holding
+        registers = None
+        try:
+            result = await read(frame.address, frame.count, device_id=inverter.gateway_unit_id)
+            if (result.error is None and len(result.registers) == frame.count
+                    and valid_words(result.registers)):
+                registers = result.registers
+        except Exception:
+            # Fixed unknown result, with no untrusted transport exception text.
+            pass
+        settling = False
+        if frame.key == "input_33132" and registers is not None:
+            epoch, count = self.battery_frames.get(inverter.id, (None, 0))
+            count = count + 1 if epoch == transport.connection_epoch else 1
+            self.battery_frames[inverter.id] = (transport.connection_epoch, count)
+            settling = count <= SOC_SETTLE_FRAMES
+        self.readings[inverter.id][frame.key] = Reading(
+            dt_util.utcnow(), registers, transport.connection_epoch, settling)
 
     def reading(self, inverter: Inverter, frame_key: str) -> Reading | None:
         """A frame read on the current connection; nothing from before a reconnect."""

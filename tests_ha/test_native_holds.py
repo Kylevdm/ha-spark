@@ -749,3 +749,72 @@ async def test_manual_session_snapshot_matches_the_addon_contract(
     golden = fixture("site_snapshot_v4_max")["authority"]["manual_session"]
     assert set(sent) == set(golden)
     assert sent["override_soc_trust"] is override
+
+
+def _overnight_site(c: SparkCoordinator, transport: FakeSolisDevice, now: datetime) -> None:
+    """EV charging under a dispatch that starts inside the resident 11:00-13:00 window."""
+    _dispatch_site(c, now)
+    c.hass.states.async_set("sensor.ev", "charging")
+    c.hass.states.async_set("binary_sensor.dispatch", "on", {"planned_dispatches": [{
+        "start": (now - timedelta(minutes=30)).isoformat(),
+        "end": (now + timedelta(hours=1)).isoformat()}]})
+    transport.set_holding(43141, [300, 0, 11, 0, 13, 0] + [0] * 24)
+    words = [0] * 21
+    words[17:19] = [0, 3000]  # charging 3 kW
+    transport.set_input(33132, words)
+    # Just after a reconnect: the poll hasn't re-read either frame yet.
+    for key in ("holding_43141", "input_33132"):
+        c.native.readings["inv1"].pop(key, None)
+
+
+async def test_reconnect_rereads_the_overnight_window_before_holding(
+    held_site: SparkCoordinator, native_transport: FakeSolisDevice,
+) -> None:
+    """#981: the first tick after a reconnect must not hold on a window it hasn't re-read."""
+    c = held_site
+    _overnight_site(c, native_transport, datetime.now(UTC))
+    native_transport.traffic.clear()
+    await tick(c)
+    reads = {t.address for t in native_transport.traffic if t.op == "read"}
+    assert {43141, 33132} <= reads
+    assert native_transport.holding[43007] == 190
+    assert not any(t.op == "write" for t in native_transport.traffic)
+    assert c.authority.state is not None and not c.authority.state.holds
+
+
+async def test_fresh_frames_are_not_reread(
+    held_site: SparkCoordinator, native_transport: FakeSolisDevice,
+) -> None:
+    c = held_site
+    _overnight_site(c, native_transport, datetime.now(UTC))
+    await tick(c)
+    native_transport.traffic.clear()
+    await tick(c)
+    assert not any(t.op == "read" and t.address in (43141, 33132)
+                   for t in native_transport.traffic)
+
+
+async def test_failed_reread_after_reconnect_still_holds(
+    held_site: SparkCoordinator, native_transport: FakeSolisDevice,
+) -> None:
+    """An unreadable window stays unknown, and unknown still protects."""
+    c = held_site
+    _overnight_site(c, native_transport, datetime.now(UTC))
+    native_transport.holding.pop(43141)
+    await tick(c)
+    assert native_transport.holding[43007] == 222
+    state = c.authority.state
+    assert state is not None and {h.cause for h in state.holds} == {"dispatch", "ev"}
+
+
+async def test_reread_window_that_excludes_the_dispatch_still_holds(
+    held_site: SparkCoordinator, native_transport: FakeSolisDevice,
+) -> None:
+    """A fresh window that doesn't cover the dispatch or the time holds as before."""
+    c = held_site
+    _overnight_site(c, native_transport, datetime.now(UTC))
+    native_transport.set_holding(43141, [300, 0, 23, 30, 5, 30] + [0] * 24)
+    await tick(c)
+    assert native_transport.holding[43007] == 222
+    state = c.authority.state
+    assert state is not None and {h.cause for h in state.holds} == {"dispatch", "ev"}
