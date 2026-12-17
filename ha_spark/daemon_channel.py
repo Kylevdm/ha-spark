@@ -443,7 +443,8 @@ class DaemonChannel:
             self._pending_replan = pending
             self._log_replan(ingress_user or "cli")
         # Disconnecting a caller must not cancel an in-flight device sequence.
-        return await asyncio.shield(future)
+        shielded: Reply = await asyncio.shield(future)
+        return shielded
 
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         task = asyncio.current_task()
