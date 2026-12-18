@@ -598,6 +598,19 @@ def test_alphaess_recovery_restarts_after_a_missed_minute(tmp_path: Path) -> Non
     assert not snapshot.recovery_ready
 
 
+@pytest.mark.parametrize("missing_power", [None, float("nan")])
+def test_power_readable_tracks_the_last_observation(missing_power):
+    monitor = SocMonitor()
+    now = datetime.now(UTC)
+    assert not monitor.power_readable
+    for power, readable in ((0.0, True), (missing_power, False)):
+        monitor.check_observation(
+            None, observed_at=now, max_age=timedelta(minutes=5),
+            power_w=power, battery_capacity_kwh=10,
+        )
+        assert monitor.power_readable is readable
+
+
 @respx.mock
 async def test_observe_soc_uses_power_evidence_and_tolerates_failed_power_read() -> None:
     settings = _settings(Path('/tmp'), soc_entity='sensor.soc', battery_power_entity='sensor.power')

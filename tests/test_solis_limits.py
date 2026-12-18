@@ -9,16 +9,19 @@ connection import.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, time
+from dataclasses import replace
+from datetime import UTC, datetime, time, timedelta
 
 import pytest
 
-from ha_spark.devices.execution import execution_context
+from ha_spark.api.native_apply import build_intents
+from ha_spark.devices.execution import ExecutionContext, execution_context
 from ha_spark.devices.inverters.solis import (
     FIXED_EXPORT_REFUSAL,
     FallbackSchedule,
     SolisDevice,
     legacy_limits,
+    solis_current_a,
     validate_fallback_schedule,
 )
 from ha_spark.energy.models import ChargeIntent
@@ -26,6 +29,9 @@ from ha_spark.energy.soc_integrity import SocMeasurement, SocStatus
 from ha_spark.energy.supply_guard import SupplyGuard
 from ha_spark.energy.topology_record import LoadedTopology
 from tests.authority_helpers import legacy_settings as Settings
+from tests.native_helpers import native_link
+from tests.test_planner import cfg
+from tests.test_planner_balancing import DUE, WINDOW, _compute, _idle_inputs
 from tests.test_solis_export import FakeRest, _export
 from tests.test_solis_export import _intent as _export_intent
 
@@ -112,6 +118,86 @@ async def test_settings_outside_the_topology_envelope_command_no_charge(tmp_path
     await device.set_charge_rate(30.0 * 51.0)
 
     assert _current_writes(rest) == [0]
+
+
+@pytest.mark.parametrize("inverter_a, bank_a, expected", [(100, 100, 62.5), (40, 30, 30)])
+def test_balancing_at_full_requests_the_lower_dc_limit(tmp_path, inverter_a, bank_a, expected):
+    device = _device(FakeRest(), tmp_path)
+    settings = device._settings
+    topology = native_link(settings).topology.topology
+    topology = topology.model_copy(update={
+        "banks": (topology.banks[0].model_copy(update={"charge_limit_a": bank_a}),),
+        "inverters": (topology.inverters[0].model_copy(update={"charge_limit_a": inverter_a}),),
+    })
+    context = ExecutionContext()
+    context.limits_record = LoadedTopology("native", 1, topology)
+    plain = _saturating_intent()
+    intent = replace(plain, target_soc_pct=100, soc=replace(plain.soc, value=100),
+                     balancing=True, balancing_current=True)
+
+    assert solis_current_a(intent, settings, context) == expected
+    assert solis_current_a(replace(intent, balancing_current=False), settings, context) == 0
+    assert solis_current_a(replace(plain, balancing=True), settings, context) == (
+        solis_current_a(plain, settings, context)
+    )
+    untrusted = replace(intent, target_soc_pct=0, soc=replace(intent.soc, status=SocStatus.STALE))
+    assert solis_current_a(untrusted, settings, context) == 0
+    context.limits_record = LoadedTopology("unavailable")
+    assert solis_current_a(intent, settings, context) == 0
+
+
+@pytest.mark.parametrize("mode, due", [
+    ("optimise", True), ("optimise", False), ("observe", True), ("protect", True),
+])
+async def test_full_replan_current_agrees_across_plan_and_both_apply_paths(
+    tmp_path, monkeypatch, mode, due,
+):
+    settings = Settings(
+        authority_mode=mode, db_path=str(tmp_path / "events.db"), timezone="Europe/London",
+        battery_capacity_kwh=26.88, battery_voltage_v=51, charge_efficiency=1,
+        inverter_power_switch_entity="select.solisac_power_switch",
+    )
+    topology = native_link(settings).topology.topology
+    topology = topology.model_copy(update={
+        "banks": (topology.banks[0].model_copy(update={"charge_limit_a": 30}),),
+    })
+    context = execution_context()
+    monkeypatch.setattr(context, "limits_record", LoadedTopology("native", 1, topology))
+    now = WINDOW + timedelta(hours=3)
+    config = cfg()
+    inputs = _idle_inputs(now, config, 100)
+    inputs = replace(
+        inputs, soc=replace(inputs.soc, observed_at=now),
+        balancing_reference_at=DUE if due else None, free_electricity_trusted=True,
+        happy_hour_trusted=True, dispatches_trusted=True,
+    )
+    plan = _compute(inputs, config, topology=topology)
+    intent = plan.charge_intent
+    assert plan.required_kwh == 0
+    assert intent.balancing_current is due
+    assert not intent.daytime_windows
+
+    expected = 30 if due else 0
+    allocation, = plan.inverter_allocations
+    assert allocation.charge_a == expected
+    native = build_intents(intent, settings, context, topology, api_version=5)
+    assert {item["kind"]: item["current_a"] for item in native if "current_a" in item} == {
+        "charge_window": expected, "charge_current_limit": expected,
+    }
+    dated_calls = [item for item in native if item["kind"] == "dated_charge"]
+    assert dated_calls == [{"kind": "dated_charge", "request": "none", "inverter_id": "inverter"}]
+
+    rest = FakeRest()
+    rest.states["sensor.solis_control_timed_charge_current"] = "10"
+    device = SolisDevice(settings.devices[0], settings, rest)
+    with context.planning():
+        lines = await device.apply(intent)
+    if mode == "optimise":
+        assert _current_writes(rest) == [expected * 10]
+        assert any(f"charge current to {expected} A" in line for line in lines)
+    else:
+        assert rest.calls == []
+        assert any(line.startswith("[SIMULATE]") for line in lines)
 
 
 # --- fallback ---
@@ -217,8 +303,9 @@ class _GuardRest(FakeRest):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("balancing", [False, True])
 async def test_daemon_guard_cuts_to_the_effective_connection_import(
-    tmp_path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path, monkeypatch: pytest.MonkeyPatch, balancing: bool,
 ) -> None:
     # 20 A x 240 V = 4800 W of import; 4000 W other load + 1020 W charging.
     # The battery gets 800 W: 800 / 51 = 15.7 A, rounded down to 15 A.
@@ -239,11 +326,17 @@ async def test_daemon_guard_cuts_to_the_effective_connection_import(
     )})
     context = execution_context()
     monkeypatch.setattr(context, "limits_record", LoadedTopology("native", 1, site))
-    token = context.planned_limits.set(context.limits_key())
-    try:
-        line = await SupplyGuard(settings, rest).tick(2000.0)  # type: ignore[arg-type]
-    finally:
-        context.planned_limits.reset(token)
+    with context.planning():
+        planned_w = 2000.0
+        if balancing:
+            config = cfg()
+            inputs = _idle_inputs(WINDOW + timedelta(hours=3), config, 100)
+            plan = _compute(replace(inputs, balancing_reference_at=DUE), config, topology=site)
+            assert plan.charge_intent.balancing_current
+            device = SolisDevice(settings.devices[0], settings, rest)  # type: ignore[arg-type]
+            planned_w = device.planned_rate_w(plan.charge_intent)
+            assert planned_w == settings.max_charge_current_a * settings.battery_voltage_v
+        line = await SupplyGuard(settings, rest).tick(planned_w)  # type: ignore[arg-type]
 
     assert line is not None
     assert _current_writes(rest) == [150]

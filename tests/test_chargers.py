@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime, time
+from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -191,6 +191,41 @@ def test_solis_current_matches_legacy_sizing() -> None:
     # needed = (77-50)/100*26.88 = 7.2576 kWh; buy = 7.2576/0.9 = 8.064 kWh;
     # kwh_per_amp = 6.0*51/1000 = 0.306; amps = 8.064/0.306 = 26.35 A.
     assert solis_current_a(_intent(), _sizing_settings()) == pytest.approx(26.35, abs=0.05)
+
+
+@pytest.mark.parametrize("value, age, sibling_age, expected", [
+    ("20", 30, 20, 20),
+    ("0", 30, 20, 0),
+    ("20", 600, 20, 20),  # An unchanged field can be vouched for by the hub clock.
+    ("20", 600, 600, None),
+    ("20", 43_201, 20, None),
+    ("20", -1, 20, None),
+    ("20", None, 20, None),
+    ("unavailable", 30, 20, None),
+    ("not a number", 30, 20, None),
+    ("NaN", 30, 20, None),
+    ("inf", 30, 20, None),
+    ("-1", 30, 20, None),
+    (None, 30, 20, None),  # HTTP failure reading current.
+    ("20", 30, None, None),  # HTTP failure reading the clock.
+])
+@respx.mock
+async def test_verified_charge_current_is_fresh_and_read_only(value, age, sibling_age, expected):
+    settings = _settings(battery_power_max_age_seconds=300)
+    clock = _sensor("inverter_clock")
+    current = _sensor("timed_charge_current")
+    for entity, state, seconds in ((clock, "12:00:00", sibling_age), (current, value, age)):
+        data = _state(entity, state)
+        if seconds is not None:
+            data["last_reported"] = (_NOON - timedelta(seconds=seconds)).isoformat()
+        error = state is None or (entity == clock and seconds is None)
+        respx.get(f"http://ha.test/api/states/{entity}").mock(
+            return_value=httpx.Response(503) if error else httpx.Response(200, json=data)
+        )
+    writes = respx.route(method="POST").mock(return_value=httpx.Response(200, json=[]))
+    async with HomeAssistantRest(settings.ha_rest_url, settings.auth_token) as rest:
+        assert await _solis_device(settings, rest).verified_charge_current_a(_NOON) == expected
+    assert list(writes.calls) == []
 
 
 def test_solis_current_clamps_to_max() -> None:

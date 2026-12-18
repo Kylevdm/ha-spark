@@ -191,7 +191,7 @@ from ha_spark.energy.readiness_ledger import (
 from ha_spark.energy.readiness_measurements import RETRY_DELAY, record_closed_days
 from ha_spark.energy.report import format_plan
 from ha_spark.energy.session_allowance import SessionAllowanceCounter, read_grid_import
-from ha_spark.energy.soc_integrity import SocMeasurement, SocStatus
+from ha_spark.energy.soc_integrity import MAX_UNCHANGED, SocMeasurement, SocStatus
 from ha_spark.energy.soc_monitor import SocMonitor, SocMonitorSnapshot, observe_soc
 from ha_spark.energy.solar_forecasts import SolarForecastStore
 from ha_spark.energy.solar_source import SolarSource
@@ -1904,10 +1904,12 @@ async def _charger_supports_live_rate(settings: Settings) -> bool:
 async def _balancing_tick(
     settings: Settings, evaluator: FullChargeEvaluator, record: BalancingRecord,
     now: datetime, measurement: SocMeasurement | None, monitor: SocMonitor,
-    plan_run: StoredPlanRun | None,
+    plan_run: StoredPlanRun | None, native: bool, link: IntegrationLink, ev_hold_state: EvHoldState,
 ) -> BalancingRecord:
     try:
         in_balancing_window = False
+        battery_power_readable = charge_current_verified = False
+        interrupted = monitor.fallback_active
         if plan_run is not None:
             run = plan_run.run
             intent = run.plan.charge_intent
@@ -1917,14 +1919,59 @@ async def _balancing_tick(
                     geometry is not None
                     and intent.window_start_at <= now.astimezone(UTC) < geometry.window_end
                 )
+            if in_balancing_window:
+                if native:
+                    # Neither live current nor battery power travels on the wire.
+                    v4 = link.v4
+                    interrupted = (
+                        interrupted or v4 is None or v4.authority is None
+                        or v4.authority.fallback.active or bool(v4.holds)
+                    )
+                else:
+                    store = execution_context().authority
+                    # Missing authority is not evidence that the battery is free to charge.
+                    interrupted = (
+                        interrupted or ev_hold_state.active or intent.hold_active(now)
+                        or not intent.hold_trusted or store is None or store.save_failed
+                        or (authority := store.state) is None or bool(authority.holds)
+                        or authority.fallback.active or not store.known
+                    )
+                    power_entity = settings.battery_power_entity
+                    max_age = (
+                        settings.battery_power_max_age_seconds
+                        if power_entity and monitor.power_readable else None
+                    )
+                    config = next((d for d in settings.devices if d.type == "inverter"), None)
+                    solis = config is not None and config.driver == "solis"
+                    if solis or max_age is not None:
+                        async with HomeAssistantRest(
+                            settings.ha_rest_url, settings.auth_token, timeout=settings.ha_timeout,
+                        ) as rest:
+                            if max_age is not None:
+                                try:
+                                    power = await rest.get_state(power_entity)
+                                    battery_power_readable = check_report_time(
+                                        power.last_reported, now=now,
+                                        max_age_s=min(max_age, MAX_UNCHANGED.total_seconds()),
+                                        option="battery_power_max_age_seconds",
+                                    ).validity == "fresh"
+                                except Exception:
+                                    # Submit a failed sample rather than skipping this minute.
+                                    battery_power_readable = False
+                            if solis:
+                                device = inverter_device(settings, rest)
+                                read_current = getattr(device, "verified_charge_current_a", None)
+                                if read_current is not None:
+                                    current = await read_current(now)
+                                    charge_current_verified = current is not None and current >= 1.0
         full_at = evaluator.observe(
             now, measurement,
             in_balancing_window=in_balancing_window,
-            battery_power_readable=False,
-            charge_current_verified=False,  # #962 supplies the verified charge current
-            interrupted=monitor.fallback_active,
+            battery_power_readable=battery_power_readable,
+            charge_current_verified=charge_current_verified,
+            interrupted=interrupted,
         )
-        if full_at is not None:
+        if full_at is not None and plan_run is not None:
             return await asyncio.to_thread(record_full, settings, record, now, "soc_hold")
     except Exception as exc:
         # Keep the traceback but not exception text, which could include untrusted data.
@@ -2565,7 +2612,7 @@ async def _run_paired(
             )
             balancing_record = await _balancing_tick(
                 settings, full_charge_evaluator, balancing_record, now, measurement, monitor,
-                state.plan_run,
+                state.plan_run, native, state.integration_link, ev_hold_state,
             )
             state.soc_observation_ok = measurement is not None and measurement.ok
             state.soc_projection = (

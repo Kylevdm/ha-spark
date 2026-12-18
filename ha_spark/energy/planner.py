@@ -2151,6 +2151,10 @@ def compute_plan(
         expected_window_start_soc=expected_window_start_soc,
         full_speed=full_speed,
         balancing=balancing_due,
+        balancing_current=(
+            balancing_due and not export_overlaps_charge and limits_reason is None
+            and charge_limit > 0 and inputs.soc.ok
+        ),
         soc=inputs.soc,
         window_start=cfg.window_start,
         window_end=cfg.window_end,
@@ -2195,10 +2199,13 @@ def compute_plan(
         if full_speed:
             # Mirrors the native apply: what is left within one replan interval.
             kwh_per_amp = min(kwh_per_amp, FULL_SPEED_HOURS * bank.nominal_voltage_v / 1000)
-        bank_a = (
-            min(planning_limits.bank.charge_a, bank_room_a, required / efficiency / kwh_per_amp)
-            if kwh_per_amp > 0 else 0.0
-        )
+        if intent.balancing_current:
+            bank_a = min(planning_limits.bank.charge_a, bank_room_a)
+        else:
+            bank_a = (
+                min(planning_limits.bank.charge_a, bank_room_a, required / efficiency / kwh_per_amp)
+                if kwh_per_amp > 0 else 0.0
+            )
         inverter_allocations = split_bank_allocation(
             bank_a, topology, limits, planning_limits.bank.id
         )

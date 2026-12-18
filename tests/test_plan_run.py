@@ -16,6 +16,7 @@ from ha_spark.energy.models import LoadForecast
 from ha_spark.energy.plan_run import PlanRun, current_plan
 from ha_spark.energy.planner import compute_plan
 from ha_spark.energy.report import format_plan
+from ha_spark.energy.soc_integrity import SocMeasurement, SocStatus
 from ha_spark.energy.tariff import fixed_schedule
 from ha_spark.energy.topology_record import LoadedTopology
 from ha_spark.ha.rest import HomeAssistantRest
@@ -53,6 +54,30 @@ async def test_current_plan_bundles_plan_inputs_and_schedule(
     assert run.plan is not None
     assert run.load_source
     assert run.schedule is not None
+
+
+@pytest.mark.parametrize(("inverter", "enabled", "eligible"), [
+    ("solis", True, True),
+    ("solis", False, False),
+    ("alphaess", True, False),
+])
+@respx.mock
+async def test_current_plan_balancing_current_at_full_soc(
+    tmp_path: Path, inverter: str, enabled: bool, eligible: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _freeze_sources_clock(monkeypatch, NOW)
+    monkeypatch.setattr(sources, "predict_home_load", AsyncMock(
+        return_value=LoadForecast(total_kwh=24, slots=(0.5,) * 48, source="test"),
+    ))
+    respx.route(method="GET").mock(return_value=httpx.Response(404))
+    settings = _settings(tmp_path, inverter=inverter, balancing_charge_enabled=enabled)
+    reference = NOW - timedelta(days=8)
+    async with HomeAssistantRest(settings.ha_rest_url, settings.auth_token) as rest:
+        run = await current_plan(
+            settings, rest, source=entities_source(settings), balancing_reference_at=reference,
+            soc=SocMeasurement(SocStatus.OK, NOW, value=100),
+        )
+    assert run.plan.charge_intent.balancing_current is eligible
 
 
 @respx.mock
