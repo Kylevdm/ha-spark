@@ -55,7 +55,7 @@ class PlanRun:
 
     def __post_init__(self) -> None:
         # current_plan constructs the run only after settling the effective limits and preview.
-        object.__setattr__(self, "why", build_plan_why(self.plan, self.tz))
+        object.__setattr__(self, "why", build_plan_why(self.plan, self.tz, inputs=self.inputs))
 
 
 @dataclass(frozen=True)
@@ -83,6 +83,7 @@ async def current_plan(
     session_cache: SessionCache | None = None,
     dispatch_handover: bool = False,
     balancing_reference_at: datetime | None = None,
+    balancing_reference_is_full: bool = False,
     evidence_options: Evidence | None = None,
     retired: bool | None = None,
     native_soc_preview: bool = False,
@@ -129,8 +130,10 @@ async def current_plan(
         device.type == "inverter" and device.driver == "alphaess" for device in settings.devices
     ):
         balancing_reference_at = None
+        balancing_reference_is_full = False
     inputs = replace(
         inputs, dispatch_handover=dispatch_handover, balancing_reference_at=balancing_reference_at,
+        balancing_reference_is_full=balancing_reference_is_full,
     )
     schedule = build_schedule(settings, inputs, cfg)
     if selection.source == "unavailable":

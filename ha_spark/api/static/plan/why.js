@@ -27,6 +27,7 @@ const REASON_WORDS = {
     preview_target: "Preview target",
     preview_reason: "Preview reason",
     charge_target: "Charge target",
+    balancing: "Balancing charge",
     export_funding: "Export funding",
     export_soc_needed: "Export SoC needed",
     export_skips: "Skipped export",

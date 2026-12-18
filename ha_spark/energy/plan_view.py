@@ -228,11 +228,63 @@ def _allocation_sentence(allocations: tuple[WhyAllocation, ...], *, preview: boo
 
 
 def _charge_sentence(plan: ChargePlan) -> str:
+    if plan.balancing_reaches_full is False:
+        # A rounded 99.96% target must not read as a promise of 100%.
+        return f"Charge the house battery with {plan.required_kwh:.2f} kWh towards full."
     return (f"Charge the house battery with {plan.required_kwh:.2f} kWh "
             f"to reach {plan.target_soc:.0f}% SoC.")
 
 
-def build_plan_why(plan: ChargePlan, tz: tzinfo | None = None) -> PlanWhy:
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+_BALANCING_CADENCE = "A balancing charge normally comes due every 8th night."
+
+
+def _balancing_sentence(plan: ChargePlan, inputs: PlannerInputs | None) -> str | None:
+    if not plan.balancing_due or inputs is None or inputs.balancing_reference_at is None:
+        return None
+    now = inputs.now
+    reference = inputs.balancing_reference_at
+    tz = (now.tzinfo if now is not None else None) or UTC
+    if reference.tzinfo is None:
+        reference = reference.replace(tzinfo=tz)
+    last_full = inputs.balancing_reference_is_full
+    if last_full and now is not None:
+        # Correct for clock offsets without converting either date, which can overflow.
+        elapsed = (now.replace(tzinfo=None) - reference.replace(tzinfo=None)
+                   + (reference.utcoffset() or timedelta(0)) - (now.utcoffset() or timedelta(0)))
+        days = elapsed.days
+        reason = f"last full charge {days} {'day' if days == 1 else 'days'} ago"
+    else:
+        try:
+            local = reference.astimezone(tz)
+        except OverflowError:
+            reason = "last full charge on record" if last_full else "no full charge on record"
+        else:
+            date = f"{local.day} {_MONTHS[local.month - 1]}"
+            reason = (f"last full charge on {date}" if last_full
+                      else f"no full charge seen since {date}")
+
+    if plan.required_kwh > 0:
+        detail = _charge_sentence(plan) + (
+            " The extra energy the battery takes at the top is unknown and not costed."
+        )
+    elif plan.charge_intent.balancing_current:
+        detail = ("No energy is needed, but the plan requests charging current until the window "
+                  "ends so the battery can finish charging. The extra energy is unknown and not "
+                  "costed.")
+    else:
+        return (f"Balancing charge due ({reason}), but this plan can't run it. "
+                f"It stays due and later plans try again. {_BALANCING_CADENCE}")
+    sentence = f"Balancing charge: {reason}. {detail} {_BALANCING_CADENCE}"
+    if plan.balancing_reaches_full is False:
+        sentence += (" This window isn't forecast to reach full; "
+                     "unless a full charge is recorded, it stays due.")
+    return sentence
+
+
+def build_plan_why(
+    plan: ChargePlan, tz: tzinfo | None = None, *, inputs: PlannerInputs | None = None,
+) -> PlanWhy:
     """Explain the final plan, copying only display fields; never size a plan here."""
     trusted = plan.soc.ok
     reasons: list[WhyReason] = []
@@ -298,7 +350,15 @@ def build_plan_why(plan: ChargePlan, tz: tzinfo | None = None) -> PlanWhy:
     if trusted:
         summary = ("This plan schedules charging in the main charge window."
                    if plan.required_kwh > 0 else "This plan needs no charge in the main window.")
-        if plan.required_kwh > 0:
+        balancing = _balancing_sentence(plan, inputs)
+        if balancing is not None:
+            fact("balancing", balancing, instant(plan.charge_intent.window_start_at))
+            if plan.required_kwh == 0 and plan.charge_intent.balancing_current:
+                summary = (
+                    "This plan requests charging current in the main window for a balancing charge."
+                )
+        elif plan.required_kwh > 0:
+            # Without inputs (a published tool's own plan) there is no balancing wording.
             fact("charge_target", _charge_sentence(plan),
                  instant(plan.charge_intent.window_start_at))
         if plan.limits_reason is not None:
@@ -482,15 +542,18 @@ def _lines(plan: ChargePlan, cfg: PlannerConfig, inputs: PlannerInputs) -> tuple
         rows.append(PlanLine("warning", None, None,
                               _SOC_WARNINGS.get(plan.soc.status, "SoC reading not trusted")))
     else:
-        if plan.required_kwh > 0:
+        balancing = _balancing_sentence(plan, inputs)
+        if plan.required_kwh > 0 or balancing is not None:
             start = instant(geometry.window_start) if absolute and geometry else None
             end = instant(geometry.window_end) if absolute and geometry else None
             if start is not None and now is not None:
                 start = max(start, now)
             if start is None or end is None or start < end:
-                rows.append(PlanLine("charge", start, end,
-                                      _charge_sentence(plan),
-                                      plan.required_kwh))
+                if plan.required_kwh > 0 or plan.charge_intent.balancing_current:
+                    rows.append(PlanLine("charge", start, end,
+                                         balancing or _charge_sentence(plan), plan.required_kwh))
+                elif balancing is not None:
+                    rows.append(PlanLine("skip", start, end, balancing))
         for purchase in plan.daytime_purchases:
             start = max(purchase.start, now) if now is not None else purchase.start
             if purchase.refused:

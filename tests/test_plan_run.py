@@ -47,9 +47,11 @@ async def test_current_plan_bundles_plan_inputs_and_schedule(
     async with HomeAssistantRest(settings.ha_rest_url, settings.auth_token) as rest:
         run = await current_plan(
             settings, rest, source=entities_source(settings), balancing_reference_at=reference,
+            balancing_reference_is_full=True,
         )
     assert isinstance(run, PlanRun)
     assert run.inputs.balancing_reference_at == (reference if eligible else None)
+    assert run.inputs.balancing_reference_is_full is eligible
     # The bundled schedule is the one the planner actually costed against.
     assert run.plan is not None
     assert run.load_source

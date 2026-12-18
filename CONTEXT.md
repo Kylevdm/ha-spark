@@ -240,6 +240,20 @@ health, taken from Home Assistant entities the owner maps to that pack. Its
 source is any BMS reader that publishes to Home Assistant; ha-spark never reads
 a pack bus itself.
 
+**Balancing charge**:
+An opt-in overnight charge that aims for 100 % SoC and keeps charging current
+available in the window for the BMS to finish its taper. The interval is based
+on the last recorded full charge, or the first-seen date if none is on record.
+(Decision: #905, 2026-12-13.)
+_Avoid_: equalisation charge
+
+**Full charge**:
+A charge confirmed by sustained evidence that the battery bank has reached the
+top of its charge. A single 100 % SoC reading is not enough. See
+[how a full charge is recorded](ha_spark_addon/DOCS.md#balancing-charge).
+(Decision: #905, 2026-12-13.)
+_Avoid_: 100 % SoC as proof of a full charge
+
 **Trusted pack**:
 A battery pack whose pack telemetry is current, real data: its source reported
 recently, its link and bus health are good where the owner maps them, and every

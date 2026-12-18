@@ -557,6 +557,7 @@ async def run_once(
     native_epoch: int | None = None,
     session_cache: SessionCache | None = None,
     balancing_reference_at: datetime | None = None,
+    balancing_reference_is_full: bool = False,
 ) -> RunResult:
     """Compute the charge plan, log it, and apply it under site authority.
 
@@ -610,6 +611,7 @@ async def run_once(
             ),
             dispatch_handover=native and dispatch_handover(native_link),
             balancing_reference_at=balancing_reference_at,
+            balancing_reference_is_full=balancing_reference_is_full,
             evidence_options=evidence_options, retired=native,
         )
         plan, inputs, load_source = run.plan, run.inputs, run.load_source
@@ -2837,6 +2839,7 @@ async def _run_paired(
                             balancing_reference_at=(
                                 balancing_record.last_full_at or balancing_record.first_seen_at
                             ),
+                            balancing_reference_is_full=balancing_record.last_full_at is not None,
                             **native_args,
                             # A failed first tick after restart cannot delegate the
                             # observation to run_once and lift a restored block.
