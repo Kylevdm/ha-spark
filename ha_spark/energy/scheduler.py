@@ -148,6 +148,7 @@ from ha_spark.devices.outcomes import (
 from ha_spark.energy.activity import ActivityRecorder
 from ha_spark.energy.axle_events import AxleEventRecorder
 from ha_spark.energy.balancing import (
+    MAX_SAMPLE_GAP,
     BalancingRecord,
     FullChargeEvaluator,
     load_record,
@@ -1991,7 +1992,10 @@ async def _balancing_tick(
             and 0 <= (now - snapshot.sent_at).total_seconds() <= 300
             and pack_sample_full(
                 telemetry, topology, now,
-                settings.soc_max_report_age_minutes * 60,
+                # BMS cell sensors can go quiet when values don't change (bms-flux #44).
+                # At a steady 100 %, a frozen read_at records no full and leaves the
+                # charge due. That is the accepted safe direction.
+                min(settings.soc_max_report_age_minutes * 60, MAX_SAMPLE_GAP.total_seconds()),
                 # Wire in the cell safety check when #959 lands.
                 cell_check_limiting=False,
             )

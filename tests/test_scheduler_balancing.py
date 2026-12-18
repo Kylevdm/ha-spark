@@ -245,19 +245,23 @@ def pack_link():
     raw["authority"].update(transition=None, manual_session=None)
     raw["authority"]["fallback"] = {"active": False, "causes": []}
 
-    def link_at(now, *, mode="observe", fault=None, pack_id="pack_a"):
+    def link_at(now, *, mode="observe", fault=None, pack_id="pack_a", read_at=None):
         raw["sent_at"] = (
             now - 6 * MINUTE if fault == "stale-sent" else
             now + MINUTE if fault == "future-sent" else now
         ).isoformat()
         raw["api_version"] = 8 if fault == "v8" else 9
         raw["authority"]["mode"] = mode
-        read_at = now - MINUTE if fault == "stale-pack" else now
+        if read_at is None:
+            read_at = now - MINUTE if fault == "stale-pack" else now
         block["packs"] = {pack_id: dict(pack, read_at=read_at.isoformat())}
         v4 = parse_snapshot_v4(raw, topology)
         if fault == "v8":
             assert v4.pack_telemetry is None
             assert v4.pack_telemetry_reason == "pack_telemetry_out_of_scope"
+        if fault == "v8-envelope":
+            assert v4.pack_telemetry is not None
+            assert v4.pack_telemetry_reason is None
         if fault == "reason":
             v4 = replace(v4, pack_telemetry_reason="invalid_pack_telemetry")
         if fault == "owner":
@@ -266,8 +270,9 @@ def pack_link():
             now - 2 * MINUTE if fault == "stale-link" else
             now + MINUTE if fault == "future-link" else now
         )
+        snapshot_raw = dict(raw, api_version=8) if fault == "v8-envelope" else raw
         return IntegrationLink(
-            SiteSnapshot.model_validate(raw), received, fault == "skew", v4=v4,
+            SiteSnapshot.model_validate(snapshot_raw), received, fault == "skew", v4=v4,
             topology=LoadedTopology(
                 kind="native", topology=None if fault == "topology" else topology,
             ),
@@ -323,8 +328,40 @@ async def test_pack_full_outside_window_is_recorded_even_with_setting_off(
     assert rest.call_args_list == device.call_args_list == []
 
 
+@pytest.mark.parametrize("frozen", [True, False], ids=["frozen", "advancing"])
+async def test_pack_full_requires_advancing_readings(site, monkeypatch, pack_link, frozen):
+    settings, stored, _, _ = site
+    settings = settings.model_copy(update={"soc_max_report_age_minutes": 10})
+    stored = with_charge(stored, amps=30, balancing=False)
+    evaluator, monitor = FullChargeEvaluator(), SocMonitor()
+    record = BalancingRecord(first_seen_at=DUE)
+    save = Mock(wraps=scheduler.record_full)
+    monkeypatch.setattr(scheduler, "record_full", save)
+
+    full_at = WINDOW + 10 * MINUTE
+    initial_record = record
+    for minute in range(12):
+        now = WINDOW + minute * MINUTE
+        result = await scheduler._balancing_tick(
+            settings, evaluator, record, now, None, monitor, stored, True,
+            pack_link(now, read_at=WINDOW if frozen else now), EvHoldState(),
+        )
+        if frozen or minute < 10:
+            assert save.call_args_list == []
+            assert result is record
+        elif minute == 10:
+            assert result.last_full_at == full_at
+            assert result.evidence == "pack_telemetry"
+            record = result
+        else:
+            assert result is record
+    if not frozen:
+        save.assert_called_once_with(settings, initial_record, full_at, "pack_telemetry")
+
+
 @pytest.mark.parametrize("fault", [
-    "v8", "stale-link", "future-link", "stale-sent", "future-sent", "stale-pack", "skew", "reason",
+    "v8", "v8-envelope", "stale-link", "future-link", "stale-sent", "future-sent", "stale-pack",
+    "skew", "reason",
     "owner", "topology", "addon", "zero", "no-plan", "no-window-start", "no-geometry",
 ])
 async def test_pack_full_fails_closed(site, monkeypatch, pack_link, fault):

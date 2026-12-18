@@ -408,6 +408,21 @@ def test_pack_streak_inside_window_is_published_only_at_close(restart):
     ) is None
 
 
+def test_pack_streak_started_after_window_suppression_waits_until_close():
+    evaluator = FullChargeEvaluator()
+    assert observe(evaluator, 0, power=False, end_minute=14) is None
+    assert observe(evaluator, 1, window=False) is None
+
+    for minute in range(2, 14):
+        assert observe(evaluator, minute, window=False) is None
+        assert evaluator.observe_packs(
+            START + minute * MINUTE, True, membership=PACK_MEMBERSHIP, in_balancing_window=False,
+        ) is None
+
+    assert observe(evaluator, 14, window=False) == (START + 12 * MINUTE, "pack_telemetry")
+    assert observe(evaluator, 15, window=False) is None
+
+
 @pytest.mark.parametrize("pack_start, full_minute, evidence", [(0, 10, "pack_telemetry"),
                                                                (111, 120, "soc_hold")])
 def test_first_window_full_wins(pack_start, full_minute, evidence):
