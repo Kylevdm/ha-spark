@@ -1913,7 +1913,7 @@ async def _balancing_tick(
         if plan_run is not None:
             run = plan_run.run
             intent = run.plan.charge_intent
-            if intent.balancing and intent.window_start_at is not None:
+            if intent.balancing_current and intent.window_start_at is not None:
                 geometry = run.inputs.geometry_for(run.cfg)
                 in_balancing_window = (
                     geometry is not None

@@ -7,6 +7,7 @@ import pytest
 
 from ha_spark.api.contract import IntegrationLink
 from ha_spark.config import Settings
+from ha_spark.devices.execution import ExecutionContext
 from ha_spark.devices.inverters.solis import solis_current_a
 from ha_spark.energy.balancing import BalancingRecord, FullChargeEvaluator, load_record
 from ha_spark.energy.models import FreeSession, LoadForecast
@@ -16,6 +17,7 @@ from ha_spark.energy.readiness_ledger import PlanRevision, ReadinessLedger, reco
 from ha_spark.energy.scheduler import EvHoldState, _balancing_tick
 from ha_spark.energy.soc_monitor import SocMonitor
 from ha_spark.energy.tariff import apply_import_overlay, fixed_schedule
+from ha_spark.energy.topology_record import LoadedTopology
 from tests.test_planner import (
     _SAME_DAY_EVENT,
     _current_event_inputs,
@@ -25,6 +27,7 @@ from tests.test_planner import (
     _soc_unavailable,
     cfg,
 )
+from tests.test_planner_limits import native
 from tests.test_planner_slots_view import slot_inputs
 
 WINDOW = datetime(2026, 1, 12, 23, 30, tzinfo=UTC)
@@ -203,6 +206,27 @@ def test_balancing_uses_checked_soc_and_stays_bounded_by_unavailable_limits():
     assert untrusted.balancing_due and not untrusted.charge_intent.balancing_current
     trusted = _compute(replace(inputs, soc=_soc(100)), config, limits_unavailable="No limits")
     assert trusted.balancing_due and not trusted.charge_intent.balancing_current
+
+
+def test_balancing_due_without_connection_import_headroom_requests_no_current():
+    config = cfg()
+    topology = native(config, import_a=10)
+    inputs = _idle_inputs(WINDOW, config)
+    # 1.2 kWh per half-hour uses the full 10 A × 240 V connection limit.
+    inputs = replace(inputs, load_slots=(1.2,) * len(inputs.load_slots), balancing_reference_at=DUE)
+    plan = _compute(inputs, config, topology=topology)
+    settings = Settings(inverter="solis", timezone="UTC", balancing_charge_enabled=True)
+    context = ExecutionContext()
+    context.limits_record = LoadedTopology("native", 1, topology)
+
+    assert plan.balancing_due
+    assert plan.limits_reason is None
+    assert plan.charge_intent.soc.ok and plan.charge_intent.export is None
+    assert plan.required_kwh == 0
+    assert not plan.charge_intent.balancing_current
+    assert solis_current_a(plan.charge_intent, settings, context) == 0
+    assert plan.inverter_allocations
+    assert all(allocation.charge_a == 0 for allocation in plan.inverter_allocations)
 
 
 def test_export_overlap_wins_until_the_export_ends():

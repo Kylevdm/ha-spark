@@ -30,7 +30,7 @@ MINUTE = timedelta(minutes=1)
 @pytest.fixture
 def site(tmp_path, monkeypatch):
     settings = Settings(ha_url="http://ha.test", ha_token="test", inverter="solis",
-                        battery_power_entity="sensor.battery_power",
+                        battery_power_entity="sensor.battery_power", balancing_charge_enabled=True,
                         db_path=str(tmp_path / "events.db"))
     config = cfg()
     inputs = replace(_idle_inputs(WINDOW, config, 100), balancing_reference_at=DUE)
@@ -46,6 +46,7 @@ def site(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("interruption, samples, full", [
     (None, 121, True),
+    ("balancing_current_suppressed", 121, False),
     ("ev", 121, False),
     ("plan", 121, False),
     ("untrusted_plan_hold", 121, False),
@@ -68,6 +69,12 @@ async def test_balancing_tick_needs_continuous_live_evidence(
     site, monkeypatch, respx_mock, interruption, samples, full,
 ):
     settings, stored, context, store = site
+    suppressed = interruption == "balancing_current_suppressed"
+    if suppressed:
+        run = stored.run
+        assert run.plan.balancing_due and run.plan.charge_intent.balancing
+        intent = replace(run.plan.charge_intent, balancing_current=False)
+        stored = replace(stored, run=replace(run, plan=replace(run.plan, charge_intent=intent)))
     monitor = SocMonitor()
     evaluator = FullChargeEvaluator()
     observe = Mock(wraps=evaluator.observe)
@@ -163,15 +170,21 @@ async def test_balancing_tick_needs_continuous_live_evidence(
     result = await scheduler._balancing_tick(
         settings, evaluator, record, close, None, monitor, closing_plan, False, link, EvHoldState(),
     )
-    assert reads == [WINDOW + minute * MINUTE for minute in range(samples)]
-    assert power_get.call_count == samples - (interruption == "power")
-    assert list(respx_mock.calls) == list(power_get.calls)
     if full:
         record_full.assert_called_once_with(settings, record, close, "soc_hold")
         assert result.last_full_at == close
     else:
         assert record_full.call_args_list == []
         assert result is record
+    if suppressed:
+        assert observe.call_count == samples + 1
+        assert all(call.kwargs["in_balancing_window"] is False for call in observe.call_args_list)
+        assert reads == []
+        assert power_get.call_count == 0
+    else:
+        assert reads == [WINDOW + minute * MINUTE for minute in range(samples)]
+        assert power_get.call_count == samples - (interruption == "power")
+    assert list(respx_mock.calls) == list(power_get.calls)
 
 
 @pytest.mark.parametrize("hold", [False, True])
