@@ -236,7 +236,6 @@ def _charge_sentence(plan: ChargePlan) -> str:
 
 
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
-_BALANCING_CADENCE = "A balancing charge normally comes due every 8th night."
 
 
 def _balancing_sentence(plan: ChargePlan, inputs: PlannerInputs | None) -> str | None:
@@ -274,8 +273,8 @@ def _balancing_sentence(plan: ChargePlan, inputs: PlannerInputs | None) -> str |
                   "costed.")
     else:
         return (f"Balancing charge due ({reason}), but this plan can't run it. "
-                f"It stays due and later plans try again. {_BALANCING_CADENCE}")
-    sentence = f"Balancing charge: {reason}. {detail} {_BALANCING_CADENCE}"
+                "It stays due and later plans try again.")
+    sentence = f"Balancing charge: {reason}. {detail}"
     if plan.balancing_reaches_full is False:
         sentence += (" This window isn't forecast to reach full; "
                      "unless a full charge is recorded, it stays due.")

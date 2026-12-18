@@ -47,8 +47,7 @@ def test_balancing_charge_line_uses_elapsed_days_or_household_date(last_full, re
         "charge", now.astimezone(UTC), inputs.geometry.window_end,
         f"Balancing charge: {reason}. Charge the house battery with "
         f"{plan.required_kwh:.2f} kWh to reach 100% SoC. The extra energy the battery takes "
-        "at the top is unknown and not costed. A balancing charge normally comes due "
-        "every 8th night.",
+        "at the top is unknown and not costed.",
         plan.required_kwh,
     )
     _assert_explanation(plan, inputs, charge)
@@ -82,8 +81,7 @@ def test_balancing_at_full_still_has_a_zero_kwh_charge_line():
         "charge", now, inputs.geometry.window_end,
         "Balancing charge: last full charge 8 days ago. No energy is needed, but the plan "
         "requests charging current until the window ends so the battery can finish charging. "
-        "The extra energy is unknown and not costed. A balancing charge normally comes due "
-        "every 8th night.", 0.0,
+        "The extra energy is unknown and not costed.", 0.0,
     )
     assert _assert_explanation(plan, inputs, charge).summary == (
         "This plan requests charging current in the main window for a balancing charge."
@@ -129,8 +127,7 @@ def test_export_overlap_has_a_balancing_skip_line():
     assert skip == PlanLine(
         "skip", inputs.geometry.window_start, inputs.geometry.window_end,
         "Balancing charge due (last full charge 7 days ago), but this plan can't run it. "
-        "It stays due and later plans try again. A balancing charge normally comes due "
-        "every 8th night.",
+        "It stays due and later plans try again.",
     )
     assert _assert_explanation(plan, inputs, skip).summary == (
         "This plan schedules paid export from the house battery."
