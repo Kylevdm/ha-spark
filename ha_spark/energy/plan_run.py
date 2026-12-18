@@ -11,7 +11,7 @@ the schedule here, once, removes that whole class of drift.
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from datetime import tzinfo
+from datetime import datetime, tzinfo
 
 from ha_spark.api.snapshot_v4 import Evidence
 from ha_spark.config import Settings
@@ -82,6 +82,7 @@ async def current_plan(
     major_loads: tuple[MajorLoadObservation, ...] | None = None,
     session_cache: SessionCache | None = None,
     dispatch_handover: bool = False,
+    balancing_reference_at: datetime | None = None,
     evidence_options: Evidence | None = None,
     retired: bool | None = None,
     native_soc_preview: bool = False,
@@ -124,7 +125,13 @@ async def current_plan(
         settings, rest, soc=soc, source=source, sessions=sessions,
         evidence_options=evidence_options, retired=retired, native_soc_preview=native_soc_preview,
     )
-    inputs = replace(inputs, dispatch_handover=dispatch_handover)
+    if not settings.balancing_charge_enabled or any(
+        device.type == "inverter" and device.driver == "alphaess" for device in settings.devices
+    ):
+        balancing_reference_at = None
+    inputs = replace(
+        inputs, dispatch_handover=dispatch_handover, balancing_reference_at=balancing_reference_at,
+    )
     schedule = build_schedule(settings, inputs, cfg)
     if selection.source == "unavailable":
         plan = compute_plan(inputs, cfg, schedule, limits_unavailable=selection.reason)

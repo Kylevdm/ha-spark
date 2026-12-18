@@ -348,6 +348,8 @@ class PlannerInputs:
     # Counter diagnostics for the plan log only. Never used to size a purchase.
     happy_hour_source_reason: str | None = None
     happy_hour_session_reasons: dict[str, str] = field(default_factory=dict)
+    # Last verified full (or first seen), supplied only on eligible sites.
+    balancing_reference_at: datetime | None = None
 
     @property
     def soc_now(self) -> float:
@@ -432,6 +434,7 @@ class ChargeIntent:
     # A V2L-needed night (#776): size the charge to finish within FULL_SPEED_HOURS,
     # not over the whole window, so it never runs past the target between plans.
     full_speed: bool = False
+    balancing: bool = False
 
     @property
     def soc_now(self) -> float:
@@ -571,6 +574,8 @@ class ChargePlan:
     # (see :func:`ha_spark.energy.topology.split_bank_allocation`). Legacy and
     # fail-closed plans keep ``()``.
     inverter_allocations: tuple[InverterAllocation, ...] = ()
+    balancing_due: bool = False
+    balancing_reaches_full: bool | None = None
 
     @property
     def served_day_solar_kwh(self) -> float:

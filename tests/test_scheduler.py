@@ -959,6 +959,7 @@ async def test_run_forever_runs_once_per_day_and_retries_on_error(
         ev_hold_state: scheduler.EvHoldState | None = None,
         fallback_active: bool = False,
         source: SolarSource,
+        balancing_reference_at: datetime | None = None,
     ) -> scheduler.RunResult:
         calls.append("run")
         if len(calls) == 1:
@@ -1401,6 +1402,7 @@ async def test_run_forever_publishes_plan_to_api_state(
         ev_hold_state: scheduler.EvHoldState | None = None,
         fallback_active: bool = False,
         source: SolarSource,
+        balancing_reference_at: datetime | None = None,
     ) -> scheduler.RunResult:
         plan = _plan()
         return scheduler.RunResult(plan, plan)
@@ -1503,6 +1505,7 @@ async def test_run_forever_guard_ticks_only_inside_window(
         ev_hold_state: scheduler.EvHoldState | None = None,
         fallback_active: bool = False,
         source: SolarSource,
+        balancing_reference_at: datetime | None = None,
     ) -> scheduler.RunResult:
         plan = _plan()
         return scheduler.RunResult(plan, plan)
@@ -1556,6 +1559,7 @@ async def test_run_forever_no_guard_when_entity_unset(
         ev_hold_state: scheduler.EvHoldState | None = None,
         fallback_active: bool = False,
         source: SolarSource,
+        balancing_reference_at: datetime | None = None,
     ) -> scheduler.RunResult:
         plan = _plan()
         return scheduler.RunResult(plan, plan)
@@ -1596,6 +1600,7 @@ async def test_run_forever_no_guard_when_charger_has_no_live_rate(
         ev_hold_state: scheduler.EvHoldState | None = None,
         fallback_active: bool = False,
         source: SolarSource,
+        balancing_reference_at: datetime | None = None,
     ) -> scheduler.RunResult:
         plan = _plan()
         return scheduler.RunResult(plan, plan)
@@ -1638,6 +1643,7 @@ async def test_run_forever_guard_failure_does_not_kill_loop(
         ev_hold_state: scheduler.EvHoldState | None = None,
         fallback_active: bool = False,
         source: SolarSource,
+        balancing_reference_at: datetime | None = None,
     ) -> scheduler.RunResult:
         plan = _plan()
         return scheduler.RunResult(plan, plan)
@@ -1821,6 +1827,7 @@ async def test_run_forever_samples_signals_every_interval(
         ev_hold_state: scheduler.EvHoldState | None = None,
         fallback_active: bool = False,
         source: SolarSource,
+        balancing_reference_at: datetime | None = None,
     ) -> scheduler.RunResult:
         plan = _plan()
         return scheduler.RunResult(plan, plan)
@@ -2129,7 +2136,8 @@ def _patch_monitor_loop(
             ev_hold_state: scheduler.EvHoldState | None = None,
             fallback_active: bool = False,
             source: SolarSource,
-    ) -> scheduler.RunResult:
+            balancing_reference_at: datetime | None = None,
+        ) -> scheduler.RunResult:
             run_once_socs.append(soc)
             if fallback_states is not None:
                 fallback_states.append(fallback_active)
@@ -2145,7 +2153,8 @@ def _patch_monitor_loop(
             ev_hold_state: scheduler.EvHoldState | None = None,
             fallback_active: bool = False,
             source: SolarSource,
-    ) -> scheduler.RunResult:
+            balancing_reference_at: datetime | None = None,
+        ) -> scheduler.RunResult:
             if fallback_states is not None:
                 fallback_states.append(fallback_active)
             plan = _plan()
@@ -3326,6 +3335,7 @@ async def test_loop_blocked_plan_rate_never_becomes_guard_target(
         ev_hold_state: scheduler.EvHoldState | None = None,
         fallback_active: bool = False,
         source: SolarSource,
+        balancing_reference_at: datetime | None = None,
     ) -> scheduler.RunResult:
         # A plan computed from the tick's failed measurement: blocked at the
         # charger gate, but still a plan object (existence != applied).
@@ -6364,6 +6374,7 @@ async def test_run_forever_syncs_the_inverter_clock_at_a_clock_change_when_opted
         ev_hold_state: scheduler.EvHoldState | None = None,
         fallback_active: bool = False,
         source: SolarSource,
+        balancing_reference_at: datetime | None = None,
     ) -> scheduler.RunResult:
         plan = _plan()
         return scheduler.RunResult(plan, plan)
@@ -6504,6 +6515,7 @@ def _patch_recovery_loop(
         ev_hold_state: scheduler.EvHoldState | None = None,
         fallback_active: bool = False,
         source: SolarSource,
+        balancing_reference_at: datetime | None = None,
     ) -> scheduler.RunResult:
         runs.append({"soc": soc, "previous": previous_plan, "held": fallback_active})
         plan = _plan(replace(_INTENT, soc=soc or _INTENT.soc))

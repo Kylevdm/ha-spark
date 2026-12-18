@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -30,13 +31,24 @@ def _settings(tmp_path: Path, **kw: object) -> Settings:
     )
 
 
+@pytest.mark.parametrize(("inverter", "enabled", "eligible"), [
+    ("solis", True, True),
+    ("solis", False, False),
+    ("alphaess", True, False),
+])
 @respx.mock
-async def test_current_plan_bundles_plan_inputs_and_schedule(tmp_path: Path) -> None:
+async def test_current_plan_bundles_plan_inputs_and_schedule(
+    tmp_path: Path, inverter: str, enabled: bool, eligible: bool,
+) -> None:
     respx.route(method="GET").mock(return_value=httpx.Response(404))
-    settings = _settings(tmp_path)
+    settings = _settings(tmp_path, inverter=inverter, balancing_charge_enabled=enabled)
+    reference = NOW - timedelta(days=8)
     async with HomeAssistantRest(settings.ha_rest_url, settings.auth_token) as rest:
-        run = await current_plan(settings, rest, source=entities_source(settings))
+        run = await current_plan(
+            settings, rest, source=entities_source(settings), balancing_reference_at=reference,
+        )
     assert isinstance(run, PlanRun)
+    assert run.inputs.balancing_reference_at == (reference if eligible else None)
     # The bundled schedule is the one the planner actually costed against.
     assert run.plan is not None
     assert run.load_source
