@@ -43,7 +43,7 @@ def test_field_coverage_and_model_defaults():
     sections, not_shown = json.loads(node("console.log(JSON.stringify([SECTIONS, NOT_SHOWN]));"))
     expected = {
         "Planning": "min_soc target_soc_cap charge_buffer_pct buffer_mode charge_strategy "
-        "plan_run_time",
+        "balancing_charge_enabled plan_run_time",
         "Tariff": "tariff_provider rate_offpeak_gbp_kwh rate_peak_gbp_kwh rate_export_gbp_kwh "
         "dynamic_rates_entity dynamic_rates_entity_tomorrow free_electricity_enabled "
         "happy_hour_enabled happy_hour_import_entity",
