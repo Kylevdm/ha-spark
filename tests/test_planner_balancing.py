@@ -9,7 +9,7 @@ from ha_spark.config import Settings
 from ha_spark.energy.balancing import BalancingRecord, FullChargeEvaluator, load_record
 from ha_spark.energy.models import FreeSession, LoadForecast
 from ha_spark.energy.plan_run import PlanRun, StoredPlanRun
-from ha_spark.energy.planner import compute_plan
+from ha_spark.energy.planner import _soc_series, compute_plan
 from ha_spark.energy.readiness_ledger import PlanRevision, ReadinessLedger, record_slot
 from ha_spark.energy.scheduler import _balancing_tick
 from ha_spark.energy.soc_monitor import SocMonitor
@@ -152,6 +152,37 @@ def test_balancing_counts_room_below_the_discharge_floor():
     assert plan.balancing_reaches_full is True
 
 
+def test_balancing_shortfall_excludes_energy_spent_reaching_the_discharge_floor():
+    config = cfg(capacity_kwh=10)
+    inputs = _idle_inputs(WINDOW, config, soc=10)
+    first_peak = inputs.geometry.window_slot_range[1]
+    # 8.5 kWh of peak load; only 8 kWh of a full battery is usable above 20%.
+    load = list(inputs.load_slots)
+    load[first_peak:first_peak + 6] = [1.5] * 5 + [1]
+    plan = _compute(replace(inputs, load_slots=tuple(load), balancing_reference_at=DUE), config)
+
+    assert plan.balancing_due
+    assert plan.required_kwh == pytest.approx(9)
+    assert plan.shortfall_after_window_kwh == pytest.approx(0.5)
+
+
+@pytest.mark.parametrize("soc, reaches_full", [(60, False), (95, True)])
+def test_deficit_strategy_reports_if_balancing_hits_the_charge_limit(soc, reaches_full):
+    config = cfg(capacity_kwh=10, strategy="deficit")
+    now = WINDOW + timedelta(hours=5, minutes=45)
+    inputs = replace(_idle_inputs(now, config, soc=soc), balancing_reference_at=DUE)
+    plan = _compute(inputs, config)
+
+    assert plan.balancing_due and plan.deficit_kwh == 0
+    assert plan.balancing_reaches_full is reaches_full
+    if reaches_full:
+        assert plan.hardware_limit_reason is None
+        assert plan.target_soc == 100
+    else:
+        assert plan.hardware_limit_reason == "Charging limited by hardware: legacy_inverter."
+        assert plan.target_soc < 100
+
+
 def test_balancing_uses_checked_soc_and_stays_bounded_by_unavailable_limits():
     config = cfg()
     inputs = replace(_idle_inputs(WINDOW, config), balancing_reference_at=DUE,
@@ -205,6 +236,69 @@ def test_daytime_purchases_and_reservations_keep_the_normal_cap():
     assert balanced.charge_intent.daytime_windows[0].target_soc_pct == config.target_cap
     assert balanced.required_kwh == pytest.approx(config.capacity_kwh * 0.1)
     assert balanced.target_soc == 100
+
+
+def test_first_daytime_session_preserves_balancing_energy_for_later_purchase():
+    config = cfg(capacity_kwh=10)
+    inputs = _idle_inputs(WINDOW, config)
+    close = inputs.geometry.window_end
+    early = FreeSession("free_electricity", "early", close, close + timedelta(minutes=30))
+    late = FreeSession("free_electricity", "late", early.end + timedelta(minutes=30),
+                       early.end + timedelta(hours=1))
+    load = list(inputs.load_slots)
+    load[inputs.geometry.slot_starts.index(early.end)] = 1.5
+    plan = _compute(replace(inputs, load_slots=tuple(load), free_sessions=(early, late),
+                            balancing_reference_at=DUE), config)
+
+    assert plan.target_soc == 100
+    purchase, = plan.daytime_purchases
+    assert purchase.session_id == late.session_id
+    # 100% minus 1.5 kWh leaves 85%, so the later session buys only up to 90%.
+    assert purchase.energy_kwh == pytest.approx(0.5)
+
+
+def test_cost_carries_balancing_energy_above_cap_after_a_daytime_purchase():
+    config = cfg(capacity_kwh=10)
+    now = WINDOW - timedelta(hours=3)
+    inputs = _idle_inputs(now, config, soc=30)
+    session = FreeSession("free_electricity", "before", now, WINDOW)
+    load = list(inputs.load_slots)
+    first_peak = inputs.geometry.window_slot_range[1]
+    load[first_peak:first_peak + 5] = [1.5] * 5
+    inputs = replace(inputs, load_slots=tuple(load), free_sessions=(session,),
+                     balancing_reference_at=DUE)
+    schedule = apply_import_overlay(fixed_schedule(inputs, config), inputs, config)
+    plan = compute_plan(inputs, config, schedule)
+
+    purchase, = plan.daytime_purchases
+    assert purchase.energy_kwh == pytest.approx(6)
+    assert purchase.effective_price == 0
+    assert plan.required_kwh == pytest.approx(1)
+    # The full battery covers all 7.5 kWh of peak load, so only the top-up costs money.
+    assert plan.planned_cost == pytest.approx(schedule.cheap_rate)
+
+
+def test_balancing_view_interpolates_above_cap_after_window():
+    config = cfg(capacity_kwh=10)
+    now = WINDOW - timedelta(hours=3)
+    inputs = _idle_inputs(now, config, soc=30)
+    session = FreeSession("free_electricity", "before", now, WINDOW)
+    close = inputs.geometry.window_end
+    after = close + timedelta(minutes=30)
+    load = list(inputs.load_slots)
+    load[inputs.geometry.slot_starts.index(close)] = 0.25
+    inputs = replace(inputs, load_slots=tuple(load), free_sessions=(session,),
+                     balancing_reference_at=DUE)
+    schedule = apply_import_overlay(fixed_schedule(inputs, config), inputs, config)
+    plan = compute_plan(inputs, config, schedule)
+    assert len(plan.daytime_purchases) == 1
+    view_at_after = next(point.soc_pct for point in plan.view.soc if point.at == after)
+    assert view_at_after == pytest.approx(97.5)
+
+    # Omit this ledger point so the view has to integrate the first half-hour of load.
+    sparse_path = tuple(point for point in plan.soc_path if point[0] != after)
+    series = _soc_series(replace(plan, soc_path=sparse_path), inputs, config, schedule, load)
+    assert next(point.soc_pct for point in series if point.at == after) == pytest.approx(97.5)
 
 
 def test_post_window_export_funding_does_not_count_the_balancing_top_up():

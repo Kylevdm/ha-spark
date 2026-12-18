@@ -26,6 +26,7 @@ from ha_spark.devices.execution import execution_context
 from ha_spark.devices.inverters.solis import SolisDevice
 from ha_spark.devices.outcomes import ActionLine, ActionOutcome
 from ha_spark.energy import scheduler, sources
+from ha_spark.energy.balancing import BalancingRecord, FullChargeEvaluator, save_record
 from ha_spark.energy.evidence_freshness import EvidenceFreshness
 from ha_spark.energy.forecast import load_timezone
 from ha_spark.energy.ledger import ForecastLedger
@@ -1676,6 +1677,76 @@ async def test_run_forever_guard_failure_does_not_kill_loop(
         await run_forever(s, poll_seconds=0)
     assert len(attempts) == 2  # the failure did not stop the next tick
     assert any("Supply guard tick failed" in r.message for r in caplog.records)
+
+
+@respx.mock
+@pytest.mark.parametrize("has_last_full", [False, True])
+async def test_run_forever_passes_persisted_balancing_reference(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, has_last_full: bool,
+) -> None:
+    now = datetime(2026, 6, 11, 0, 0, tzinfo=UTC)
+    settings = Settings(ha_url="http://ha.test", ha_token="t", db_path=str(tmp_path / "db"))
+    first_seen = now - timedelta(days=14)
+    last_full = now - timedelta(days=2)
+    record = BalancingRecord(
+        first_seen_at=first_seen, last_full_at=last_full if has_last_full else None,
+        evidence="soc_hold" if has_last_full else None,
+    )
+    assert save_record(settings, record)
+    references: list[datetime | None] = []
+
+    async def fake_run_once(
+        _s: Settings, *, balancing_reference_at: datetime | None = None, **kwargs: object,
+    ) -> scheduler.RunResult:
+        references.append(balancing_reference_at)
+        plan = _plan()
+        return scheduler.RunResult(plan, plan)
+
+    monkeypatch.setattr(scheduler, "run_once", fake_run_once)
+    monkeypatch.setattr(scheduler, "sample_signals", AsyncMock())
+    stop = _patch_loop(monkeypatch, [now])
+
+    with pytest.raises(stop):
+        await run_forever(settings, poll_seconds=0)
+
+    assert references == [last_full if has_last_full else first_seen]
+
+
+@respx.mock
+async def test_run_forever_continues_after_balancing_observation_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    start = datetime(2026, 6, 11, 0, 0, tzinfo=UTC)
+    ticks = [start, start + timedelta(minutes=30)]
+    settings = Settings(ha_url="http://ha.test", ha_token="t", db_path=str(tmp_path / "db"))
+    events: list[tuple[str, datetime]] = []
+    now = start
+
+    def on_tick(tick: datetime) -> None:
+        nonlocal now
+        now = tick
+
+    def observe(
+        _self: FullChargeEvaluator, at: datetime, *_args: object, **_kwargs: object,
+    ) -> None:
+        events.append(("observe", at))
+        if at == start:
+            raise RuntimeError("balancing observation failed")
+
+    async def fake_run_once(_s: Settings, **kwargs: object) -> scheduler.RunResult:
+        events.append(("plan", now))
+        plan = _plan()
+        return scheduler.RunResult(plan, plan)
+
+    monkeypatch.setattr(FullChargeEvaluator, "observe", observe)
+    monkeypatch.setattr(scheduler, "run_once", fake_run_once)
+    monkeypatch.setattr(scheduler, "sample_signals", AsyncMock())
+    stop = _patch_loop(monkeypatch, ticks, on_tick=on_tick)
+
+    with pytest.raises(stop):
+        await run_forever(settings, poll_seconds=0)
+
+    assert events == [(event, at) for at in ticks for event in ("observe", "plan")]
 
 
 @respx.mock
