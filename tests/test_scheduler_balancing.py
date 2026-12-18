@@ -7,20 +7,23 @@ from unittest.mock import Mock
 import httpx
 import pytest
 
-from ha_spark.api.contract import IntegrationLink
-from ha_spark.api.snapshot_v4 import Authority, Fallback, Hold, SnapshotV4
+from ha_spark.api.contract import IntegrationLink, SiteSnapshot
+from ha_spark.api.snapshot_v4 import Authority, Fallback, Hold, SnapshotV4, parse_snapshot_v4
 from ha_spark.authority import FALLBACK_CAUSE_SOC_INTEGRITY, FallbackState, HoldDevice, HoldRecord
 from ha_spark.config import Settings
 from ha_spark.devices.execution import ExecutionContext
 from ha_spark.energy import scheduler
-from ha_spark.energy.balancing import BalancingRecord, FullChargeEvaluator
+from ha_spark.energy.balancing import BalancingRecord, FullChargeEvaluator, load_record
 from ha_spark.energy.models import LoadForecast
 from ha_spark.energy.plan_run import PlanRun, StoredPlanRun
 from ha_spark.energy.scheduler import EvHoldState
 from ha_spark.energy.soc_integrity import SocMeasurement, SocStatus
 from ha_spark.energy.soc_monitor import SocMonitor
 from ha_spark.energy.tariff import fixed_schedule
+from ha_spark.energy.topology import InverterAllocation
+from ha_spark.energy.topology_record import LoadedTopology
 from tests.authority_helpers import seed_authority
+from tests.test_balancing import pack_snapshot_facts
 from tests.test_planner import cfg
 from tests.test_planner_balancing import DUE, WINDOW, _compute, _idle_inputs
 
@@ -46,6 +49,7 @@ def site(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("interruption, samples, full", [
     (None, 121, True),
+    ("suppressed_after_full", 121, True),
     ("balancing_current_suppressed", 121, False),
     ("ev", 121, False),
     ("plan", 121, False),
@@ -167,6 +171,14 @@ async def test_balancing_tick_needs_continuous_live_evidence(
 
     close = stored.run.inputs.geometry.window_end
     closing_plan = None if interruption == "no_plan_at_close" else stored
+    if interruption == "suppressed_after_full":
+        closing_plan = with_charge(stored, amps=0, balancing=True, balancing_current=False)
+        result = await scheduler._balancing_tick(
+            settings, evaluator, record, close - MINUTE, None, monitor, closing_plan,
+            False, link, EvHoldState(),
+        )
+        assert result is record
+        assert record_full.call_args_list == []
     result = await scheduler._balancing_tick(
         settings, evaluator, record, close, None, monitor, closing_plan, False, link, EvHoldState(),
     )
@@ -220,5 +232,209 @@ async def test_native_balancing_tick_cannot_record_full(site, monkeypatch, hold)
     assert observe.call_count == 122
     for call in observe.call_args_list[:-1]:
         assert call.kwargs == dict(in_balancing_window=True, battery_power_readable=False,
-                                   charge_current_verified=False, interrupted=hold)
+                                   charge_current_verified=False, interrupted=hold,
+                                   window_end=stored.run.inputs.geometry.window_end)
     assert device.call_args_list == save.call_args_list == []
+
+
+@pytest.fixture
+def pack_link():
+    raw, topology = pack_snapshot_facts()
+    block = raw["pack_telemetry"]["bank"]
+    pack = dict(block["packs"]["pack_a"], current_a=1.0, max_cell_v=3.50)
+    raw["authority"].update(transition=None, manual_session=None)
+    raw["authority"]["fallback"] = {"active": False, "causes": []}
+
+    def link_at(now, *, mode="observe", fault=None, pack_id="pack_a"):
+        raw["sent_at"] = (
+            now - 6 * MINUTE if fault == "stale-sent" else
+            now + MINUTE if fault == "future-sent" else now
+        ).isoformat()
+        raw["api_version"] = 8 if fault == "v8" else 9
+        raw["authority"]["mode"] = mode
+        read_at = now - MINUTE if fault == "stale-pack" else now
+        block["packs"] = {pack_id: dict(pack, read_at=read_at.isoformat())}
+        v4 = parse_snapshot_v4(raw, topology)
+        if fault == "v8":
+            assert v4.pack_telemetry is None
+            assert v4.pack_telemetry_reason == "pack_telemetry_out_of_scope"
+        if fault == "reason":
+            v4 = replace(v4, pack_telemetry_reason="invalid_pack_telemetry")
+        if fault == "owner":
+            v4 = replace(v4, owner="addon")
+        received = (
+            now - 2 * MINUTE if fault == "stale-link" else
+            now + MINUTE if fault == "future-link" else now
+        )
+        return IntegrationLink(
+            SiteSnapshot.model_validate(raw), received, fault == "skew", v4=v4,
+            topology=LoadedTopology(
+                kind="native", topology=None if fault == "topology" else topology,
+            ),
+        )
+
+    return link_at
+
+
+def with_charge(stored, *, amps, balancing, balancing_current=None):
+    run = stored.run
+    intent = replace(
+        run.plan.charge_intent, balancing=balancing,
+        balancing_current=balancing if balancing_current is None else balancing_current,
+    )
+    plan = replace(run.plan, charge_intent=intent, inverter_allocations=(
+        InverterAllocation(inverter_id="a", charge_a=None),
+        InverterAllocation(inverter_id="b", charge_a=amps),
+    ))
+    return replace(stored, run=replace(run, plan=plan))
+
+
+@pytest.mark.parametrize("mode", ["observe", "protect", "optimise"])
+async def test_pack_full_outside_window_is_recorded_even_with_setting_off(
+    site, monkeypatch, pack_link, mode,
+):
+    settings, stored, _, _ = site
+    settings = settings.model_copy(update={"balancing_charge_enabled": False})
+    stored = with_charge(stored, amps=0, balancing=False)
+    evaluator, monitor = FullChargeEvaluator(), SocMonitor()
+    record = BalancingRecord(first_seen_at=DUE)
+    save = Mock(wraps=scheduler.record_full)
+    rest = Mock()
+    device = Mock()
+    monkeypatch.setattr(scheduler, "record_full", save)
+    monkeypatch.setattr(scheduler, "HomeAssistantRest", rest)
+    monkeypatch.setattr(scheduler, "inverter_device", device)
+
+    start = WINDOW - 30 * MINUTE
+    for minute in range(11):
+        now = start + minute * MINUTE
+        # Pack evidence must not depend on the inverter's SoC measurement.
+        result = await scheduler._balancing_tick(
+            settings, evaluator, record, now, None, monitor, stored,
+            True, pack_link(now, mode=mode), EvHoldState(),
+        )
+        if minute < 10:
+            assert result is record
+            assert save.call_args_list == []
+    save.assert_called_once_with(settings, record, now, "pack_telemetry")
+    assert result.last_full_at == now
+    assert result.evidence == "pack_telemetry"
+    assert load_record(settings, now) == result
+    assert rest.call_args_list == device.call_args_list == []
+
+
+@pytest.mark.parametrize("fault", [
+    "v8", "stale-link", "future-link", "stale-sent", "future-sent", "stale-pack", "skew", "reason",
+    "owner", "topology", "addon", "zero", "no-plan", "no-window-start", "no-geometry",
+])
+async def test_pack_full_fails_closed(site, monkeypatch, pack_link, fault):
+    settings, stored, _, _ = site
+    settings = settings.model_copy(update={"soc_max_report_age_minutes": 0.5})
+    amps = 0 if fault in ("zero", "no-window-start") else 30
+    stored = with_charge(stored, amps=amps, balancing=False)
+    run = stored.run
+    if fault == "no-window-start":
+        intent = replace(run.plan.charge_intent, window_start_at=None)
+        stored = replace(stored, run=replace(run, plan=replace(run.plan, charge_intent=intent)))
+    elif fault == "no-geometry":
+        inputs = replace(run.inputs, geometry=None, horizon_start=None)
+        stored = replace(stored, run=replace(run, inputs=inputs))
+    evaluator, monitor = FullChargeEvaluator(), SocMonitor()
+    record = BalancingRecord(first_seen_at=DUE)
+    save = Mock()
+    monkeypatch.setattr(scheduler, "record_full", save)
+
+    for minute in range(11):
+        now = WINDOW + minute * MINUTE
+        assert await scheduler._balancing_tick(
+            settings, evaluator, record, now, None, monitor,
+            None if fault == "no-plan" else stored, fault != "addon", pack_link(now, fault=fault),
+            EvHoldState(),
+        ) is record
+    assert save.call_args_list == []
+
+
+async def test_pack_membership_change_restarts_hold(site, monkeypatch, pack_link):
+    settings, stored, _, _ = site
+    stored = with_charge(stored, amps=30, balancing=False)
+    evaluator, monitor = FullChargeEvaluator(), SocMonitor()
+    record = BalancingRecord(first_seen_at=DUE)
+    save = Mock(wraps=scheduler.record_full)
+    monkeypatch.setattr(scheduler, "record_full", save)
+
+    for minute in range(21):
+        now = WINDOW + minute * MINUTE
+        pack_id = "pack_a" if minute < 10 else "pack_b"
+        result = await scheduler._balancing_tick(
+            settings, evaluator, record, now, None, monitor, stored, True,
+            pack_link(now, pack_id=pack_id), EvHoldState(),
+        )
+        if minute < 20:
+            assert result is record
+            assert save.call_args_list == []
+    save.assert_called_once_with(settings, record, WINDOW + 20 * MINUTE, "pack_telemetry")
+    assert result.last_full_at == WINDOW + 20 * MINUTE
+
+
+async def test_pack_full_in_balancing_window_is_saved_only_at_close(site, monkeypatch, pack_link):
+    settings, stored, _, _ = site
+    stored = with_charge(stored, amps=30, balancing=True)
+    evaluator, monitor = FullChargeEvaluator(), SocMonitor()
+    record = BalancingRecord(first_seen_at=DUE)
+    save = Mock(wraps=scheduler.record_full)
+    monkeypatch.setattr(scheduler, "record_full", save)
+
+    for minute in range(11):
+        now = WINDOW + minute * MINUTE
+        assert await scheduler._balancing_tick(
+            settings, evaluator, record, now, None, monitor, stored, True, pack_link(now),
+            EvHoldState(),
+        ) is record
+    assert save.call_args_list == []
+
+    close = stored.run.inputs.geometry.window_end
+    suppressed = with_charge(stored, amps=0, balancing=True, balancing_current=False)
+    for now in (WINDOW + 11 * MINUTE, close - MINUTE):
+        assert await scheduler._balancing_tick(
+            settings, evaluator, record, now, None, monitor, suppressed, True, pack_link(now),
+            EvHoldState(),
+        ) is record
+        assert save.call_args_list == []
+    result = await scheduler._balancing_tick(
+        settings, evaluator, record, close, None, monitor, suppressed, True, pack_link(close),
+        EvHoldState(),
+    )
+    save.assert_called_once_with(settings, record, WINDOW + 10 * MINUTE, "pack_telemetry")
+    assert result.last_full_at == WINDOW + 10 * MINUTE
+    assert result.evidence == "pack_telemetry"
+
+
+async def test_pack_exception_records_nothing_and_breaks_streak(
+    site, monkeypatch, pack_link, caplog,
+):
+    settings, stored, _, _ = site
+    start = WINDOW - 30 * MINUTE
+    fault_at = start + 10 * MINUTE
+    evaluator, monitor = FullChargeEvaluator(), SocMonitor()
+    record = BalancingRecord(first_seen_at=DUE)
+    save = Mock()
+    sample_full = scheduler.pack_sample_full
+    monkeypatch.setattr(scheduler, "record_full", save)
+    error = RuntimeError("private pack data")
+
+    def sample(telemetry, topology, now, max_age_s, **kwargs):
+        if now == fault_at:
+            raise error
+        return sample_full(telemetry, topology, now, max_age_s, **kwargs)
+
+    monkeypatch.setattr(scheduler, "pack_sample_full", sample)
+    ticks = [start + minute * MINUTE for minute in range(11)]
+    ticks.append(fault_at + timedelta(seconds=15))  # Still within 90 s of the last good tick.
+    for now in ticks:
+        assert await scheduler._balancing_tick(
+            settings, evaluator, record, now, None, monitor, stored, True, pack_link(now),
+            EvHoldState(),
+        ) is record
+    assert save.call_args_list == []
+    assert "Balancing charge observation failed" in caplog.text
+    assert "private pack data" not in caplog.text
