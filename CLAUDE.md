@@ -220,10 +220,11 @@ as Optimise with side effects suppressed (`[SIMULATE]`).
   pydantic plugin on. **Tests per module**: `respx` for HTTP, fake server/temp
   SQLite for WS/memory; pytest `asyncio_mode = "auto"`; ruff `E,F,I,UP,B,ASYNC,W`,
   line length 100.
-- **Phase-per-branch/PR**, each ending runnable. Status lives in the GitHub
+- **Branch and PR per ticket** (`AGENTS.md`), each ending runnable. Status lives in the GitHub
   milestones/issues + CHANGELOG.md, not here.
-- **Add-on packaging per phase:** bump `ha_spark_addon/config.yaml` `version`,
-  add a changelog fragment, update DOCS.md. A new setting is a `Settings`
+- **Add-on packaging:** a user-visible change adds a changelog fragment and
+  updates DOCS.md; the `ha_spark_addon/config.yaml` `version` changes only in
+  the release commit (`docs/releasing.md`). A new setting is a `Settings`
   field annotated with `_metadata(owner, reload, secret=...)` (as
   `happy_hour_enabled` is); `config.yaml` holds only `log_level`, and
   `_OPTION_KEYS` is the frozen 0.24 legacy seed list: don't add to either.
