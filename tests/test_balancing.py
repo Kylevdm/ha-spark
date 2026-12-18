@@ -33,7 +33,12 @@ def record_path(tmp_path):
     return tmp_path / RECORD_FILE
 
 
-def test_first_run_saves_anchor(settings, record_path):
+def test_balancing_charge_is_off_by_default():
+    assert Settings().balancing_charge_enabled is False
+
+
+def test_first_run_saves_anchor(tmp_path, record_path):
+    settings = Settings(db_path=str(tmp_path / "ha_spark.db"), balancing_charge_enabled=True)
     record = load_record(settings, START)
 
     assert record == BalancingRecord(first_seen_at=START)

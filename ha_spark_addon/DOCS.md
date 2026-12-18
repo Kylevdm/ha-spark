@@ -934,7 +934,7 @@ The inverter clock must be fresh and within tolerance; see [Solis control](#soli
 | --- | --- | --- |
 | `octopus_backend_api_url` | `https://api.backend.octopus.energy/v1` | Octopus backend endpoint for Weekend Happy Hour bookings. Blank turns that source off. The endpoint is undocumented and may change without notice. |
 | `happy_hour_enabled` | `true` | Read booked Weekend Happy Hours. |
-| `balancing_charge_enabled` | `true` | Allow an overnight balancing charge after 7 days without a full charge. The setting is live, but scheduling is not yet active. |
+| `balancing_charge_enabled` | `false` | Off by default. Turn it on to allow an overnight balancing charge after 7 days without a full charge. The setting is live, but scheduling is not yet active. Once scheduling is active, an integration-owned site that turns this on won't be able to record a full charge until native full-charge evidence is available, so it will charge to 100 % every night the charge is due. |
 | `happy_hour_import_entity` | blank | Cumulative grid-import meter for Happy Hours. Blank uses `derive_grid_import_entity`; base-load derivation is unchanged. |
 | `free_electricity_enabled` | `true` | Read Free Electricity Sessions for an enrolled account. |
 
