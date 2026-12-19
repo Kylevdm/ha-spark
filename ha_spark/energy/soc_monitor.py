@@ -349,6 +349,11 @@ class SocMonitor:
         return snapshot
 
     @property
+    def power_readable(self) -> bool:
+        """Whether the last checked observation had finite battery power."""
+        return self._power_w is not None
+
+    @property
     def fallback_active(self) -> bool:
         """Whether fallback entry has begun and normal programming must wait."""
         return self._fallback_status in {

@@ -570,6 +570,27 @@ class SolisDevice:
             parts.append(part)
         return (time(parts[0], parts[1]), time(parts[2], parts[3]))
 
+    async def verified_charge_current_a(self, now: datetime) -> float | None:
+        """Read Slot 1's current with the resident window's report-time rule; GETs only."""
+        max_age = self._settings.battery_power_max_age_seconds
+        if max_age is None:
+            return None
+        max_age = min(max_age, MAX_UNCHANGED.total_seconds())
+        try:
+            clock = await self._rest.get_state(clock_entity(self._hub))
+            state = await self._rest.get_state(self._sensor("timed_charge_current"))
+            current = float(state.state)
+        except (httpx.HTTPError, ValueError, TypeError):
+            return None
+        if not math.isfinite(current) or current < 0:
+            return None
+        sibling = clock.last_reported if clock.state not in ("unavailable", "unknown", "") else None
+        freshness = check_report_time(
+            state.last_reported, now=now, max_age_s=max_age,
+            option="battery_power_max_age_seconds", sibling_reported_at=sibling,
+        )
+        return current if freshness.validity == "fresh" else None
+
     async def resident_diagnostic(self) -> dict[str, object]:
         """Read slot 1, 43141 and the configured switch; unknown never means configured."""
         window = await self.resident_charge_window()
@@ -2698,11 +2719,11 @@ def solis_current_a(
 ) -> float:
     """DC charge current (A) for the intent — the legacy planner sizing, inverted.
 
-    A target at or below the sizing SoC (decision B can set one below the
-    expected window-start SoC) sizes 0 A: the window then adds nothing. Capped
-    at the effective per-inverter limit, min(owner, 62.5 A driver ceiling), and
-    the bank's DC charge limit; writes round it down to whole amps. Amps convert
-    at the active bank's nominal voltage.
+    Balancing with trusted SoC requests the limit even at the target. Otherwise
+    a target at or below the sizing SoC sizes 0 A. Both requests are capped at
+    the effective per-inverter limit, min(owner, 62.5 A driver ceiling), and the
+    bank's DC charge limit; writes round down to whole amps. Amps convert at
+    the active bank's nominal voltage.
     """
     needed_kwh = max(
         0.0,
@@ -2717,4 +2738,6 @@ def solis_current_a(
         return 0.0
     limits = active_limits(settings, execution)
     limit_a = 0.0 if isinstance(limits, str) else _charge_limit_a(*limits)
+    if intent.balancing_current and intent.soc.ok:
+        return limit_a
     return min(limit_a, purchase / kwh_per_amp)

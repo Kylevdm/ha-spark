@@ -5,15 +5,19 @@ from datetime import UTC, datetime, time, timedelta
 
 import pytest
 
+from ha_spark.api.contract import IntegrationLink
 from ha_spark.config import Settings
+from ha_spark.devices.execution import ExecutionContext
+from ha_spark.devices.inverters.solis import solis_current_a
 from ha_spark.energy.balancing import BalancingRecord, FullChargeEvaluator, load_record
 from ha_spark.energy.models import FreeSession, LoadForecast
 from ha_spark.energy.plan_run import PlanRun, StoredPlanRun
 from ha_spark.energy.planner import _soc_series, compute_plan
 from ha_spark.energy.readiness_ledger import PlanRevision, ReadinessLedger, record_slot
-from ha_spark.energy.scheduler import _balancing_tick
+from ha_spark.energy.scheduler import EvHoldState, _balancing_tick
 from ha_spark.energy.soc_monitor import SocMonitor
 from ha_spark.energy.tariff import apply_import_overlay, fixed_schedule
+from ha_spark.energy.topology_record import LoadedTopology
 from tests.test_planner import (
     _SAME_DAY_EVENT,
     _current_event_inputs,
@@ -23,6 +27,7 @@ from tests.test_planner import (
     _soc_unavailable,
     cfg,
 )
+from tests.test_planner_limits import native
 from tests.test_planner_slots_view import slot_inputs
 
 WINDOW = datetime(2026, 1, 12, 23, 30, tzinfo=UTC)
@@ -115,15 +120,19 @@ async def test_replan_at_full_keeps_balancing_until_the_window_ends(tmp_path):
     stored = StoredPlanRun(replan(mid_window, 100), ev_hold_active=False)
     later = stored.run.plan
     assert later.balancing_due and later.charge_intent.balancing
+    assert later.charge_intent.balancing_current
     assert later.required_kwh == 0
     assert later.target_soc == 100
     assert later.balancing_reaches_full is True
 
+    link = IntegrationLink(None, None, False)
+    ev_hold = EvHoldState()
     record = await _balancing_tick(settings, evaluator, record, mid_window, _soc(100), monitor,
-                                   stored)
+                                   stored, False, link, ev_hold)
     assert record.last_full_at is None
     close = stored.run.inputs.geometry.window_end
-    record = await _balancing_tick(settings, evaluator, record, close, _soc(100), monitor, stored)
+    record = await _balancing_tick(settings, evaluator, record, close, _soc(100), monitor,
+                                   stored, False, link, ev_hold)
     assert record.last_full_at == close
     assert load_record(settings, close) == record
     next_night = replan(WINDOW + timedelta(days=1), 60).plan
@@ -192,6 +201,32 @@ def test_balancing_uses_checked_soc_and_stays_bounded_by_unavailable_limits():
     assert plan.soc_now == 0
     assert plan.target_soc == plan.required_kwh == 0
     assert plan.balancing_reaches_full is False
+    assert not plan.charge_intent.balancing_current
+    untrusted = _compute(inputs, config)
+    assert untrusted.balancing_due and not untrusted.charge_intent.balancing_current
+    trusted = _compute(replace(inputs, soc=_soc(100)), config, limits_unavailable="No limits")
+    assert trusted.balancing_due and not trusted.charge_intent.balancing_current
+
+
+def test_balancing_due_without_connection_import_headroom_requests_no_current():
+    config = cfg()
+    topology = native(config, import_a=10)
+    inputs = _idle_inputs(WINDOW, config)
+    # 1.2 kWh per half-hour uses the full 10 A × 240 V connection limit.
+    inputs = replace(inputs, load_slots=(1.2,) * len(inputs.load_slots), balancing_reference_at=DUE)
+    plan = _compute(inputs, config, topology=topology)
+    settings = Settings(inverter="solis", timezone="UTC", balancing_charge_enabled=True)
+    context = ExecutionContext()
+    context.limits_record = LoadedTopology("native", 1, topology)
+
+    assert plan.balancing_due
+    assert plan.limits_reason is None
+    assert plan.charge_intent.soc.ok and plan.charge_intent.export is None
+    assert plan.required_kwh == 0
+    assert not plan.charge_intent.balancing_current
+    assert solis_current_a(plan.charge_intent, settings, context) == 0
+    assert plan.inverter_allocations
+    assert all(allocation.charge_a == 0 for allocation in plan.inverter_allocations)
 
 
 def test_export_overlap_wins_until_the_export_ends():
@@ -210,6 +245,10 @@ def test_export_overlap_wins_until_the_export_ends():
     assert plan.required_kwh == 0
     assert plan.balancing_reaches_full is False
     assert plan.target_soc == plan.charge_intent.expected_window_start_soc
+    assert not plan.charge_intent.balancing_current
+    settings = Settings(timezone="Europe/London")
+    intent = replace(plan.charge_intent, soc=replace(plan.soc, observed_at=now))
+    assert solis_current_a(intent, settings) == 0
 
     later = _compute(slot_inputs(event.end, config, balancing_reference_at=reference), config)
     assert later.charge_intent.export is None

@@ -435,6 +435,8 @@ class ChargeIntent:
     # not over the whole window, so it never runs past the target between plans.
     full_speed: bool = False
     balancing: bool = False
+    # Due does not imply permission to request current (e.g. an overlapping export).
+    balancing_current: bool = False
 
     @property
     def soc_now(self) -> float:
