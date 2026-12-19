@@ -1,18 +1,20 @@
 """The daemon supplies live, hold-aware evidence to the balancing evaluator."""
 
 from dataclasses import replace
-from datetime import timedelta
-from unittest.mock import Mock
+from datetime import datetime, timedelta
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
 
+from ha_spark.api.commands import CommandQueue, CommandResult, FetchRequest
 from ha_spark.api.contract import IntegrationLink, SiteSnapshot
+from ha_spark.api.native_apply import NativeApply
 from ha_spark.api.snapshot_v4 import Authority, Fallback, Hold, SnapshotV4, parse_snapshot_v4
 from ha_spark.authority import FALLBACK_CAUSE_SOC_INTEGRITY, FallbackState, HoldDevice, HoldRecord
 from ha_spark.config import Settings
 from ha_spark.devices.execution import ExecutionContext
-from ha_spark.energy import scheduler
+from ha_spark.energy import plan_run, scheduler
 from ha_spark.energy.balancing import BalancingRecord, FullChargeEvaluator, load_record
 from ha_spark.energy.models import LoadForecast
 from ha_spark.energy.plan_run import PlanRun, StoredPlanRun
@@ -23,6 +25,8 @@ from ha_spark.energy.tariff import fixed_schedule
 from ha_spark.energy.topology import InverterAllocation
 from ha_spark.energy.topology_record import LoadedTopology
 from tests.authority_helpers import seed_authority
+from tests.native_helpers import native_link
+from tests.solar_source_helpers import entities_source
 from tests.test_balancing import pack_snapshot_facts
 from tests.test_planner import cfg
 from tests.test_planner_balancing import DUE, WINDOW, _compute, _idle_inputs
@@ -45,6 +49,77 @@ def site(tmp_path, monkeypatch):
     store = seed_authority(settings, "optimise", context=context)
     monkeypatch.setattr(scheduler, "execution_context", lambda: context)
     return settings, stored, context, store
+
+
+@pytest.mark.parametrize("native", [False, True], ids=["addon-owned", "integration-owned"])
+async def test_run_once_shows_balancing_without_device_writes_in_observe(
+    site, monkeypatch, respx_mock, native,
+):
+    settings, stored, context, store = site
+    run = stored.run
+    store.save(store.state.model_copy(update={"committed_mode": "observe"}))
+    assert store.state.committed_mode == "observe"
+    soc = SocMeasurement(SocStatus.OK, WINDOW, value=100)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return WINDOW.astimezone(tz) if tz is not None else WINDOW
+
+    async def gather(*args, soc, **kwargs):
+        return replace(run.inputs, soc=soc, balancing_reference_at=None), run.cfg, run.forecast
+
+    monkeypatch.setattr(scheduler, "datetime", Clock)
+    monkeypatch.setattr(plan_run, "gather_inputs", gather)
+    for name in ("_record_forecast", "_record_solar_forecasts", "_record_evening_forecast"):
+        monkeypatch.setattr(scheduler, name, AsyncMock())
+    respx_mock.route(method="GET").mock(return_value=httpx.Response(404))
+    writes = respx_mock.route(method="POST").mock(return_value=httpx.Response(200, json=[]))
+    native_args = {}
+    if native:
+        assert store.handover("pending_integration") == "retired"
+        link = native_link(settings)
+        bank, = link.v4.banks
+        snapshot_soc = bank.soc.model_copy(update={"value": 100.0, "read_at": WINDOW})
+        bank = bank.model_copy(update={"soc": snapshot_soc})
+        authority = Authority(
+            mode="observe", epoch=link.authority_epoch, store_identity="store", transition=None,
+            manual_session=None, fallback=Fallback(active=False, causes=()), store_state="ok",
+        )
+        link = replace(link, received_at=WINDOW,
+                       snapshot=link.snapshot.model_copy(update={"sent_at": WINDOW}),
+                       v4=replace(link.v4, authority=authority, banks=(bank,)))
+        context.limits_record = link.topology
+        queue = CommandQueue("session")
+
+        async def wait(sequence):
+            # Stand in for the integration's Observe refusal on the command channel.
+            queue.fetch(FetchRequest(session_id="session", integration_session_id="receiver",
+                                     last_result_sequence=0))
+            queue.accept(CommandResult(session_id="session", sequence=sequence,
+                                       outcome="refused", reason="mode"))
+            return queue.results[sequence]
+
+        monkeypatch.setattr(queue, "wait", wait)
+        native_args = dict(native_apply=NativeApply(queue), native_link=link,
+                           native_epoch=link.authority_epoch)
+    result = await scheduler.run_once(
+        settings, execution=context, source=entities_source(settings), soc=soc,
+        balancing_reference_at=DUE, balancing_reference_is_full=True, **native_args,
+    )
+    plan = result.plan_run.run.plan
+    assert plan.balancing_due and plan.charge_intent.balancing_current
+    charge, = [line for line in plan.view.lines if line.kind == "charge"]
+    assert charge.kwh == 0
+    assert charge.text.startswith("Balancing charge: last full charge 8 days ago.")
+    assert "the plan requests charging current until the window ends" in charge.text
+    assert result.apply_lines
+    if native:
+        assert queue.sequence == 1
+        assert all(line.startswith("[REFUSED] native action: mode") for line in result.apply_lines)
+    else:
+        assert any(line.startswith("[SIMULATE]") for line in result.apply_lines)
+    assert list(writes.calls) == []
 
 
 @pytest.mark.parametrize("interruption, samples, full", [

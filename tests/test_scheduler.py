@@ -961,6 +961,7 @@ async def test_run_forever_runs_once_per_day_and_retries_on_error(
         fallback_active: bool = False,
         source: SolarSource,
         balancing_reference_at: datetime | None = None,
+        balancing_reference_is_full: bool = False,
     ) -> scheduler.RunResult:
         calls.append("run")
         if len(calls) == 1:
@@ -1404,6 +1405,7 @@ async def test_run_forever_publishes_plan_to_api_state(
         fallback_active: bool = False,
         source: SolarSource,
         balancing_reference_at: datetime | None = None,
+        balancing_reference_is_full: bool = False,
     ) -> scheduler.RunResult:
         plan = _plan()
         return scheduler.RunResult(plan, plan)
@@ -1507,6 +1509,7 @@ async def test_run_forever_guard_ticks_only_inside_window(
         fallback_active: bool = False,
         source: SolarSource,
         balancing_reference_at: datetime | None = None,
+        balancing_reference_is_full: bool = False,
     ) -> scheduler.RunResult:
         plan = _plan()
         return scheduler.RunResult(plan, plan)
@@ -1561,6 +1564,7 @@ async def test_run_forever_no_guard_when_entity_unset(
         fallback_active: bool = False,
         source: SolarSource,
         balancing_reference_at: datetime | None = None,
+        balancing_reference_is_full: bool = False,
     ) -> scheduler.RunResult:
         plan = _plan()
         return scheduler.RunResult(plan, plan)
@@ -1602,6 +1606,7 @@ async def test_run_forever_no_guard_when_charger_has_no_live_rate(
         fallback_active: bool = False,
         source: SolarSource,
         balancing_reference_at: datetime | None = None,
+        balancing_reference_is_full: bool = False,
     ) -> scheduler.RunResult:
         plan = _plan()
         return scheduler.RunResult(plan, plan)
@@ -1645,6 +1650,7 @@ async def test_run_forever_guard_failure_does_not_kill_loop(
         fallback_active: bool = False,
         source: SolarSource,
         balancing_reference_at: datetime | None = None,
+        balancing_reference_is_full: bool = False,
     ) -> scheduler.RunResult:
         plan = _plan()
         return scheduler.RunResult(plan, plan)
@@ -1693,12 +1699,13 @@ async def test_run_forever_passes_persisted_balancing_reference(
         evidence="soc_hold" if has_last_full else None,
     )
     assert save_record(settings, record)
-    references: list[datetime | None] = []
+    references: list[tuple[datetime | None, bool]] = []
 
     async def fake_run_once(
-        _s: Settings, *, balancing_reference_at: datetime | None = None, **kwargs: object,
+        _s: Settings, *, balancing_reference_at: datetime | None = None,
+        balancing_reference_is_full: bool = False, **kwargs: object,
     ) -> scheduler.RunResult:
-        references.append(balancing_reference_at)
+        references.append((balancing_reference_at, balancing_reference_is_full))
         plan = _plan()
         return scheduler.RunResult(plan, plan)
 
@@ -1709,7 +1716,7 @@ async def test_run_forever_passes_persisted_balancing_reference(
     with pytest.raises(stop):
         await run_forever(settings, poll_seconds=0)
 
-    assert references == [last_full if has_last_full else first_seen]
+    assert references == [(last_full if has_last_full else first_seen, has_last_full)]
 
 
 @respx.mock
@@ -1899,6 +1906,7 @@ async def test_run_forever_samples_signals_every_interval(
         fallback_active: bool = False,
         source: SolarSource,
         balancing_reference_at: datetime | None = None,
+        balancing_reference_is_full: bool = False,
     ) -> scheduler.RunResult:
         plan = _plan()
         return scheduler.RunResult(plan, plan)
@@ -2208,6 +2216,7 @@ def _patch_monitor_loop(
             fallback_active: bool = False,
             source: SolarSource,
             balancing_reference_at: datetime | None = None,
+            balancing_reference_is_full: bool = False,
         ) -> scheduler.RunResult:
             run_once_socs.append(soc)
             if fallback_states is not None:
@@ -2225,6 +2234,7 @@ def _patch_monitor_loop(
             fallback_active: bool = False,
             source: SolarSource,
             balancing_reference_at: datetime | None = None,
+            balancing_reference_is_full: bool = False,
         ) -> scheduler.RunResult:
             if fallback_states is not None:
                 fallback_states.append(fallback_active)
@@ -3407,6 +3417,7 @@ async def test_loop_blocked_plan_rate_never_becomes_guard_target(
         fallback_active: bool = False,
         source: SolarSource,
         balancing_reference_at: datetime | None = None,
+        balancing_reference_is_full: bool = False,
     ) -> scheduler.RunResult:
         # A plan computed from the tick's failed measurement: blocked at the
         # charger gate, but still a plan object (existence != applied).
@@ -6446,6 +6457,7 @@ async def test_run_forever_syncs_the_inverter_clock_at_a_clock_change_when_opted
         fallback_active: bool = False,
         source: SolarSource,
         balancing_reference_at: datetime | None = None,
+        balancing_reference_is_full: bool = False,
     ) -> scheduler.RunResult:
         plan = _plan()
         return scheduler.RunResult(plan, plan)
@@ -6587,6 +6599,7 @@ def _patch_recovery_loop(
         fallback_active: bool = False,
         source: SolarSource,
         balancing_reference_at: datetime | None = None,
+        balancing_reference_is_full: bool = False,
     ) -> scheduler.RunResult:
         runs.append({"soc": soc, "previous": previous_plan, "held": fallback_active})
         plan = _plan(replace(_INTENT, soc=soc or _INTENT.soc))

@@ -184,7 +184,8 @@ The half-hour chart uses the household clock. It shows forecast SoC, solar befor
 after (dotted) adjustment, load, prices and action lanes. Select a reason to highlight its span,
 or a half-hour to see the inputs and actions. Daytime purchases appear with evidence, price and
 reason, including refusals. See [Daytime cheap and free charging](#daytime-cheap-and-free-charging)
-for when the plan can act on one.
+for when the plan can act on one. The [balancing charge](#balancing-charge) line explains why
+it's due, even when there's no energy to buy.
 
 Untrusted SoC hides SoC-dependent figures, costs and charge, export and skip actions, even for an
 older plan. A daily model has no slot chart. Before the first plan, it says **no plan yet**.
@@ -792,6 +793,65 @@ current and site budget. Match the add-on battery capacity, minimum SoC and targ
 
 `plan_run_time` is accepted for old settings but does not change the half-hour schedule.
 
+### Balancing charge
+
+`balancing_charge_enabled` is off by default on all sites. Owners can opt in without a restart.
+ha-spark has no high-cell-voltage cut-off yet (#959). Rely on the battery's BMS and other
+installed protection.
+
+The charge comes due at the start of an overnight window if at least 7 days have passed since
+the last recorded full. With no full on record, the clock starts when the daemon first runs with
+this feature, even if it is off. This avoids a charge on the first night after an upgrade.
+A full detected during balancing is saved at the first check after the window closes. The
+add-on dates its 2-hour evidence at that check; pack evidence keeps its detection time. The
+reference is normally after the start of the earlier window, so seven full days haven't passed
+at the start of the 7th night and the charge comes due on the 8th.
+The record is `ha_spark_balancing.json` beside the database. An unreadable record or an invalid
+or future first-seen date starts a new interval. An invalid or future last-full date falls back
+to a valid first-seen date.
+
+Balancing and pack evidence need a half-hour plan with window geometry, not the daily fallback
+model. The overnight plan aims for 100 % regardless of `charge_strategy` or `target_soc_cap`.
+Balancing does not raise the cap for daytime purchases, reservations or export sizing.
+Extra energy during taper is unknown and not costed. There is no retry limit: later plans can
+try again in the same window, and the charge stays due until a full is recorded.
+
+Only Solis in Optimise can run a balancing charge. It needs trusted SoC and usable limits.
+Observe shows the plan without writing to the inverter. Protect, fallback and temporary manual
+control don't start one, but the verified normal-plan apply that recovers from fallback can
+carry a due charge. A hold takes priority, as does a paid export that overlaps the window.
+AlphaESS sites do not get a balancing charge.
+
+When sizing the booking, the planner checks connection headroom after forecast base load,
+active or expected major loads and the major-load reserve. The Solis current request itself,
+like Happy Hour, does not subtract those loads or reserve or enforce the connection import
+limit. It uses the lower of the effective inverter limit and the bank's DC limit, even at
+100 %, so the BMS can finish its taper. The supply guard can still cut the current. Balancing
+uses Slot 1, not a dated Slot 2 window, and does not hand over a hold.
+
+**How a full charge is recorded:**
+
+- **Add-on-owned:** During a balancing window, the add-on needs 2 hours of trusted SoC at 100 %,
+  with no gap longer than 90 seconds between checks. Each check needs a fresh reading from the
+  configured battery power entity and a Slot 1 charge current read back at 1 A or more. A hold,
+  fallback, unknown authority, an untrusted hold picture (such as an unavailable dispatch feed)
+  or a restart resets the 2-hour count. This rule cannot see a full charge outside the balancing
+  window, such as from solar, or use V2L charging as evidence.
+- **Integration-owned:** Pack telemetry needs API version 9 or later and each pack's highest
+  cell voltage mapped. The same packs must qualify for 10 minutes with no gap over 90 seconds
+  between checks. Every pack must be trusted, each pack's highest cell must be at or above 3.50 V,
+  and each bank's net current must be charging at no more than 0.05 C. This can record a full
+  outside the balancing window and with the setting off. During the overnight window the plan
+  must request positive current. Each pack's report time comes from its SoC entity's last
+  report. The age limit is 90 seconds, or the configured SoC report age limit if shorter.
+  If the BMS stops reporting at a steady 100 %, the pack report goes stale, no full is recorded
+  and the charge stays due. Without pack telemetry, an integration-owned site cannot record a
+  full; if opted in, it will aim for 100 % every eligible night once due.
+
+If a daytime purchase comes first, the plan can show the balancing current while Slot 1 carries
+the daytime current. The `ha-spark plan` CLI and agent or chat tools that compute their own
+preview do not use the balancing record. Use the daemon's plan to see balancing.
+
 ### Site topology and limits
 
 Open **Settings → Devices & services → ha-spark → Options → Site topology and limits**.
@@ -934,7 +994,7 @@ The inverter clock must be fresh and within tolerance; see [Solis control](#soli
 | --- | --- | --- |
 | `octopus_backend_api_url` | `https://api.backend.octopus.energy/v1` | Octopus backend endpoint for Weekend Happy Hour bookings. Blank turns that source off. The endpoint is undocumented and may change without notice. |
 | `happy_hour_enabled` | `true` | Read booked Weekend Happy Hours. |
-| `balancing_charge_enabled` | `false` | Off by default. Turn it on to allow an overnight balancing charge after 7 days without a full charge. The setting is live, but scheduling is not yet active. Once scheduling is active, an integration-owned site that turns this on won't be able to record a full charge until native full-charge evidence is available, so it will charge to 100 % every night the charge is due. |
+| `balancing_charge_enabled` | `false` | Opt in to [overnight balancing charges](#balancing-charge). |
 | `happy_hour_import_entity` | blank | Cumulative grid-import meter for Happy Hours. Blank uses `derive_grid_import_entity`; base-load derivation is unchanged. |
 | `free_electricity_enabled` | `true` | Read Free Electricity Sessions for an enrolled account. |
 

@@ -350,6 +350,7 @@ class PlannerInputs:
     happy_hour_session_reasons: dict[str, str] = field(default_factory=dict)
     # Last verified full (or first seen), supplied only on eligible sites.
     balancing_reference_at: datetime | None = None
+    balancing_reference_is_full: bool = False  # Wording only.
 
     @property
     def soc_now(self) -> float:
