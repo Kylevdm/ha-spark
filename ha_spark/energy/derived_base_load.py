@@ -27,6 +27,7 @@ mutually exclusive at the CLI level: choose one or the other, never both.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from math import isfinite
@@ -43,6 +44,7 @@ from ha_spark.energy.onboarding import (
 )
 from ha_spark.energy.topology import Topology, effective_limits
 from ha_spark.ha.statistics import (
+    clear_statistics,
     import_statistics,
     list_statistic_ids,
     statistics_during_period,
@@ -74,6 +76,8 @@ __all__ = [
     "last_imported_sum",
     "latest_target_before",
     "backfill_derived_load",
+    "RebuildError",
+    "rebuild_derived_load",
     "rerive_trailing_window",
 ]
 
@@ -594,6 +598,39 @@ async def backfill_derived_load(
     zero). Grid import is required — the function raises ``ValueError``
     when it is unconfigured, has no statistics, or has no rows.
     """
+    rows, report = await _prepare_history(settings, specs, start, require_all=False)
+    await _import_history(settings, statistic_id, statistic_name, rows)
+    return report
+
+
+def _check_coverage(
+    specs: dict[str, ComponentSpec], series: dict[str, ComponentSeries],
+) -> list[str]:
+    """Refuse a component that would silently count as zero; report smaller gaps.
+
+    A late start is normal (pre-device history). A component that stops long
+    before grid import ends, or never overlaps it, is not.
+    """
+    grid = series["grid_import"].hourly
+    notes: list[str] = []
+    for name, spec in specs.items():
+        if not spec.entity_id:
+            continue
+        hours = series[name].hourly if name in series else {}
+        if not hours or not grid:
+            raise RebuildError(f"Nothing cleared: no readable statistics for {name}")
+        if (min(hours) > max(grid)
+                or max(grid) - max(hours) > timedelta(hours=ROLLING_WINDOW_HOURS)):
+            raise RebuildError(f"Nothing cleared: {name} statistics stop before grid import's")
+        gaps = sum(1 for hour in grid if min(hours) <= hour and hour not in hours)
+        if gaps and name != "grid_import":
+            notes.append(f"component '{name}' has no row for {gaps} hour(s) — counted as zero")
+    return notes
+
+
+async def _prepare_history(
+    settings: Settings, specs: dict[str, ComponentSpec], start: datetime, *, require_all: bool,
+) -> tuple[list[dict[str, object]], DerivedBackfillResult]:
     grid_spec = specs.get("grid_import")
     if grid_spec is None or not grid_spec.entity_id:
         raise ValueError(
@@ -611,6 +648,9 @@ async def backfill_derived_load(
             "check long-term statistics availability and unit (W/kW/kWh/Wh)"
         )
 
+    if require_all:
+        notes.extend(_check_coverage(specs, series))
+
     result = derive_base_load(
         grid_import,
         grid_export=series.get("grid_export"),
@@ -622,18 +662,11 @@ async def backfill_derived_load(
     )
 
     rows = import_rows_for(result.hourly)
-    await import_statistics(
-        settings.ha_websocket_url,
-        settings.auth_token,
-        statistic_id=statistic_id,
-        name=statistic_name,
-        unit_of_measurement="kWh",
-        stats=rows,
-        timeout=max(settings.ha_timeout, 60.0),
-    )
+    if not rows:
+        raise ValueError("No derived base-load rows")
     first, _ = result.hourly[0]
     last, _ = result.hourly[-1]
-    return DerivedBackfillResult(
+    return rows, DerivedBackfillResult(
         rows_imported=len(rows),
         span=f"{first:%Y-%m-%d %H:%M} .. {last:%Y-%m-%d %H:%M} UTC",
         degradation=_format_degradation(
@@ -644,6 +677,79 @@ async def backfill_derived_load(
         negative_clamped=result.negative_clamped,
         coverage=result.coverage,
     )
+
+
+async def _import_history(
+    settings: Settings, statistic_id: str, statistic_name: str, rows: list[dict[str, object]],
+) -> None:
+    await import_statistics(
+        settings.ha_websocket_url,
+        settings.auth_token,
+        statistic_id=statistic_id,
+        name=statistic_name,
+        unit_of_measurement="kWh",
+        stats=rows,
+        timeout=max(settings.ha_timeout, 60.0),
+    )
+
+
+_history_lock = asyncio.Lock()
+_rebuilding = False  # Includes waiting for an in-flight rolling refresh.
+
+
+class RebuildError(RuntimeError):
+    """Safe to return over the daemon channel, unlike recorder exceptions."""
+
+
+async def rebuild_derived_load(
+    settings: Settings, *, statistic_id: str = BACKFILL_STATISTIC_ID,
+) -> DerivedBackfillResult:
+    global _rebuilding
+    if statistic_id != BACKFILL_STATISTIC_ID:
+        raise ValueError(f"Can only replace {BACKFILL_STATISTIC_ID}")
+    if _rebuilding:
+        raise RebuildError("Base-load rebuild already running")
+    _rebuilding = True
+    try:
+        async with _history_lock:
+            try:
+                specs = derive_specs_from_settings(settings)
+                if any(spec.entity_id == statistic_id for spec in specs.values()):
+                    raise RebuildError(
+                        f"Nothing cleared: {statistic_id} can't be one of its own components"
+                    )
+                rows, report = await _prepare_history(
+                    settings, specs, _RECORDER_EPOCH, require_all=True,
+                )
+            except RebuildError:
+                raise
+            except Exception:
+                raise RebuildError(
+                    "Nothing cleared: check grid import and all configured components for "
+                    "readable statistics and supported units; no history could be derived"
+                ) from None
+            failed = False
+            try:
+                await clear_statistics(
+                    settings.ha_websocket_url, settings.auth_token,
+                    statistic_id=statistic_id, timeout=max(settings.ha_timeout, 60.0),
+                )
+            except Exception:  # noqa: BLE001 - reported below, after the import
+                # A clear whose reply is lost may still run. The recorder works in order, so
+                # the import goes out anyway rather than leaving the statistic empty.
+                failed = True
+            try:
+                await _import_history(settings, statistic_id, BACKFILL_NAME, rows)
+            except Exception:  # noqa: BLE001 - reported below
+                failed = True
+            if failed:
+                raise RebuildError(
+                    "The rebuild was not confirmed: base-load history may be missing, partial or "
+                    "still hold old rows. Run the same command again."
+                )
+            return report
+    finally:
+        _rebuilding = False
 
 
 def _ceil_hour(moment: datetime) -> datetime:
@@ -680,6 +786,19 @@ async def rerive_trailing_window(
     failures propagate to the caller, which catches and logs; this helper
     is best-effort and must never block the scheduled plan.
     """
+    if _rebuilding or _history_lock.locked():
+        note = "Base-load writer busy; the next plan run refreshes the trailing window"
+        return DerivedBackfillResult(0, "", [note], 0, {})
+    async with _history_lock:
+        return await _refresh_window(
+            settings, specs, statistic_id, statistic_name, window_hours, dispatch_seen,
+        )
+
+
+async def _refresh_window(
+    settings: Settings, specs: dict[str, ComponentSpec], statistic_id: str,
+    statistic_name: str, window_hours: int, dispatch_seen: bool,
+) -> DerivedBackfillResult | None:
     grid_spec = specs.get("grid_import")
     if grid_spec is None or not grid_spec.entity_id:
         return None
@@ -763,15 +882,7 @@ async def rerive_trailing_window(
     hourly = derived.hourly
     start_sum = anchor[1] if anchor is not None else 0.0
     rows = import_rows_for(hourly, start_sum=start_sum)
-    await import_statistics(
-        settings.ha_websocket_url,
-        settings.auth_token,
-        statistic_id=statistic_id,
-        name=statistic_name,
-        unit_of_measurement="kWh",
-        stats=rows,
-        timeout=max(settings.ha_timeout, 60.0),
-    )
+    await _import_history(settings, statistic_id, statistic_name, rows)
     first, _ = hourly[0]
     last, _ = hourly[-1]
     return DerivedBackfillResult(

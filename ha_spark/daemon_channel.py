@@ -5,6 +5,8 @@ The owner-only socket authenticates CLI mode requests by kernel peer uid and
 sites only the daemon loop persists grants or runs device work. Native owner requests
 use the authenticated command queue; ordinary work requests add no permission.
 Config requests call the shared settings service inline and never enter the work queue.
+``rebuild_load`` runs outside the queue in a shielded task so a disconnected
+caller cannot strand the recorder between clearing and importing statistics.
 Replan requests that arrive while one is queued and not yet started join it: every
 caller shares one run and one reply (CONTEXT.md "Replan request").
 In configuration repair only ``config_show``, ``config_import`` and a read-only
@@ -40,6 +42,7 @@ from ha_spark.authority import (
 )
 from ha_spark.config import _SECRET_OPTION_KEYS, ConfigError, Settings
 from ha_spark.devices.outcomes import ActionLine, ActionOutcome
+from ha_spark.energy.derived_base_load import RebuildError, rebuild_derived_load
 from ha_spark.logging import get_logger
 from ha_spark.settings_service import RepairTokenConflict, RevisionConflict, SettingsService
 
@@ -48,7 +51,7 @@ log = get_logger(__name__)
 MAX_CONFIG_BYTES = 256 * 1024
 Op = Literal[
     "replan", "apply", "sync_clock", "authority_status", "integration_link", "mode",
-    "manual_preview",
+    "manual_preview", "rebuild_load",
     "supervise_export", "end_supervision", "pair_replace",
     "config_show", "config_export", "config_save", "config_import", "config_set_secret",
     "api_client_create", "api_client_list", "api_client_revoke", "api_client_set_level",
@@ -89,6 +92,8 @@ class Request(BaseModel):
 
     @model_validator(mode="after")
     def validate_mode(self) -> Request:
+        if self.op == "rebuild_load" and self.model_fields_set != {"op"}:
+            raise ValueError("rebuild_load takes no fields")
         if self.op == "mode" and self.target is None:
             raise ValueError("mode requires target")
         if self.op != "mode" and self.model_fields_set & {"target", "expected_epoch"}:
@@ -192,6 +197,7 @@ class DaemonChannel:
         self._fd: int | None = None
         self._server: asyncio.AbstractServer | None = None
         self._handlers: set[asyncio.Task[None]] = set()
+        self._rebuild: asyncio.Task[Reply] | None = None
         # A queued replan that has not been handed to the daemon yet; later
         # replans join it instead of creating new work.
         self._pending_replan: Pending | None = None
@@ -235,6 +241,8 @@ class DaemonChannel:
             task.cancel()
         if self._handlers:
             await asyncio.gather(*self._handlers, return_exceptions=True)
+        if self._rebuild is not None:
+            await asyncio.shield(self._rebuild)
         for queue in (self.mode_queue, self.queue):
             while not queue.empty():
                 pending = queue.get_nowait()
@@ -341,6 +349,16 @@ class DaemonChannel:
     async def submit(self, op: Op, *, ingress_user: str | None = None) -> Reply:
         return await self._submit(Request(op=op), ingress_user)
 
+    @staticmethod
+    async def _rebuild_load(settings: Settings) -> Reply:
+        try:
+            result = await rebuild_derived_load(settings)
+        except RebuildError as exc:
+            return Reply(error=str(exc))
+        return Reply(text="\n".join([
+            f"Imported {result.rows_imported} hourly rows ({result.span})", *result.degradation,
+        ]))
+
     async def _submit(self, request: Request, ingress_user: str | None = None) -> Reply:
         if request.op == "authority_status":
             return Reply(authority=self.authority_status())
@@ -357,6 +375,13 @@ class DaemonChannel:
         if self._repairing() and request.op not in ("config_show", "config_import"):
             return Reply(error=CONFIGURATION_REPAIR,
                          text="configuration needs repair; import a valid configuration")
+        if request.op == "rebuild_load":
+            if ingress_user is not None or self.settings_service is None:
+                return Reply(error="not_available")
+            if self._rebuild is not None and not self._rebuild.done():
+                return Reply(error="Base-load rebuild already running")
+            self._rebuild = asyncio.create_task(self._rebuild_load(self.settings_service.settings))
+            return await asyncio.shield(self._rebuild)
         if request.op in ("api_client_create", "api_client_list", "api_client_revoke",
                           "api_client_set_level"):
             if ingress_user is not None or self.settings_service is None:
@@ -509,12 +534,14 @@ async def submit_socket(
             "client_name": client_name, "client_level": client_level,
         }
         request = Request.model_validate({
-            "op": op, "duration": duration,
-            **({"keep_protection": keep_protection} if op != "manual_preview" else {}),
+            "op": op,
+            **({"duration": duration} if op != "rebuild_load" else {}),
+            **({"keep_protection": keep_protection}
+               if op not in ("manual_preview", "rebuild_load") else {}),
             **{key: value for key, value in optional.items() if value is not None},
         })
         payload = request.model_dump_json(
-            exclude_none=True, exclude_unset=op == "manual_preview",
+            exclude_none=True, exclude_unset=op in ("manual_preview", "rebuild_load"),
         ).encode() + b"\n"
         if len(payload) > MAX_CONFIG_BYTES:
             return Reply(error="daemon request too large")

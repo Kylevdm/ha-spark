@@ -12,7 +12,14 @@ from pydantic import ValidationError
 
 from ha_spark import daemon_channel
 from ha_spark.config import Settings
-from ha_spark.daemon_channel import DaemonChannel, Pending, Reply, Request, submit_socket
+from ha_spark.daemon_channel import (
+    RESPONSE_UNAVAILABLE,
+    DaemonChannel,
+    Pending,
+    Reply,
+    Request,
+    submit_socket,
+)
 
 
 def settings_at(path: Path) -> Settings:
@@ -376,6 +383,78 @@ async def test_pair_request_validation_never_dispatches(tmp_path, payload):
         assert channel.next_request() is None
         writer.close()
         await writer.wait_closed()
+
+
+@pytest.mark.parametrize("field", ["duration", "keep_protection", "target", "entity", "date"])
+def test_rebuild_accepts_only_op(field):
+    with pytest.raises(ValidationError):
+        Request.model_validate({"op": "rebuild_load", field: {
+            "duration": "one_hour", "keep_protection": True, "target": "observe",
+        }.get(field, "2026-01-01")})
+
+
+async def test_rebuild_refused_in_repair(tmp_path):
+    settings = settings_at(tmp_path)
+    async with DaemonChannel(settings) as channel:
+        channel.settings_service = SimpleNamespace(repair=["broken"])
+        reply = await submit_socket(settings, "rebuild_load")
+        assert reply.error == "configuration_repair"
+        assert channel.next_request() is None
+
+
+@pytest.mark.parametrize("disconnect", ["client", "handler", None])
+async def test_inline_rebuild_finishes_even_on_disconnect_and_shutdown(
+    tmp_path, monkeypatch, disconnect,
+):
+    from ha_spark.ha import statistics
+
+    settings = settings_at(tmp_path)
+    cleared = asyncio.Event()
+    resume = asyncio.Event()
+    commands = []
+
+    async def command(url, token, payload, _timeout):
+        commands.append(payload["type"])
+        if payload["type"] == "recorder/list_statistic_ids":
+            return [{"statistic_id": "sensor.grid", "unit_of_measurement": "kWh"}]
+        if payload["type"] == "recorder/statistics_during_period":
+            return {"sensor.grid": [{"start": 3600000, "change": 2}]}
+        if payload["type"] == "recorder/clear_statistics":
+            cleared.set()
+            await resume.wait()
+
+    monkeypatch.setattr(statistics, "_command", command)
+    async with DaemonChannel(settings) as channel:
+        channel.settings_service = SimpleNamespace(
+            repair=None, settings=settings.model_copy(update={
+                "derive_grid_import_entity": "sensor.grid",
+            }),
+        )
+        caller = asyncio.create_task(submit_socket(settings, "rebuild_load"))
+        await asyncio.wait_for(cleared.wait(), 2)
+        other = await asyncio.wait_for(submit_socket(settings, "rebuild_load"), 1)
+        assert "already running" in other.error
+        assert channel.next_request() is None
+        if disconnect:
+            if disconnect == "client":
+                caller.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await caller
+            else:
+                handler, = channel._handlers
+                handler.cancel()
+                assert (await caller).error == RESPONSE_UNAVAILABLE
+                assert not channel._rebuild.done()
+            # Shutdown cancels open handlers, but must drain the independent rebuild.
+            asyncio.get_running_loop().call_later(0.05, resume.set)
+        else:
+            resume.set()
+            reply = await caller
+            assert reply.error is None
+            assert "1 hourly" in reply.text and "1970-01-01" in reply.text
+            assert "coverage:" in reply.text
+    assert commands == ["recorder/list_statistic_ids", "recorder/statistics_during_period",
+                        "recorder/clear_statistics", "recorder/import_statistics"]
 
 
 async def test_pair_unbound_and_repair_refusals_and_shutdown(tmp_path):
