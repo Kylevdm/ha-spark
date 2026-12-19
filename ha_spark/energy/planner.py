@@ -75,6 +75,7 @@ from typing import NamedTuple
 
 from pydantic import ValidationError
 
+from ha_spark.energy.balancing import BALANCING_INTERVAL
 from ha_spark.energy.horizon import HorizonGeometry
 from ha_spark.energy.models import (
     FULL_SPEED_HOURS,
@@ -984,7 +985,8 @@ def _soc_series(
                           if p.overlay == "happy_hour" and p.end <= window_start
                           for i in range(*p.slot_range)}
     before_ceiling = 100.0 if before_happy_hours else cfg.target_cap
-    after_ceiling = (100.0 if any(p.overlay == "happy_hour" for p in admitted)
+    balancing = plan.charge_intent.balancing
+    after_ceiling = (100.0 if balancing or any(p.overlay == "happy_hour" for p in admitted)
                      else cfg.target_cap)
     path = {at.astimezone(UTC): value for at, value in plan.soc_path}
     times = {now, *(at.astimezone(UTC) for at in geometry.slot_starts if at > now),
@@ -1051,8 +1053,9 @@ def _soc_series(
                     overlap = max(0.0, (min(at, hi) - max(previous, lo)).total_seconds())
                     if seconds > 0:
                         added += _daytime_slot_energy((p,), i) * overlap / seconds
-            soc = min(before_ceiling, max(min(soc, cfg.min_soc),
-                                         soc + (added - drain) / cfg.capacity_kwh * 100))
+            ceiling = 100.0 if balancing and at > window_start else before_ceiling
+            soc = min(ceiling, max(min(soc, cfg.min_soc),
+                                  soc + (added - drain) / cfg.capacity_kwh * 100))
         elif admitted:
             # Partial session bounds may fall between the slot-start ledger's
             # points. Integrate those intervals too, without discharging inside
@@ -1680,7 +1683,16 @@ def compute_plan(
     controlled = schedule.controlled_windows
 
     usable_now = cfg.capacity_kwh * (inputs.soc_now - cfg.min_soc) / 100.0
-    battery_room = max(0.0, cfg.capacity_kwh * (cfg.target_cap - inputs.soc_now) / 100.0)
+    geometry = inputs.geometry_for(cfg)
+    # Use the start of this window, not the replan time. The full record changes
+    # only when a window closes, so replanning cannot move the decision mid-window.
+    balancing_due = (
+        inputs.balancing_reference_at is not None
+        and geometry is not None
+        and geometry.window_start - inputs.balancing_reference_at >= BALANCING_INTERVAL
+    )
+    overnight_cap = 100.0 if balancing_due else cfg.target_cap
+    battery_room = max(0.0, cfg.capacity_kwh * (overnight_cap - inputs.soc_now) / 100.0)
 
     expensive_load_kwh: float | None = None
     reservations: tuple[Reservation, ...] = ()
@@ -1690,7 +1702,6 @@ def compute_plan(
     export_soc_needed_pct: float | None = None
     export_soc_needed_at: datetime | None = None
     overnight_charge_capped = False
-    geometry = inputs.geometry_for(cfg)
     efficiency = cfg.charge_efficiency if cfg.charge_efficiency > 0 else 1.0
     limits_reason = None
     binding_id = ""
@@ -1889,10 +1900,17 @@ def compute_plan(
                         else usable_now - pre_window_outflow)
     # Explicit current-slot geometry uses the window-start balance. Legacy
     # inputs and the daily fallback retain their original numbers.
+    overnight_start_energy = usable_at_window
     if inputs.load_slots is not None and inputs.geometry is not None:
         usable_at_window = max(0.0, usable_at_window)
+        overnight_start_energy = usable_at_window
+        if balancing_due and daytime_balance is None and usable_now < 0:
+            # Energy below the discharge floor cannot serve a reservation, but
+            # filling to 100% still has to replace it within the charge limit.
+            overnight_start_energy = usable_now
         battery_room = max(
-            0.0, cfg.capacity_kwh * (cfg.target_cap - cfg.min_soc) / 100.0 - usable_at_window
+            0.0, cfg.capacity_kwh * (overnight_cap - cfg.min_soc) / 100.0
+            - overnight_start_energy,
         )
     else:
         battery_room += pre_window_export_kwh
@@ -1915,9 +1933,9 @@ def compute_plan(
         # The timed window cannot charge and discharge in the same slot.
         # Export wins; the existing battery energy was already used to vet it.
         required = 0.0
-    elif cfg.strategy == "fill":
-        # Fill to the cap regardless of need: optimal once export pays more
-        # than off-peak; surplus carries over to later days (not costed here).
+    elif balancing_due or cfg.strategy == "fill":
+        # Balancing fills regardless of strategy. Ordinary fill is optimal
+        # once export pays more than off-peak; any surplus carries over.
         required = min(battery_room, charge_limit)
     else:
         # The reservation only reaches the next cheap slot, which assumes that
@@ -1929,7 +1947,13 @@ def compute_plan(
             0.0,
             min(battery_room, charge_limit),
         )
+    usable_after_charge = (
+        max(0.0, overnight_start_energy + required) if balancing_due
+        else usable_at_window + required
+    )
     uncovered = max(0.0, buffered_deficit - usable_at_window - required)
+    if balancing_due:
+        uncovered = max(0.0, buffered_deficit - usable_after_charge)
     shortfall_after_window = uncovered if inputs.load_slots is not None else 0.0
     run_out_before = run_out_after = None
     if inputs.load_slots is not None and geometry is not None:
@@ -1938,7 +1962,7 @@ def compute_plan(
             before_window=True,
         )
         run_out_after = _run_out_at(
-            geometry, original_net, schedule, export, usable_at_window + required,
+            geometry, original_net, schedule, export, usable_after_charge,
             before_window=False,
         )
     if inputs.load_slots is not None and inputs.geometry is not None:
@@ -2000,6 +2024,8 @@ def compute_plan(
             # (min_soc + O) can sit above the expected window-start SoC, which
             # a rate-based charger would turn into current in the export window.
             target_soc = expected_window_start_soc
+        elif balancing_due and not export_overlaps_charge:
+            target_soc = cfg.min_soc + (overnight_start_energy + required) / cfg.capacity_kwh * 100
         elif window_first > 0:
             target_energy = usable_at_window + required
             if pre_window_outflow > 0 and required == 0 and daytime_balance is None:
@@ -2014,14 +2040,15 @@ def compute_plan(
             expected_window_start_soc if expected_window_start_soc is not None else inputs.soc_now,
         )
 
-    target_soc = _clamp(target_soc, 0.0, cfg.target_cap)
+    target_soc = _clamp(target_soc, 0.0, overnight_cap)
 
     if daytime_enabled and geometry is not None:
         after, windows, daytime_net, _ = _daytime_purchases(
-            inputs, cfg, schedule, geometry, net, usable_at_window + required,
+            inputs, cfg, schedule, geometry, net, usable_after_charge,
             geometry.window_slot_range[1], len(net), planning_limits, efficiency,
             loads, major_loads, export, coarse_hold,
-            preserve_above_cap=before_ceiling > cfg.target_cap,
+            # Carry the overnight energy forward without raising the buy cap.
+            preserve_above_cap=balancing_due or before_ceiling > cfg.target_cap,
         )
         if after:
             daytime_purchases += after
@@ -2037,12 +2064,12 @@ def compute_plan(
     ):
         path_start_soc = (
             _clamp(
-                cfg.min_soc + (usable_at_window + required) / cfg.capacity_kwh * 100,
+                cfg.min_soc + usable_after_charge / cfg.capacity_kwh * 100,
                 cfg.min_soc,
-                # The after-window pass carries above-cap energy into a Happy
-                # Hour; the path must start from the same balance.
-                100.0 if any(p.overlay == "happy_hour" and not p.refused
-                             for p in daytime_purchases) else before_ceiling,
+                # Match the energy carried into the after-window pass.
+                100.0 if balancing_due or any(
+                    p.overlay == "happy_hour" and not p.refused for p in daytime_purchases
+                ) else before_ceiling,
             ) if inputs.geometry is not None else target_soc
         )
         soc_path = _soc_path(
@@ -2080,6 +2107,8 @@ def compute_plan(
                 remaining_hours = sum(_slot_hours(geometry, k) * f
                                       for k, f in enumerate(geometry.window_fracs))
                 if remaining_hours > 0:
+                    if balancing_due and hours > 0 and not export_overlaps_charge:
+                        ceiling = overnight_cap
                     energy += required * hours / remaining_hours
             energy = min(cfg.capacity_kwh * (ceiling - cfg.min_soc) / 100, energy)
         planned_cost = house_cost + purchase * schedule.cheap_rate - (export_revenue or 0.0)
@@ -2121,6 +2150,7 @@ def compute_plan(
         target_soc_pct=target_soc,
         expected_window_start_soc=expected_window_start_soc,
         full_speed=full_speed,
+        balancing=balancing_due,
         soc=inputs.soc,
         window_start=cfg.window_start,
         window_end=cfg.window_end,
@@ -2148,7 +2178,8 @@ def compute_plan(
 
     charge_need = min(
         battery_room,
-        battery_room if cfg.strategy == "fill" else max(0.0, obligation - usable_at_window),
+        battery_room if balancing_due or cfg.strategy == "fill"
+        else max(0.0, obligation - usable_at_window),
     )
     limited = (limits_reason is None and not export_overlaps_charge
                and charge_limit < charge_need - 1e-9)
@@ -2229,6 +2260,11 @@ def compute_plan(
             if limited and not reserve_limited else None
         ),
         inverter_allocations=inverter_allocations,
+        balancing_due=balancing_due,
+        balancing_reaches_full=(
+            not export_overlaps_charge and required >= battery_room and target_soc >= 100.0 - 1e-9
+            if balancing_due else None
+        ),
     )
     series = _soc_series(plan, inputs, cfg, schedule, net) if model == "slots" else ()
     return replace(plan, view=build_plan_view(plan, cfg, inputs, schedule, series))

@@ -259,6 +259,11 @@ async def record_slot(
                 timedelta(),
                 min(start + timedelta(minutes=30), window_end) - max(start, window_start),
             )
+        balancing_slot = (
+            intent.balancing and overlap > timedelta()
+            and geometry.window_start < start + timedelta(minutes=30)
+            and start < geometry.window_end
+        )
         planned_soc = _finite(lambda: _soc_at(previous, start))
         planned_issued_at = None
         try:
@@ -289,7 +294,8 @@ async def record_slot(
             start_energy_kwh=(
                 cfg.capacity_kwh * soc.soc_now / 100 if soc is not None and soc.ok else None
             ),
-            capacity_kwh=cfg.capacity_kwh, min_soc=cfg.min_soc, target_cap=cfg.target_cap,
+            capacity_kwh=cfg.capacity_kwh, min_soc=cfg.min_soc,
+            target_cap=100.0 if balancing_slot else cfg.target_cap,
             voltage_v=voltage, charge_efficiency=run.plan.charge_efficiency,
             max_current_a=limits.banks[0].charge_a if limits is not None else 0,
             battery_discharge_ceiling_kw=limits.banks[0].discharge_kw if limits is not None else 0,

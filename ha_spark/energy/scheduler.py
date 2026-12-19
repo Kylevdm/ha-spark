@@ -548,6 +548,7 @@ async def run_once(
     native_link: IntegrationLink | None = None,
     native_epoch: int | None = None,
     session_cache: SessionCache | None = None,
+    balancing_reference_at: datetime | None = None,
 ) -> RunResult:
     """Compute the charge plan, log it, and apply it under site authority.
 
@@ -600,6 +601,7 @@ async def run_once(
                 session_cache if session_cache is not None else context.session_cache
             ),
             dispatch_handover=native and dispatch_handover(native_link),
+            balancing_reference_at=balancing_reference_at,
             evidence_options=evidence_options, retired=native,
         )
         plan, inputs, load_source = run.plan, run.inputs, run.load_source
@@ -1902,17 +1904,28 @@ async def _charger_supports_live_rate(settings: Settings) -> bool:
 async def _balancing_tick(
     settings: Settings, evaluator: FullChargeEvaluator, record: BalancingRecord,
     now: datetime, measurement: SocMeasurement | None, monitor: SocMonitor,
+    plan_run: StoredPlanRun | None,
 ) -> BalancingRecord:
     try:
+        in_balancing_window = False
+        if plan_run is not None:
+            run = plan_run.run
+            intent = run.plan.charge_intent
+            if intent.balancing and intent.window_start_at is not None:
+                geometry = run.inputs.geometry_for(run.cfg)
+                in_balancing_window = (
+                    geometry is not None
+                    and intent.window_start_at <= now.astimezone(UTC) < geometry.window_end
+                )
         full_at = evaluator.observe(
             now, measurement,
-            in_balancing_window=False,  # #961 supplies the balancing window
+            in_balancing_window=in_balancing_window,
             battery_power_readable=False,
             charge_current_verified=False,  # #962 supplies the verified charge current
             interrupted=monitor.fallback_active,
         )
         if full_at is not None:
-            return await asyncio.to_thread(record_full, settings, record, full_at, "soc_hold")
+            return await asyncio.to_thread(record_full, settings, record, now, "soc_hold")
     except Exception as exc:
         # Keep the traceback but not exception text, which could include untrusted data.
         log.exception(
@@ -2552,6 +2565,7 @@ async def _run_paired(
             )
             balancing_record = await _balancing_tick(
                 settings, full_charge_evaluator, balancing_record, now, measurement, monitor,
+                state.plan_run,
             )
             state.soc_observation_ok = measurement is not None and measurement.ok
             state.soc_projection = (
@@ -2721,6 +2735,9 @@ async def _run_paired(
                             trusted_holds=last_trusted_holds,
                             ev_hold_state=ev_hold_state,
                             source=solar_source,
+                            balancing_reference_at=(
+                                balancing_record.last_full_at or balancing_record.first_seen_at
+                            ),
                             **native_args,
                             # A failed first tick after restart cannot delegate the
                             # observation to run_once and lift a restored block.
