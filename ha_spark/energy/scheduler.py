@@ -146,6 +146,7 @@ from ha_spark.devices.outcomes import (
 )
 from ha_spark.energy.activity import ActivityRecorder
 from ha_spark.energy.axle_events import AxleEventRecorder
+from ha_spark.energy.balancing import BalancingRecord, FullChargeEvaluator, load_record, record_full
 from ha_spark.energy.carbon import CarbonRefresher
 from ha_spark.energy.derived_base_load import (
     BACKFILL_NAME,
@@ -1898,6 +1899,29 @@ async def _charger_supports_live_rate(settings: Settings) -> bool:
         return Capability.CHARGE_RATE in inverter_device(settings, rest).capabilities
 
 
+async def _balancing_tick(
+    settings: Settings, evaluator: FullChargeEvaluator, record: BalancingRecord,
+    now: datetime, measurement: SocMeasurement | None, monitor: SocMonitor,
+) -> BalancingRecord:
+    try:
+        full_at = evaluator.observe(
+            now, measurement,
+            in_balancing_window=False,  # #961 supplies the balancing window
+            battery_power_readable=False,
+            charge_current_verified=False,  # #962 supplies the verified charge current
+            interrupted=monitor.fallback_active,
+        )
+        if full_at is not None:
+            return await asyncio.to_thread(record_full, settings, record, full_at, "soc_hold")
+    except Exception as exc:
+        # Keep the traceback but not exception text, which could include untrusted data.
+        log.exception(
+            "Balancing charge observation failed",
+            exc_info=(Exception, Exception(), exc.__traceback__),
+        )
+    return record
+
+
 async def run_forever(settings: Settings, *, poll_seconds: int = 60) -> None:
     """Claim the local executor before starting any services or device work."""
     channel = DaemonChannel(settings)
@@ -2371,6 +2395,8 @@ async def _run_paired(
     target_w: float | None = None
     last_signal_at: datetime | None = None
     monitor = SocMonitor.load(settings)
+    balancing_record = await asyncio.to_thread(load_record, settings, utc_datetime.now(UTC))
+    full_charge_evaluator = FullChargeEvaluator()
     # #423: loop-local recovery backoff — no recovery attempt before this
     # timestamp. Not persisted: like recovery progress, downtime is not
     # evidence; a restart already requires a fresh observation and read-back.
@@ -2523,6 +2549,9 @@ async def _run_paired(
             measurement = (
                 snapshot_soc(state.integration_link, now, settings) if native
                 else await soc_monitor_tick(settings, monitor, _observed)
+            )
+            balancing_record = await _balancing_tick(
+                settings, full_charge_evaluator, balancing_record, now, measurement, monitor,
             )
             state.soc_observation_ok = measurement is not None and measurement.ok
             state.soc_projection = (

@@ -570,6 +570,7 @@ class Settings(BaseSettings):
         default="https://api.backend.octopus.energy/v1"
     )
     happy_hour_enabled: Annotated[bool, _metadata("addon")] = Field(default=True)
+    balancing_charge_enabled: Annotated[bool, _metadata("addon")] = Field(default=False)
     happy_hour_import_entity: Annotated[str, _metadata("addon")] = Field(default="")
     # Octopus Intelligent tariff provider: account number for the GraphQL
     # plannedDispatches query, product/tariff code for the standard-unit-rates

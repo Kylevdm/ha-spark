@@ -17,6 +17,8 @@ export const SECTIONS = [
             {choices: {fixed: "Fixed", quantile: "Forecast uncertainty"}, default: "fixed"}),
         field("charge_strategy", "Overnight charge strategy", "select", "Buy only the expected shortfall or fill to the target cap.",
             {choices: {deficit: "Cover the shortfall", fill: "Fill to the cap"}, default: "deficit"}),
+        field("balancing_charge_enabled", "Weekly balancing charge", "toggle", "Once a week, charge to 100 % overnight when the battery hasn't been full for 7 days.",
+            {default: false}),
         field("plan_run_time", "Legacy plan time", "time", "Kept for compatibility; the plan now runs every half-hour.",
             {default: "22:00"}),
     ]},
