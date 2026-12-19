@@ -384,6 +384,22 @@ def _print_costs(stats: RangeStats, *, show_slots: bool) -> None:
     print("Axle delivery rate: " + ("unknown" if rate is None else f"{rate:.1%}"))
 
 
+async def _cmd_exclude_before(settings: Settings, value: str) -> int:
+    try:
+        cutoff = date.fromisoformat(value)
+        if cutoff.isoformat() != value:
+            raise ValueError
+        await ReadinessDays(settings.db_path).exclude_before(cutoff, settings.timezone)
+    except ValueError:
+        print("Use YYYY-MM-DD, no later than today in the household time zone", file=sys.stderr)
+        return 2
+    except Exception:
+        print("Could not save readiness exclusion", file=sys.stderr)
+        return 1
+    print(f"Excluded readiness days before {cutoff} for the base-load rebuild.")
+    return 0
+
+
 async def _cmd_readiness_show(settings: Settings) -> int:
     try:
         result = await load_readiness(settings)
@@ -856,6 +872,22 @@ async def _cmd_generate_dashboard(settings: Settings, *, output: str) -> int:
     return 0
 
 
+async def _cmd_rebuild_load(settings: Settings) -> int:
+    reply = await submit_socket(settings, "rebuild_load")
+    if reply is None:
+        print("Run --derive --replace where the ha-spark daemon runs.", file=sys.stderr)
+        return 2
+    if reply.error == RESPONSE_UNAVAILABLE:
+        print("Lost daemon reply. The rebuild may have run; running it again is safe.",
+              file=sys.stderr)
+        return 1
+    if reply.error:
+        print(reply.error, file=sys.stderr)
+        return 1
+    print(reply.text)
+    return 0
+
+
 async def _cmd_backfill_load(
     settings: Settings, *, source: str | None, list_only: bool, derive: bool
 ) -> int:
@@ -1170,8 +1202,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
-    readiness = sub.add_parser("readiness", help="inspect readiness evidence (read-only)")
+    readiness = sub.add_parser("readiness", help="inspect readiness evidence or exclude days")
     readiness_sub = readiness.add_subparsers(dest="readiness_command", required=True)
+    exclude = readiness_sub.add_parser("exclude-before", help="exclude days before a rebuild")
+    exclude.add_argument("cutoff", metavar="YYYY-MM-DD")
     readiness_sub.add_parser("show", help="show current readiness evaluation and evidence")
     coverage = readiness_sub.add_parser("coverage", help="show closed-day measurements and gaps")
     coverage.add_argument("--days", type=int, default=21)
@@ -1400,6 +1434,10 @@ def build_parser() -> argparse.ArgumentParser:
         dest="list_only",
         action="store_true",
         help="List backfill-capable statistics (with units) instead of importing",
+    )
+    p_bf.add_argument(
+        "--replace", action="store_true",
+        help="With --derive, clear and rebuild all house-load statistics in the daemon",
     )
     p_bf.add_argument(
         "--derive",
@@ -1894,6 +1932,8 @@ def main(argv: list[str] | None = None) -> int:
         if (suspended := _daemon_repair(settings)) is not None:
             print(_repair_message(suspended), file=sys.stderr)
             return 2
+        if args.readiness_command == "exclude-before":
+            return asyncio.run(_cmd_exclude_before(settings, args.cutoff))
         if args.readiness_command == "show":
             return asyncio.run(_cmd_readiness_show(settings))
         if args.readiness_command == "coverage":
@@ -2004,13 +2044,19 @@ def main(argv: list[str] | None = None) -> int:
         return asyncio.run(_cmd_generate_dashboard(settings, output=args.output))
 
     if args.command == "backfill-load":
-        if args.derive and (args.source or settings.backfill_source_entity):
+        if args.replace and (not args.derive or args.list_only):
+            print("--replace requires --derive and cannot use --list", file=sys.stderr)
+            return 2
+        if args.derive and (args.source or settings.backfill_source_entity
+                            or args.replace and args.source is not None):
             print(
                 "--derive and --from / stored backfill_source_entity are mutually exclusive; "
                 "pick one path.",
                 file=sys.stderr,
             )
             return 2
+        if args.replace:
+            return asyncio.run(_cmd_rebuild_load(settings))
         return asyncio.run(
             _cmd_backfill_load(
                 settings,

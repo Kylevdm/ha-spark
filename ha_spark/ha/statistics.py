@@ -82,6 +82,20 @@ async def list_statistic_ids(
     return list(result or [])
 
 
+async def clear_statistics(
+    ws_url: str,
+    token: str,
+    *,
+    statistic_id: str,
+    timeout: float,  # noqa: ASYNC109 - wraps asyncio.timeout
+) -> None:
+    await _command(
+        ws_url, token,
+        {"type": "recorder/clear_statistics", "statistic_ids": [statistic_id]},
+        timeout,
+    )
+
+
 async def import_statistics(
     ws_url: str,
     token: str,

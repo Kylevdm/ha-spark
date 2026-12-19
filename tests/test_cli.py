@@ -482,6 +482,54 @@ async def test_ask_prints_routed_answer(
     assert capsys.readouterr().out.strip() == "[offline] all good"
 
 
+@pytest.mark.parametrize(("flags", "stored"), [
+    ([], ""), (["--derive", "--list"], ""), (["--derive", "--from", "sensor.x"], ""),
+    (["--derive"], "sensor.x"),
+])
+def test_replace_refuses_other_paths(monkeypatch, flags, stored):
+    settings = Settings(backfill_source_entity=stored)
+    monkeypatch.setattr(cli, "load_settings", lambda: settings)
+    submit = AsyncMock()
+    monkeypatch.setattr(cli, "submit_socket", submit)
+    assert cli.main(["backfill-load", "--replace", *flags]) == 2
+    submit.assert_not_called()
+
+
+@pytest.mark.parametrize(("reply", "code", "message"), [
+    (None, 2, "where the ha-spark daemon runs"),
+    (Reply(error=cli.RESPONSE_UNAVAILABLE), 1, "may have run; running it again is safe"),
+    (Reply(error="history may be missing"), 1, "history may be missing"),
+    (Reply(text="42 hourly rows"), 0, "42 hourly rows"),
+])
+def test_replace_only_submits_to_daemon(monkeypatch, capsys, reply, code, message):
+    settings = Settings()
+    monkeypatch.setattr(cli, "load_settings", lambda: settings)
+    submit = AsyncMock(return_value=reply)
+    monkeypatch.setattr(cli, "submit_socket", submit)
+    local = AsyncMock()
+    monkeypatch.setattr(cli, "backfill_derived_load", local)
+    monkeypatch.setattr(cli, "backfill_load", local)
+    assert cli.main(["backfill-load", "--derive", "--replace"]) == code
+    local.assert_not_called()
+    submit.assert_awaited_once_with(settings, "rebuild_load")
+    captured = capsys.readouterr()
+    assert message in (captured.err if code else captured.out)
+
+
+def test_readiness_exclude_before_cli(tmp_path, monkeypatch):
+    path = tmp_path / "ledger.db"
+    settings = Settings(db_path=str(path))
+    monkeypatch.setattr(cli, "load_settings", lambda **kw: settings)
+    for value in ("9999-12-31", "2026-02-30", "20260101", "not-a-date"):
+        assert cli.main(["readiness", "exclude-before", value]) == 2
+        assert not path.exists()
+    command = ["readiness", "exclude-before", "2020-01-01"]
+    assert cli.main(command) == 0
+    before = path.read_bytes()
+    assert cli.main(command) == 0
+    assert path.read_bytes() == before
+
+
 async def test_backfill_load_requires_source(capsys: pytest.CaptureFixture[str]) -> None:
     settings = Settings(ha_url="http://ha.test", ha_token="t")
     assert await _cmd_backfill_load(

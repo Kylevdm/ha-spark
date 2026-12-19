@@ -9,6 +9,7 @@ fake-server / monkeypatch pattern as ``tests/test_onboarding.py`` and
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -23,6 +24,7 @@ from ha_spark.energy.derived_base_load import (
     ComponentSeries,
     ComponentSpec,
     DeriveResult,
+    RebuildError,
     backfill_derived_load,
     base_load_ceiling_kw,
     build_component_series,
@@ -31,6 +33,7 @@ from ha_spark.energy.derived_base_load import (
     import_rows_for,
     last_imported_sum,
     latest_target_before,
+    rebuild_derived_load,
     rerive_trailing_window,
     site_base_load_ceiling_kw,
 )
@@ -400,6 +403,188 @@ def _hourly_ms(start: datetime, *, hours: int) -> list[dict[str, Any]]:
         {"start": int((start + timedelta(hours=h)).timestamp() * 1000), "change": 1.0}
         for h in range(hours)
     ]
+
+
+class Recorder:
+    def __init__(self):
+        self.commands = []
+        self.components = {
+            "sensor.grid": _hourly_ms(_T0, hours=2),
+            "sensor.pv": _hourly_ms(_T0 + timedelta(hours=1), hours=1),
+        }
+        self.target = {"2000-01-01T00:00:00+00:00": {"sum": 500, "state": 2}}
+        self.unit = "kWh"
+        self.fail = None
+        self.late = False  # the failed command still takes effect, as a lost reply would
+        self.pause = None
+        self.paused = asyncio.Event()
+        self.resume = asyncio.Event()
+
+    @property
+    def ops(self):
+        return [cmd["type"] for cmd in self.commands]
+
+    async def command(self, url, token, payload, _timeout):
+        self.commands.append(payload)
+        op = payload["type"]
+        if op == self.fail:
+            if self.late and op == "recorder/clear_statistics":
+                self.target.clear()
+            raise TimeoutError("http://user:secret@ha.test")
+        if op == self.pause:
+            self.paused.set()
+            await self.resume.wait()
+        if op == "recorder/list_statistic_ids":
+            return [{"statistic_id": key, "unit_of_measurement": self.unit}
+                    for key in self.components]
+        if op == "recorder/statistics_during_period":
+            key, = payload["statistic_ids"]
+            if key == BACKFILL_STATISTIC_ID:
+                return {key: [{**row, "start": datetime.fromisoformat(t).timestamp() * 1000}
+                              for t, row in self.target.items()]}
+            return {key: self.components[key]}
+        if op == "recorder/clear_statistics":
+            self.target.clear()
+        if op == "recorder/import_statistics":
+            self.target.update({r["start"]: r for r in payload["stats"]})
+
+
+@pytest.fixture
+def recorder(monkeypatch):
+    fake = Recorder()
+    monkeypatch.setattr(statistics, "_command", fake.command)
+    return fake
+
+
+def rebuild_settings():
+    return _settings().model_copy(update={
+        "derive_grid_import_entity": "sensor.grid", "derive_solar_generation_entity": "sensor.pv",
+    })
+
+
+async def test_rebuild_only_replaces_house_load(recorder):
+    with pytest.raises(ValueError, match=BACKFILL_STATISTIC_ID):
+        await rebuild_derived_load(rebuild_settings(), statistic_id="sensor.grid")
+    assert recorder.commands == []
+    reads = ["recorder/list_statistic_ids", "recorder/statistics_during_period"] * 2
+    for run in (1, 2):
+        result = await rebuild_derived_load(rebuild_settings())
+        assert result.rows_imported == 2
+        assert recorder.ops == (reads + ["recorder/clear_statistics",
+                                         "recorder/import_statistics"]) * run
+        assert recorder.commands[1]["start_time"] == "1970-01-01T00:00:00+00:00"
+        assert recorder.commands[-2]["statistic_ids"] == [BACKFILL_STATISTIC_ID]
+        assert recorder.commands[-1]["metadata"]["statistic_id"] == BACKFILL_STATISTIC_ID
+        starts = [_T0.isoformat(), (_T0 + timedelta(hours=1)).isoformat()]
+        assert recorder.target == {
+            starts[0]: {"start": starts[0], "sum": 1, "state": 1},
+            starts[1]: {"start": starts[1], "sum": 3, "state": 2},
+        }
+    assert [op for op in recorder.ops if op == "call_service"] == []
+
+
+@pytest.mark.parametrize("problem", [
+    "missing", "empty", "nonfinite", "timeout", "grid", "derive", "unit", "stopped", "after",
+])
+async def test_rebuild_preflight_never_clears(recorder, monkeypatch, problem):
+    if problem == "missing":
+        del recorder.components["sensor.pv"]
+    elif problem == "empty":
+        recorder.components["sensor.pv"] = []
+    elif problem == "nonfinite":
+        recorder.components["sensor.pv"][0]["change"] = float("nan")
+    elif problem == "timeout":
+        recorder.fail = "recorder/statistics_during_period"
+    elif problem == "unit":
+        recorder.unit = "V"
+    elif problem == "grid":
+        recorder.components["sensor.grid"] = []
+    elif problem == "stopped":
+        recorder.components["sensor.grid"] = _hourly_ms(_T0, hours=51)
+    elif problem == "after":
+        recorder.components["sensor.pv"] = _hourly_ms(_T0 + timedelta(hours=2), hours=1)
+    else:
+        monkeypatch.setattr(derived_base_load, "derive_base_load",
+                            lambda *a, **kw: DeriveResult([]))
+    with pytest.raises(RebuildError, match="Nothing cleared") as error:
+        await rebuild_derived_load(rebuild_settings())
+    assert "secret" not in str(error.value)
+    assert recorder.ops
+    assert set(recorder.ops) <= {"recorder/list_statistic_ids", "recorder/statistics_during_period"}
+
+
+async def test_rebuild_refuses_its_own_target_as_input(recorder):
+    settings = rebuild_settings().model_copy(update={
+        "derive_solar_generation_entity": BACKFILL_STATISTIC_ID,
+    })
+    with pytest.raises(RebuildError, match="Nothing cleared.*own components"):
+        await rebuild_derived_load(settings)
+    assert recorder.commands == []
+
+
+async def test_rebuild_allows_a_short_lag_and_reports_gaps(recorder):
+    recorder.components["sensor.grid"] = _hourly_ms(_T0, hours=50)  # sensor.pv ends 48 h earlier
+    result = await rebuild_derived_load(rebuild_settings())
+    assert result.rows_imported == 50
+    assert any("'solar_generation' has no row for 48 hour(s)" in n for n in result.degradation)
+
+
+@pytest.mark.parametrize("late", [True, False])
+@pytest.mark.parametrize("fail", ["recorder/clear_statistics", "recorder/import_statistics"])
+async def test_rebuild_write_failure_no_retry(recorder, fail, late):
+    recorder.fail, recorder.late = fail, late
+    with pytest.raises(RebuildError, match="not confirmed.*same command") as error:
+        await rebuild_derived_load(rebuild_settings())
+    assert "secret" not in str(error.value)
+    assert recorder.ops.count("recorder/clear_statistics") == 1
+    assert recorder.ops.count("recorder/import_statistics") == 1
+    if fail == "recorder/clear_statistics":
+        # The rows land whether or not the unconfirmed clear ran.
+        assert {"2000-01-01T00:00:00+00:00"} - set(recorder.target) == (
+            {"2000-01-01T00:00:00+00:00"} if late else set())
+        assert recorder.target[_T0.isoformat()]["sum"] == 1
+
+
+async def test_rebuild_excludes_rolling_plan_and_second_rebuild(recorder, caplog):
+    from ha_spark.energy.scheduler import _run_derived_rerive
+
+    settings = rebuild_settings()
+    recorder.pause = "recorder/import_statistics"
+    rebuild = asyncio.create_task(rebuild_derived_load(settings))
+    await asyncio.wait_for(recorder.paused.wait(), 2)
+    before = recorder.ops
+    assert not recorder.target
+    with caplog.at_level("INFO"):
+        await asyncio.wait_for(_run_derived_rerive(settings), 1)
+    assert "next plan run" in caplog.text
+    with pytest.raises(RebuildError, match="already running"):
+        await asyncio.wait_for(rebuild_derived_load(settings), 1)
+    assert recorder.ops == before
+    recorder.resume.set()
+    await rebuild
+    assert len(recorder.target) == 2
+
+
+async def test_rebuild_waits_for_rolling_writer(recorder):
+    settings = rebuild_settings()
+    recorder.pause = "recorder/statistics_during_period"
+    recorder.components["sensor.grid"] = _hourly_ms(
+        datetime.now(UTC).replace(minute=0, second=0, microsecond=0), hours=1,
+    )
+    recorder.components["sensor.pv"] = recorder.components["sensor.grid"]
+    rolling = asyncio.create_task(rerive_trailing_window(
+        settings, derive_specs_from_settings(settings), statistic_id=BACKFILL_STATISTIC_ID,
+        statistic_name=BACKFILL_NAME,
+    ))
+    await asyncio.wait_for(recorder.paused.wait(), 2)
+    rebuild = asyncio.create_task(rebuild_derived_load(settings))
+    await asyncio.sleep(0)
+    assert recorder.ops == ["recorder/statistics_during_period"]
+    recorder.resume.set()
+    await asyncio.gather(rolling, rebuild)
+    assert recorder.ops.index("recorder/import_statistics") < recorder.ops.index(
+        "recorder/clear_statistics"
+    )
 
 
 async def test_backfill_derived_load_imports_cumulative_rows(

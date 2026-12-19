@@ -43,6 +43,7 @@ log = get_logger(__name__)
 # How long after a day closes its next-day evidence (the next day's start
 # energy and the next cheap slot) may still be captured.
 EVIDENCE_HORIZON = timedelta(days=2)
+REBUILD_REASON = "base-load rebuild"
 
 
 class EvidencePending(Exception):
@@ -83,18 +84,46 @@ class ReadinessDays:
     def __init__(self, db_path: str) -> None:
         self.db_path = db_path
 
+    async def exclude_before(self, cutoff: date, timezone: str) -> None:
+        if cutoff > datetime.now(load_timezone(timezone)).date():
+            raise ValueError("Readiness cutoff cannot be in the future")
+        Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.execute("CREATE TABLE IF NOT EXISTS readiness_exclusions "
+                             "(cutoff TEXT PRIMARY KEY, reason TEXT NOT NULL)")
+            await db.execute(
+                "INSERT INTO readiness_exclusions VALUES (?, ?) ON CONFLICT DO NOTHING",
+                (cutoff.isoformat(), REBUILD_REASON),
+            )
+            await db.commit()
+
     async def days(self) -> list[DayRecord]:
+        """Overlay the latest cutoff on read, including snapshots closed after the rebuild."""
         if not await asyncio.to_thread(db_exists, self.db_path):
             return []
         path = await asyncio.to_thread(Path(self.db_path).resolve)
         async with aiosqlite.connect(path.as_uri() + "?mode=ro", uri=True) as db:
             async with db.execute(
-                "SELECT name FROM sqlite_master WHERE name = 'readiness_days'"
+                "SELECT name FROM sqlite_master WHERE name IN "
+                "('readiness_days', 'readiness_exclusions')"
             ) as cursor:
-                if await cursor.fetchone() is None:
-                    return []
+                tables = {row[0] for row in await cursor.fetchall()}
+            if "readiness_days" not in tables:
+                return []
             async with db.execute("SELECT payload FROM readiness_days ORDER BY local_date") as c:
-                return [DayRecord.model_validate_json(row[0]) for row in await c.fetchall()]
+                days = [DayRecord.model_validate_json(row[0]) for row in await c.fetchall()]
+            if "readiness_exclusions" in tables:
+                async with db.execute(
+                    "SELECT cutoff, reason FROM readiness_exclusions ORDER BY cutoff DESC LIMIT 1"
+                ) as cursor:
+                    if exclusion := await cursor.fetchone():
+                        cutoff = date.fromisoformat(exclusion[0])
+                        for i, day in enumerate(days):
+                            if day.local_date < cutoff:
+                                days[i] = day.model_copy(update={
+                                    "reasons": (*day.reasons, exclusion[1]),
+                                })
+            return days
 
     async def dates(self) -> set[date]:
         """Saved local dates only; the cheap per-tick check, without payloads."""

@@ -1084,7 +1084,20 @@ learns base load instead of treating the battery's previous charging as house de
 statistic as `--from` (the two flags are mutually exclusive). Set `consumption_energy_entity` to
 that statistic to use it. The daemon refreshes the trailing 48 hours after a plan run, so late
 measurements can fill in. Configure `backfill_source_entity` (default blank) to save a default for
-`backfill-load` when copying a single source instead.
+`backfill-load` when copying a single source instead. Leave it blank for `--derive`.
+
+To **replace all history**, run `ha-spark backfill-load --derive --replace` where the daemon
+runs. The daemon prepares the full series from the first available grid-import hour, without
+the 730-day limit. It refuses to clear anything if a configured component has no readable
+statistics or stops more than 48 hours before grid import does, or if there are no rows to
+import. Components can start at different times. Hours missing from a component count as zero,
+and the result lists how many.
+
+The daemon clears **only** `ha_spark:house_load` and imports the new rows with the running
+total starting at zero. Old rows outside the new span are lost. A plan run skips its rolling
+refresh during the rebuild. If the reply is lost or the command says the rebuild
+was not confirmed, history may be missing or partial. Run the same command again. This writes statistics, not device
+settings. [Exclude earlier readiness days](#readiness-evaluation) separately.
 
 | Setting (default blank) | Component |
 |---|---|
@@ -1775,6 +1788,13 @@ and substituted evidence plus exclusions (default 21 days). Both read stored evi
 `ha-spark readiness show` prints the current verdict, measurements, qualifying
 household-local days and excluded days with reasons. It reads existing evidence
 only: no HA connection, database creation, notice or authority change.
+
+After replacing base-load history, run `ha-spark readiness exclude-before YYYY-MM-DD` once
+with the rebuild date in the household time zone (today or earlier). This records a local
+cutoff. Days before it stay stored with the exclusion reason `base-load rebuild`, even if
+recorded later. They contribute nothing to the window, scores, breaches or guard coverage.
+The date itself remains eligible. The latest cutoff applies; repeating the same date or
+rerunning the rebuild does not advance it.
 
 The daemon uses the latest qualifying days, not a calendar span. Each needs an eligible
 measured day, replayable intents and a driving forecast issued before the day started. Cost

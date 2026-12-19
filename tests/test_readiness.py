@@ -1,6 +1,6 @@
 """Readiness is a recommendation from matched closed-day evidence, never authority."""
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
@@ -137,6 +137,50 @@ def test_non_replayable_day_is_excluded():
     assert day.local_date in result.excluded_days
 
 
+async def test_rebuild_cutoff_preserves_snapshots_but_restarts_window(tmp_path):
+    import sqlite3
+
+    from ha_spark.energy.readiness_replay import replay_day
+
+    settings = Settings(db_path=str(tmp_path / "days.db"), readiness_window_days=2)
+    store = ReadinessDays(settings.db_path)
+    day, forecast, guards = fixture()
+    old = shifted(day, -1)
+    late = shifted(day, -2)
+    await store.record(old)
+    await store.record(day)
+    async with ForecastLedger(settings.db_path) as ledger:
+        for offset in (0, 1, 2):
+            delta = timedelta(days=offset)
+            await ledger.record_forecast(
+                forecast.made_at - delta, forecast.target_date - delta, forecast.model,
+                forecast.total_kwh, None, "test", drove_plan=True, median_total_kwh=1,
+            )
+    ticks = ReadinessLedger(settings.db_path)
+    for guard in guards:
+        await ticks.record(guard)
+    await ticks.record(guards[0].model_copy(update={
+        "observed_at": old.slots[0].slot_start, "slot_start": old.slots[0].slot_start,
+        "breach": True,
+    }))
+    before = await load_readiness(settings)
+    assert before.breaches == 1 and before.valid_guard_samples == 31
+    await store.exclude_before(day.local_date, settings.timezone)
+    await store.exclude_before(old.local_date, settings.timezone)  # cannot roll the cutoff back
+    await store.record(late)
+    with sqlite3.connect(settings.db_path) as db:
+        payloads = dict(db.execute("SELECT local_date, payload FROM readiness_days"))
+    assert payloads == {d.local_date.isoformat(): d.model_dump_json() for d in (old, late, day)}
+    result = await load_readiness(settings)
+    assert result.excluded_days == {d.local_date: ("base-load rebuild",) for d in (old, late)}
+    assert result.qualifying_days == (day.local_date,)
+    assert result.verdict == "insufficient_evidence"
+    assert result.breaches == 0
+    assert result.expected_guard_samples == result.valid_guard_samples == 30
+    with pytest.raises(ValueError, match="base-load rebuild"):
+        replay_day((await store.days())[0])
+
+
 async def test_loader_reads_persisted_evidence_without_writing(tmp_path):
     settings = Settings(db_path=str(tmp_path / "ledger.db"), readiness_window_days=1)
     day, forecast, guards = fixture()
@@ -158,3 +202,19 @@ async def test_loader_reads_persisted_evidence_without_writing(tmp_path):
     assert result.verdict == "pass"
     assert result.model_mae == 0
     assert (tmp_path / "ledger.db").read_bytes() == before
+
+
+async def test_exclusion_date_is_judged_in_the_household_time_zone(tmp_path, monkeypatch):
+    from ha_spark.energy import readiness_measurements
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 7, 1, 23, 30, tzinfo=UTC).astimezone(tz)
+
+    monkeypatch.setattr(readiness_measurements, "datetime", Clock)
+    store = ReadinessDays(str(tmp_path / "days.db"))
+    tomorrow_utc = date(2026, 7, 2)
+    with pytest.raises(ValueError, match="future"):
+        await store.exclude_before(tomorrow_utc, "UTC")
+    await store.exclude_before(tomorrow_utc, "Europe/London")

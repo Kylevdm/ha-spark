@@ -11,6 +11,7 @@ import pytest
 from websockets.asyncio.server import ServerConnection, serve
 
 from ha_spark.ha.statistics import (
+    clear_statistics,
     import_statistics,
     list_statistic_ids,
     statistics_during_period,
@@ -72,6 +73,18 @@ async def test_list_statistic_ids_returns_metadata() -> None:
         result = await list_statistic_ids(f"ws://127.0.0.1:{port}", "tok")
     assert result == metas
     assert requests[0]["type"] == "recorder/list_statistic_ids"
+
+
+async def test_clear_statistics_sends_only_the_target() -> None:
+    requests: list[dict[str, Any]] = []
+    handler = _handler(lambda req: {"success": True, "result": None}, requests)
+    async with serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        await clear_statistics(
+            f"ws://127.0.0.1:{port}", "tok", statistic_id="ha_spark:house_load", timeout=5,
+        )
+    assert requests == [{"id": 1, "type": "recorder/clear_statistics",
+                         "statistic_ids": ["ha_spark:house_load"]}]
 
 
 async def test_import_statistics_sends_metadata_and_stats() -> None:
