@@ -1,7 +1,7 @@
 """Keep the weekly balancing interval across restarts without persisting partial evidence.
 
-Only the window's close can publish a full charge, so a full cannot cancel its own
-window. Taper evidence belongs to the existing SoC trust check, not to this evaluator.
+A full seen during a balancing window is published only at its close, so it
+cannot cancel its own charge. Pack evidence can also see a full outside a window.
 """
 
 from __future__ import annotations
@@ -9,23 +9,34 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+from collections.abc import Mapping
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
+from math import isfinite
 from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
+from ha_spark.api.snapshot_v4 import BankPackTelemetry, PackTelemetry
 from ha_spark.config import Settings
 from ha_spark.energy.soc_integrity import SocMeasurement
+from ha_spark.energy.topology import Topology
 from ha_spark.logging import get_logger
 
 log = get_logger(__name__)
 
 BALANCING_INTERVAL = timedelta(days=7)
 FULL_HOLD = timedelta(hours=2)
+PACK_FULL_HOLD = timedelta(minutes=10)
 MAX_SAMPLE_GAP = timedelta(seconds=90)
+FULL_CELL_V = 3.50
+LIMITED_CELL_V = 3.40
+TAPER_C = 0.05
 RECORD_FILE = "ha_spark_balancing.json"
+
+FullEvidence = Literal["soc_hold", "pack_telemetry"]
+PackMembership = frozenset[tuple[str, str]]
 
 
 class BalancingRecord(BaseModel):
@@ -33,7 +44,7 @@ class BalancingRecord(BaseModel):
 
     first_seen_at: datetime
     last_full_at: datetime | None = None
-    evidence: Literal["soc_hold"] | None = None
+    evidence: FullEvidence | None = None
 
     @field_validator("first_seen_at", "last_full_at", mode="before")
     @classmethod
@@ -114,14 +125,64 @@ def balancing_due(record: BalancingRecord, now: datetime, *, enabled: bool) -> b
     return enabled and now - (record.last_full_at or record.first_seen_at) >= BALANCING_INTERVAL
 
 
+def pack_sample_full(
+    pack_telemetry: Mapping[str, BankPackTelemetry] | None,
+    topology: Topology | None,
+    now: datetime,
+    max_age_s: float,
+    *,
+    cell_check_limiting: bool,
+) -> bool:
+    """Require fresh high cells and a positive net taper in every accepted bank."""
+    try:
+        if (not isinstance(pack_telemetry, Mapping) or not isinstance(topology, Topology)
+                or not topology.banks or now.utcoffset() is None or not isfinite(max_age_s)):
+            return False
+        for bank in topology.banks:
+            block = pack_telemetry.get(bank.id)
+            if not isinstance(block, BankPackTelemetry) or not block.packs:
+                return False
+            capacity, voltage = bank.usable_capacity_kwh, bank.nominal_voltage_v
+            if not (isfinite(capacity) and capacity > 0 and isfinite(voltage) and voltage > 0):
+                return False
+            c_ah = capacity * 1000 / voltage
+            net = 0.0
+            for pack in block.packs.values():
+                if not isinstance(pack, PackTelemetry) or pack.trust != "trusted":
+                    return False
+                current, highest, read_at = pack.current_a, pack.max_cell_v, pack.read_at
+                if (current is None or isinstance(current, bool) or not isfinite(current)
+                        or highest is None or not isfinite(highest) or highest < FULL_CELL_V
+                        or read_at is None
+                        or not 0 <= (now - read_at).total_seconds() <= max_age_s):
+                    return False
+                lowest = pack.min_cell_v
+                if lowest is not None and (not isfinite(lowest) or lowest > highest):
+                    return False
+                if cell_check_limiting and (lowest is None or lowest < LIMITED_CELL_V):
+                    return False
+                net += current
+            # Ignore floating-point residue when signed currents cancel.
+            if not (isfinite(c_ah) and isfinite(net) and round(net, 6) > 0
+                    and net <= TAPER_C * c_ah):
+                return False
+    except Exception:
+        return False
+    return True
+
+
 class FullChargeEvaluator:
-    """Accumulate one uninterrupted hold; downtime and unreadable evidence cannot count."""
+    """Accumulate uninterrupted holds; downtime and unreadable evidence cannot count."""
 
     def __init__(self) -> None:
-        self._in_window = False
         self._streak_start: datetime | None = None
         self._previous_sample: datetime | None = None
-        self._full_seen_at: datetime | None = None
+        self._window_full: tuple[datetime, FullEvidence] | None = None
+        self._window_end: datetime | None = None
+        self._pack_start: datetime | None = None
+        self._previous_pack: datetime | None = None
+        self._pack_membership: PackMembership | None = None
+        self._pack_reported = False
 
     def observe(
         self,
@@ -132,14 +193,19 @@ class FullChargeEvaluator:
         battery_power_readable: bool,
         charge_current_verified: bool,
         interrupted: bool,
-    ) -> datetime | None:
+        window_end: datetime | None = None,
+    ) -> tuple[datetime, FullEvidence] | None:
         if not in_balancing_window:
-            full_at = self._full_seen_at if self._in_window else None
-            self._in_window = False
-            self._streak_start = self._previous_sample = self._full_seen_at = None
-            return full_at
+            self._streak_start = self._previous_sample = None
+            # A suppressed current is not a window close.
+            if self._window_end is None or now < self._window_end:
+                return None
+            full = self._window_full
+            self._window_full = self._window_end = None
+            return full
 
-        self._in_window = True
+        if window_end is not None and (self._window_full is None or self._window_end is None):
+            self._window_end = window_end
         if not (
             measurement is not None and measurement.ok and measurement.soc_now >= 100.0
             and battery_power_readable and charge_current_verified and not interrupted
@@ -154,13 +220,44 @@ class FullChargeEvaluator:
         ):
             self._streak_start = now
         self._previous_sample = now
-        if self._full_seen_at is None and now - self._streak_start >= FULL_HOLD:
-            self._full_seen_at = now
+        if self._window_full is None and now - self._streak_start >= FULL_HOLD:
+            self._window_full = (now, "soc_hold")
+        return None
+
+    def reset_pack_streak(self) -> None:
+        self._pack_start = self._previous_pack = None
+        self._pack_membership = None
+        self._pack_reported = False
+
+    def observe_packs(
+        self, now: datetime, qualifies: bool, *, membership: PackMembership,
+        in_balancing_window: bool,
+    ) -> datetime | None:
+        if not qualifies or not membership:
+            self.reset_pack_streak()
+            return None
+
+        now = now.astimezone(UTC)
+        if (self._pack_start is None or self._previous_pack is None
+                or membership != self._pack_membership
+                or not timedelta(0) <= now - self._previous_pack <= MAX_SAMPLE_GAP):
+            self._pack_start = now
+            self._pack_reported = False
+        self._previous_pack = now
+        self._pack_membership = membership
+        if self._pack_reported or now - self._pack_start < PACK_FULL_HOLD:
+            return None
+
+        self._pack_reported = True
+        if not in_balancing_window and self._window_full is None and self._window_end is None:
+            return now
+        if self._window_full is None:
+            self._window_full = (now, "pack_telemetry")
         return None
 
 
 def record_full(
-    settings: Settings, record: BalancingRecord, full_at: datetime, evidence: Literal["soc_hold"],
+    settings: Settings, record: BalancingRecord, full_at: datetime, evidence: FullEvidence,
 ) -> BalancingRecord:
     updated = BalancingRecord(
         first_seen_at=record.first_seen_at, last_full_at=full_at, evidence=evidence,

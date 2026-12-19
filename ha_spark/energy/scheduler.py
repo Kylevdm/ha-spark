@@ -93,6 +93,7 @@ from contextlib import AsyncExitStack
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 from datetime import datetime as utc_datetime
+from math import isfinite
 from pathlib import Path
 from typing import NamedTuple
 from uuid import uuid4
@@ -146,7 +147,14 @@ from ha_spark.devices.outcomes import (
 )
 from ha_spark.energy.activity import ActivityRecorder
 from ha_spark.energy.axle_events import AxleEventRecorder
-from ha_spark.energy.balancing import BalancingRecord, FullChargeEvaluator, load_record, record_full
+from ha_spark.energy.balancing import (
+    MAX_SAMPLE_GAP,
+    BalancingRecord,
+    FullChargeEvaluator,
+    load_record,
+    pack_sample_full,
+    record_full,
+)
 from ha_spark.energy.carbon import CarbonRefresher
 from ha_spark.energy.derived_base_load import (
     BACKFILL_NAME,
@@ -1908,17 +1916,26 @@ async def _balancing_tick(
 ) -> BalancingRecord:
     try:
         in_balancing_window = False
+        window_end = None
+        pack_request_ok = False
         battery_power_readable = charge_current_verified = False
         interrupted = monitor.fallback_active
         if plan_run is not None:
             run = plan_run.run
             intent = run.plan.charge_intent
-            if intent.balancing_current and intent.window_start_at is not None:
+            if intent.window_start_at is not None and (intent.balancing_current or native):
                 geometry = run.inputs.geometry_for(run.cfg)
-                in_balancing_window = (
-                    geometry is not None
-                    and intent.window_start_at <= now.astimezone(UTC) < geometry.window_end
-                )
+                if geometry is not None:
+                    in_overnight_window = (
+                        intent.window_start_at <= now.astimezone(UTC) < geometry.window_end
+                    )
+                    in_balancing_window = intent.balancing_current and in_overnight_window
+                    if in_balancing_window:
+                        window_end = geometry.window_end
+                    pack_request_ok = native
+                    if native and in_overnight_window:
+                        requested_a = sum(a.charge_a or 0.0 for a in run.plan.inverter_allocations)
+                        pack_request_ok = isfinite(requested_a) and requested_a > 0
             if in_balancing_window:
                 if native:
                     # Neither live current nor battery power travels on the wire.
@@ -1964,16 +1981,51 @@ async def _balancing_tick(
                                 if read_current is not None:
                                     current = await read_current(now)
                                     charge_current_verified = current is not None and current >= 1.0
-        full_at = evaluator.observe(
+        v4, snapshot = link.v4, link.snapshot
+        topology = link.topology.topology
+        telemetry = v4.pack_telemetry if v4 is not None else None
+        qualifies = (
+            pack_request_ok and not link.skew
+            and v4 is not None and v4.owner == "integration" and v4.pack_telemetry_reason is None
+            and link.received_at is not None and 0 <= (now - link.received_at).total_seconds() <= 90
+            and snapshot is not None and snapshot.api_version >= 9
+            and 0 <= (now - snapshot.sent_at).total_seconds() <= 300
+            and pack_sample_full(
+                telemetry, topology, now,
+                # BMS cell sensors can go quiet when values don't change (bms-flux #44).
+                # At a steady 100 %, a frozen read_at records no full and leaves the
+                # charge due. That is the accepted safe direction.
+                min(settings.soc_max_report_age_minutes * 60, MAX_SAMPLE_GAP.total_seconds()),
+                # Wire in the cell safety check when #959 lands.
+                cell_check_limiting=False,
+            )
+        )
+        membership = frozenset(
+            (bank.id, pack_id) for bank in topology.banks for pack_id in telemetry[bank.id].packs
+        ) if qualifies and topology is not None and telemetry is not None else frozenset()
+        window_full = evaluator.observe(
             now, measurement,
             in_balancing_window=in_balancing_window,
             battery_power_readable=battery_power_readable,
             charge_current_verified=charge_current_verified,
             interrupted=interrupted,
+            window_end=window_end,
         )
-        if full_at is not None and plan_run is not None:
-            return await asyncio.to_thread(record_full, settings, record, now, "soc_hold")
+        pack_full_at = evaluator.observe_packs(
+            now, qualifies, membership=membership, in_balancing_window=in_balancing_window,
+        )
+        if window_full is not None and plan_run is not None:
+            full_at, evidence = window_full
+            # D4 dates its evidence at the window close, as before.
+            return await asyncio.to_thread(
+                record_full, settings, record, now if evidence == "soc_hold" else full_at, evidence,
+            )
+        if pack_full_at is not None:
+            return await asyncio.to_thread(
+                record_full, settings, record, pack_full_at, "pack_telemetry",
+            )
     except Exception as exc:
+        evaluator.reset_pack_streak()
         # Keep the traceback but not exception text, which could include untrusted data.
         log.exception(
             "Balancing charge observation failed",

@@ -125,7 +125,7 @@ Voltage = Annotated[float, Field(strict=True, gt=0, allow_inf_nan=False)]
 
 
 class PackTelemetry(FrozenModel):
-    """Display evidence only; planning reads the bank's SoC, never these readings."""
+    """Display and balancing full-charge evidence, never a write input."""
 
     trust: Literal["trusted", "untrusted"]
     reason: Literal[
