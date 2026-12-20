@@ -195,6 +195,32 @@ def test_bucket_and_range_totals_sum_covered_slots(resolution):
     assert aggregate.buckets[1].totals.lower_resolution
 
 
+def test_hour_totals_count_uncovered_flows_but_not_uncovered_load():
+    start = datetime(2026, 12, 18, 0, tzinfo=UTC)
+    measured = ComponentFlow(kwh=2, provenance="boundary")
+    overnight = LedgerSlot(
+        slot_start=start, components={
+            "grid_import": measured, "battery_charge": measured,
+            "solar_generation": ComponentFlow(reason="missed_boundary"),
+        },
+    )
+    daytime = LedgerSlot(
+        slot_start=start + timedelta(minutes=30), house_load_kwh=1, base_load_kwh=1,
+        import_rate=.25, export_rate=.125,
+        components={
+            "grid_import": measured, "battery_charge": measured,
+            "solar_generation": ComponentFlow(kwh=3, provenance="boundary"),
+        },
+    )
+    hour = summarise([overnight, daytime], start, start + timedelta(hours=1), LONDON, "hour")
+    totals = hour.buckets[0].totals.energy
+    assert totals.components_kwh["grid_import"] == 4
+    assert totals.components_kwh["battery_charge"] == 4
+    assert totals.components_kwh["solar_generation"] == 3
+    assert totals.house_load_kwh == 1
+    assert hour.buckets[0].totals.covered_slots == 1
+
+
 def test_happy_hour_before_the_range_prices_its_second_half_hour_alike():
     # A booking 23:30-00:30 (winter, so household time is UTC): a request starting at
     # midnight prices 00:00 as the wider request does, without counting 23:30.

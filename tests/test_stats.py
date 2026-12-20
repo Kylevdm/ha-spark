@@ -32,7 +32,7 @@ def test_household_day_has_real_half_hours(day, count):
 
 
 @pytest.mark.parametrize(("values", "expected"), [((0.0, 2.0), 2.0), ((1e308, 1e308), None)])
-def test_totals_only_use_covered_slots_and_reject_overflow(values, expected):
+def test_load_totals_use_covered_slots_and_flows_use_all_measured(values, expected):
     rows = [LedgerSlot(
         slot_start=START + i * HALF_HOUR,
         components={"grid_import": ComponentFlow(kwh=kwh, provenance="boundary")},
@@ -50,7 +50,8 @@ def test_totals_only_use_covered_slots_and_reject_overflow(values, expected):
     assert result.buckets[3].slot is None
     assert result.totals.house_load_kwh == expected
     assert result.totals.base_load_kwh == expected
-    assert result.totals.components_kwh["grid_import"] == expected
+    # Uncovered slot 2 has no load, but its measured grid import still counts.
+    assert result.totals.components_kwh["grid_import"] == (None if expected is None else 6)
     assert result.totals.components_kwh["grid_export"] is None
 
 
@@ -68,3 +69,31 @@ def test_v2l_total_is_unknown_when_a_covered_slot_lacks_it():
     assert result.energy_coverage == 1
     assert result.totals.components_kwh["grid_import"] == 2
     assert result.totals.components_kwh["v2l"] is None
+
+
+def test_flows_total_every_measured_slot_while_load_uses_covered_only():
+    covered = LedgerSlot(
+        slot_start=START,
+        components={
+            "grid_import": ComponentFlow(kwh=1, provenance="boundary"),
+            "battery_charge": ComponentFlow(kwh=1, provenance="boundary"),
+            "solar_generation": ComponentFlow(kwh=3, provenance="boundary"),
+        },
+        house_load_kwh=1, base_load_kwh=1,
+    )
+    # Overnight: solar unknown to HA (missed boundary), import and charge still measured.
+    uncovered = LedgerSlot(
+        slot_start=START + HALF_HOUR,
+        components={
+            "grid_import": ComponentFlow(kwh=2, provenance="boundary"),
+            "battery_charge": ComponentFlow(kwh=2, provenance="boundary"),
+            "solar_generation": ComponentFlow(reason="missed_boundary"),
+        },
+    )
+    result = compute_stats([covered, uncovered], START, START + 2 * HALF_HOUR, TZ)
+    assert result.covered_slots == 1
+    assert result.totals.house_load_kwh == 1
+    assert result.totals.base_load_kwh == 1
+    assert result.totals.components_kwh["grid_import"] == 3
+    assert result.totals.components_kwh["battery_charge"] == 3
+    assert result.totals.components_kwh["solar_generation"] == 3

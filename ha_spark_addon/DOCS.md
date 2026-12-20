@@ -1694,9 +1694,14 @@ Axle history exits 1.
 Energy coverage is the share of half-hours with trustworthy measurements for
 both house load and base load. Cost coverage is the share of all half-hours in
 the range that were priced: a priced half-hour needs trustworthy measurements,
-captured import and export rates and no unpriced reason. Totals sum only
-covered slots. A gap, reset, non-finite or wrong-unit reading is marked and
-left out, never presented as zero. Unpriced reasons include missing rates,
+captured import and export rates and no unpriced reason. Each energy flow
+totals its own measured half-hours. House load, base load and costs use only
+half-hours where everything they need was measured, so on a partly covered day
+the flows may not add up to house load. A gap, reset, non-finite or wrong-unit
+reading is marked and left out, never presented as zero. The one exception is
+solar at day close: a missing solar reading counts as 0 when the sun is down
+for the whole half-hour, if the sensor reported at other times that day and the
+site location is known. Unpriced reasons include missing rates,
 missing slots, distributed energy and Axle events whose window contains a gap.
 
 Rates are captured from the plan's half-hour tariff layout. When the load

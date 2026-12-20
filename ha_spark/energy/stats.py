@@ -65,17 +65,22 @@ def compute_stats(
 
 
 def _energise(buckets: tuple[StatsBucket, ...]) -> StatsResult:
-    covered = [row for bucket in buckets if (row := bucket.slot) is not None
-               and row.house_load_kwh is not None and row.base_load_kwh is not None]
+    rows = [row for bucket in buckets if (row := bucket.slot) is not None]
+    covered = [row for row in rows
+               if row.house_load_kwh is not None and row.base_load_kwh is not None]
 
     def component(name: str) -> float | None:
-        # V2L is outside the load balance: a covered slot can lack it, and then
-        # the range has no V2L total rather than a partial one.
-        flows = [row.components.get(name) for row in covered]
-        if any(flow is None or flow.kwh is None and flow.reason != "not_configured"
-               for flow in flows):
+        # Each flow totals its own measured half-hours, covered or not. V2L is
+        # outside the load balance: a covered slot can lack it, and then the
+        # range has no V2L total rather than a partial one.
+        if name == "v2l" and any(
+            (flow := row.components.get(name)) is None
+            or flow.kwh is None and flow.reason != "not_configured"
+            for row in covered
+        ):
             return None
-        return _total(flow.kwh for flow in flows if flow is not None)
+        return _total(flow.kwh for row in rows
+                      if (flow := row.components.get(name)) is not None)
 
     totals = EnergyTotals(
         components_kwh={name: component(name) for name in COMPONENTS},

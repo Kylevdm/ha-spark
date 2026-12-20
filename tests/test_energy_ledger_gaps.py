@@ -418,3 +418,112 @@ async def test_a_gap_closing_after_a_fill_spreads_only_the_unfilled_energy(
             second.components["grid_import"].provenance) == (1.5, "statistics_fill")
     flow = last.components["grid_import"]
     assert (flow.kwh, flow.provenance, flow.reason) == third_flow
+
+
+NOON = START + timedelta(hours=12)
+SITE = {"latitude": 51.5, "longitude": 0.0}
+UNITS = {"sensor.grid_import": "kWh", "sensor.solar": "kWh"}
+RATES_ROW = RateEvidence(import_rate=0.2, export_rate=0.05, revision_id="A")
+
+
+def solar_settings(tmp_path, **kwargs):
+    return settings_for(tmp_path, timezone="UTC", derive_solar_generation_entity="sensor.solar",
+                        **{**SITE, **kwargs})
+
+
+async def close_midnight_slot(tmp_path, monkeypatch, fill_settings, rows, *, boundary=None):
+    """Boundary at 00:30 (grid only unless given) plus fills read from `rows`."""
+    boundary_settings = boundary or settings_for(tmp_path, timezone="UTC")
+    ledger = EnergyLedger(boundary_settings.db_path)
+    counter("sensor.grid_import", ("10", START), ("13", CLOSE))
+    for at in (START, CLOSE):
+        await ledger.record_boundary(boundary_settings, at, RATES_ROW)
+    fake_recorder(monkeypatch, UNITS, lambda entity, start: rows.get(entity, [])
+                  if start == START else [])
+    await energy_ledger.fill_closed_days(fill_settings, SETTLED)
+    return {row.slot_start: row for row in await ledger.slots(START, END)}
+
+
+def day_rows(solar, grid=None):
+    rows = {"sensor.solar": solar}
+    if grid is not None:
+        rows["sensor.grid_import"] = grid
+    return rows
+
+
+@respx.mock
+async def test_night_gap_becomes_sun_down_zero_when_solar_reported_by_day(tmp_path, monkeypatch):
+    rows = day_rows(five_minutes(NOON, change="0.1"))
+    by_slot = await close_midnight_slot(tmp_path, monkeypatch, solar_settings(tmp_path), rows)
+    night = by_slot[START]
+    solar = night.components["solar_generation"]
+    assert (solar.kwh, solar.provenance, solar.reason) == (0.0, "statistics_fill", "sun_down")
+    assert night.house_load_kwh == night.base_load_kwh == 3
+    assert (night.import_rate, night.export_rate, night.revision_id) == (0.2, 0.05, "A")
+    assert by_slot[NOON].components["solar_generation"].kwh == pytest.approx(0.6)
+
+
+@respx.mock
+async def test_daylight_gap_stays_absent(tmp_path, monkeypatch):
+    morning = five_minutes(START + timedelta(hours=9), change="0.1")
+    by_slot = await close_midnight_slot(tmp_path, monkeypatch, solar_settings(tmp_path),
+                                        day_rows(morning))
+    assert by_slot[START + timedelta(hours=9)].components["solar_generation"].kwh == (
+        pytest.approx(0.6))
+    noon = by_slot.get(NOON)
+    assert noon is None or noon.components["solar_generation"].kwh is None
+
+
+@respx.mock
+async def test_no_measured_solar_that_day_means_no_zeros(tmp_path, monkeypatch):
+    by_slot = await close_midnight_slot(tmp_path, monkeypatch, solar_settings(tmp_path),
+                                        day_rows([]))
+    solar = by_slot[START].components["solar_generation"]
+    assert (solar.kwh, solar.reason) != (0.0, "sun_down")
+    assert solar.kwh is None
+
+
+@respx.mock
+async def test_missing_location_means_no_zeros_but_other_components_fill(tmp_path, monkeypatch):
+    respx.get("http://ha.test/api/config").respond(500)
+    settings = solar_settings(tmp_path, latitude=None, longitude=None)
+    grid = five_minutes(NOON, change="0.2")
+    by_slot = await close_midnight_slot(tmp_path, monkeypatch, settings,
+                                        day_rows(five_minutes(NOON, change="0.1"), grid))
+    assert by_slot[START].components["solar_generation"].reason != "sun_down"
+    assert by_slot[START].components["solar_generation"].kwh is None
+    assert by_slot[NOON].components["grid_import"].kwh == pytest.approx(1.2)
+    assert by_slot[NOON].components["grid_import"].provenance == "statistics_fill"
+
+
+@respx.mock
+async def test_location_falls_back_to_ha_config(tmp_path, monkeypatch):
+    respx.get("http://ha.test/api/config").respond(json={"latitude": 51.5, "longitude": 0.0})
+    settings = solar_settings(tmp_path, latitude=None, longitude=None)
+    by_slot = await close_midnight_slot(tmp_path, monkeypatch, settings,
+                                        day_rows(five_minutes(NOON, change="0.1")))
+    solar = by_slot[START].components["solar_generation"]
+    assert (solar.kwh, solar.reason) == (0.0, "sun_down")
+
+
+@pytest.mark.parametrize("bad", ["0.1", "-0.1", "nan", None])
+@respx.mock
+async def test_non_zero_or_invalid_raw_row_blocks_the_dark_zero(tmp_path, monkeypatch, bad):
+    dark = five_minutes(START, change="0")
+    dark[3]["change"] = bad
+    by_slot = await close_midnight_slot(tmp_path, monkeypatch, solar_settings(tmp_path),
+                                        day_rows(dark + five_minutes(NOON, change="0.1")))
+    solar = by_slot[START].components["solar_generation"]
+    assert solar.reason != "sun_down"
+    assert solar.kwh != 0  # a real reading (0.1) or nothing, never a dark zero
+
+
+@respx.mock
+async def test_boundary_solar_is_never_overwritten_by_a_dark_zero(tmp_path, monkeypatch):
+    settings = solar_settings(tmp_path)
+    counter("sensor.solar", ("10", START), ("10.3", CLOSE))
+    by_slot = await close_midnight_slot(tmp_path, monkeypatch, settings,
+                                        day_rows(five_minutes(NOON, change="0.1")),
+                                        boundary=settings)
+    solar = by_slot[START].components["solar_generation"]
+    assert (solar.kwh, solar.provenance) == (pytest.approx(0.3), "boundary")

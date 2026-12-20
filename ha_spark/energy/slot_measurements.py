@@ -92,3 +92,57 @@ def measurement_series(
             result[start] = Measurement(kwh=sum(coarse_ticks[t] for t in ticks),
                                         provenance="hourly_spread")
     return result
+
+
+# Below this solar elevation (refraction and disc radius included) the sun is down.
+SUN_DOWN_DEGREES = -0.833
+
+
+def _solar_elevation(instant: datetime, latitude: float, longitude: float) -> float:
+    """Solar elevation in degrees at a UTC instant (NOAA general solar position)."""
+    julian = instant.timestamp() / 86400 + 2440587.5
+    t = (julian - 2451545) / 36525
+    rad = math.radians
+    mean_long = (280.46646 + t * (36000.76983 + t * 0.0003032)) % 360
+    anomaly = rad(357.52911 + t * (35999.05029 - 0.0001537 * t))
+    ecc = 0.016708634 - t * (0.000042037 + 0.0000001267 * t)
+    centre = (math.sin(anomaly) * (1.914602 - t * (0.004817 + 0.000014 * t))
+              + math.sin(2 * anomaly) * (0.019993 - 0.000101 * t)
+              + math.sin(3 * anomaly) * 0.000289)
+    true_long = mean_long + centre
+    omega = rad(125.04 - 1934.136 * t)
+    app_long = rad(true_long - 0.00569 - 0.00478 * math.sin(omega))
+    mean_obliq = 23 + (26 + (21.448 - t * (46.815 + t * (0.00059 - t * 0.001813))) / 60) / 60
+    obliq = rad(mean_obliq + 0.00256 * math.cos(omega))
+    decl = math.asin(math.sin(obliq) * math.sin(app_long))
+    y = math.tan(obliq / 2) ** 2
+    mean_rad = rad(mean_long)
+    eqtime = 4 * math.degrees(
+        y * math.sin(2 * mean_rad) - 2 * ecc * math.sin(anomaly)
+        + 4 * ecc * y * math.sin(anomaly) * math.cos(2 * mean_rad)
+        - 0.5 * y * y * math.sin(4 * mean_rad) - 1.25 * ecc * ecc * math.sin(2 * anomaly)
+    )
+    minutes = instant.hour * 60 + instant.minute + instant.second / 60
+    solar_minutes = (minutes + eqtime + 4 * longitude) % 1440
+    hour_angle = rad(solar_minutes / 4 - 180)
+    lat = rad(latitude)
+    cos_zenith = (math.sin(lat) * math.sin(decl)
+                  + math.cos(lat) * math.cos(decl) * math.cos(hour_angle))
+    return math.degrees(math.asin(max(-1.0, min(1.0, cos_zenith))))
+
+
+def sun_down(start: datetime, latitude: float, longitude: float) -> bool:
+    """True when the sun is below the horizon at a half-hour's start, middle and end.
+
+    Coordinates are decimal degrees (north and east positive). Non-finite or
+    out-of-range coordinates are never treated as night.
+    """
+    if not all(math.isfinite(value) for value in (latitude, longitude)):
+        return False
+    if not -90 <= latitude <= 90 or not -180 <= longitude <= 180:
+        return False
+    instant = start.astimezone(UTC)
+    return all(
+        _solar_elevation(instant + offset, latitude, longitude) < SUN_DOWN_DEGREES
+        for offset in (timedelta(0), HALF_HOUR / 2, HALF_HOUR)
+    )
