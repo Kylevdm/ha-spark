@@ -235,19 +235,29 @@ class DaemonChannel:
         self.native_status = None
         self.pair_replace = None
         if self._server is not None:
+            # Stop accepting first so _submit refuses new work with "daemon stopped".
             self._server.close()
-            await self._server.wait_closed()
-        for task in tuple(self._handlers):
-            task.cancel()
-        if self._handlers:
-            await asyncio.gather(*self._handlers, return_exceptions=True)
-        if self._rebuild is not None:
-            await asyncio.shield(self._rebuild)
+        # Settle queued requests before waiting on the connections: a handler
+        # blocked on one of these futures would otherwise pin wait_closed()
+        # (Python 3.12.1+ waits for open connections there) until its caller
+        # disconnects. Work already taken off a queue is never settled here.
         for queue in (self.mode_queue, self.queue):
             while not queue.empty():
                 pending = queue.get_nowait()
                 if not pending.future.done():
                     pending.future.set_result(Reply(error="daemon stopped"))
+        if self._handlers:
+            # Woken handlers still owe their caller a reply; give them a brief
+            # chance to write it, then cancel idlers and long-running work.
+            handlers = tuple(self._handlers)
+            _, stragglers = await asyncio.wait(handlers, timeout=0.2)
+            for task in stragglers:
+                task.cancel()
+            await asyncio.gather(*handlers, return_exceptions=True)
+        if self._rebuild is not None:
+            await asyncio.shield(self._rebuild)
+        if self._server is not None:
+            await self._server.wait_closed()
         self._pending_replan = None
         if self._fd is not None:
             self.path.unlink(missing_ok=True)
