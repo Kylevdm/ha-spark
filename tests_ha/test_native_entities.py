@@ -3,6 +3,7 @@
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
+from uuid import NAMESPACE_URL, uuid5
 
 import pytest
 from freezegun.api import FrozenDateTimeFactory
@@ -403,3 +404,38 @@ async def test_inverter_device_info_without_dict_copy(
         (DOMAIN, f"{gateway}_1"), entry.entry_id)
     assert device is not None and device.name == "Solis inverter"
     assert er.async_get(hass).async_get_entity_id("sensor", DOMAIN, f"{gateway}_1_input_33151")
+
+
+class _KeywordOnlyDeviceInfo(dict[str, Any]):
+    """HA 2026.12 deprecates dict-style DeviceInfo use (#966): fail on any item assignment."""
+
+    def __setitem__(self, key: str, value: Any) -> None:
+        raise AssertionError(f"DeviceInfo item assignment: {key}")
+
+
+async def test_device_info_is_built_with_keywords_only(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker,
+    native_transport: FakeSolisDevice, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for module in ("native_entities", "native_gateway"):
+        monkeypatch.setattr(f"custom_components.ha_spark.{module}.DeviceInfo",
+                            _KeywordOnlyDeviceInfo)
+    native_transport.set_read_frames()
+    entry = await native_entry(hass, aioclient_mock)
+    native = entry.runtime_data.native
+    inverter = native.inverters["inv1"]
+    gateway = native.gateway_id(inverter)
+    registry = dr.async_get(hass)
+    site = registry.async_get_device_by_identifier(
+        (DOMAIN, entry.data["site_id"]), entry.entry_id)
+    gateway_device = registry.async_get_device_by_identifier((DOMAIN, gateway), entry.entry_id)
+    device = registry.async_get_device_by_identifier((DOMAIN, f"{gateway}_1"), entry.entry_id)
+    bank_key = str(uuid5(NAMESPACE_URL, f"{entry.entry_id}:bank:{inverter.bank_id}"))
+    bank = registry.async_get_device_by_identifier((DOMAIN, bank_key), entry.entry_id)
+    assert site is not None and gateway_device is not None
+    assert device is not None and bank is not None
+    assert (device.name, device.manufacturer, device.model) == (
+        "Solis inverter", "Solis", "0026/2031")
+    assert device.via_device_id == gateway_device.id
+    assert gateway_device.name == "Solis gateway" and gateway_device.via_device_id == site.id
+    assert bank.name == "Battery bank" and bank.via_device_id == site.id
