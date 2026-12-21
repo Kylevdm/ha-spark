@@ -843,7 +843,8 @@ async def test_a_reread_that_completes_after_the_tick_started_counts_as_fresh(
 
 
 async def test_a_stale_cached_window_is_still_rejected_when_its_reread_fails(
-    held_site: SparkCoordinator, native_transport: FakeSolisDevice,
+    held_site: SparkCoordinator, native_transport: FakeSolisDevice, freezer: Any,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A later tick time never extends an old reading: stale and unreadable still holds."""
     from custom_components.ha_spark.solis_frames import Reading
@@ -857,7 +858,16 @@ async def test_a_stale_cached_window_is_still_rejected_when_its_reread_fails(
                        else native_transport.input)[address + n] for n in range(count))
         c.native.readings["inv1"][key] = Reading(now - timedelta(seconds=90), words, epoch)
     native_transport.holding.pop(43141)
+    original = native_transport.read_holding
+
+    async def slow(address: int, count: int, *, device_id: int = 1) -> Any:
+        if address == 43141:
+            freezer.tick(timedelta(seconds=2))  # the later tick time must not revive it
+        return await original(address, count, device_id=device_id)
+    monkeypatch.setattr(native_transport, "read_holding", slow)
+    native_transport.traffic.clear()
     await tick(c)
+    assert any(t.op == "read" and t.address == 43141 for t in native_transport.traffic)
     assert native_transport.holding[43007] == 222
     state = c.authority.state
     assert state is not None and {h.cause for h in state.holds} == {"dispatch", "ev"}
