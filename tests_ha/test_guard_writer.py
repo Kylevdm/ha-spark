@@ -754,11 +754,11 @@ async def test_unowned_tightening_keeps_native_cut_epoch_for_reload(
 ) -> None:
     previous = guarded.guard
     assert previous is not None
-    # The cut's heartbeat refresh polls the inverter and can replace the
-    # reported 2 kW reading before the report's second evaluation runs; that
-    # evaluation then has no fresh measurement and leaves the cut at 1.0 kW
-    # instead of tightening it to the written 18.9 A (#979). Give a poll the
-    # same 2 kW frame, as `evaluate_once` does, so either order agrees.
+    # The real-time 1 s native poll can replace the reported 2 kW reading with
+    # the fixture's unreadable frame while a report's evaluation waits on the
+    # guard save; the next evaluation then has no fresh measurement and leaves
+    # the cut at 1.0 kW instead of tightening it to the written 18.9 A (#979).
+    # Give a poll the same 2 kW frame, as `evaluate_once` does, so either order agrees.
     native_transport.set_input(33132, (native_transport.input[33132],) + (0,) * 19 + (2000,))
     await cut(guarded, freezer)
     # Then drive one more evaluation of the same report with nothing in flight.
