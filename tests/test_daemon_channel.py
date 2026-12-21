@@ -286,6 +286,24 @@ async def test_submit_socket_omits_unset_fields(tmp_path: Path) -> None:
         )
 
 
+async def test_shutdown_releases_socket_caller_waiting_on_queued_request(tmp_path: Path) -> None:
+    # #1000: a caller blocked on a queued request must not pin wait_closed(),
+    # so shutdown has to settle the queue before awaiting the connections.
+    settings = settings_at(tmp_path)
+    channel = DaemonChannel(settings)
+    await channel.__aenter__()
+    try:
+        caller = asyncio.create_task(submit_socket(settings, "apply"))
+        pending = await asyncio.wait_for(channel.queue.get(), 1)
+        assert pending.request == Request(op="apply")
+        channel.queue.put_nowait(pending)  # nothing consumes it; it stays queued
+    finally:
+        await asyncio.wait_for(channel.__aexit__(None, None, None), 5)
+    reply = await asyncio.wait_for(caller, 5)
+    assert reply is not None and reply.error == "daemon stopped"
+    assert not channel.path.exists()
+
+
 async def test_stale_socket_replaced_and_shutdown_drains_queue(tmp_path: Path) -> None:
     settings = settings_at(tmp_path)
     channel = DaemonChannel(settings)
