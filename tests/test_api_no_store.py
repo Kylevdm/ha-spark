@@ -34,11 +34,11 @@ def test_wrong_method_405_is_no_store(client, path, method):
     assert response.headers["allow"]
 
 
-def test_router_matched_trailing_newline_405_is_no_store(client):
-    """The router's ``$`` pattern matches before a trailing newline; so does the header."""
-    response = client.request("DELETE", "/api/facts%0A")
-    assert response.status_code == 405
-    assert response.headers["Cache-Control"] == "no-store"
+def test_classification_ignores_one_trailing_newline():
+    """Some Starlette versions' ``$`` route patterns match before a trailing newline."""
+    assert server._no_store("/api/facts\n")
+    assert not server._no_store("/api/facts\n\n")
+    assert not server._no_store("/api/health\n")
 
 
 def test_other_api_paths_do_not_gain_the_header(client):
