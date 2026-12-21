@@ -127,10 +127,28 @@ class UnmappedPackRepairFlow(RepairsFlow):
         )
 
 
+class UnknownRepairFlow(RepairsFlow):
+    """Abort rather than guess: an unclassifiable fixable id is never repaired."""
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None,
+    ) -> RepairsFlowResult:
+        return self.async_abort(reason="unknown_issue")
+
+    async def async_step_confirm(
+        self, user_input: dict[str, Any] | None = None,
+    ) -> RepairsFlowResult:
+        return self.async_abort(reason="unknown_issue")
+
+
 async def async_create_fix_flow(
     hass: HomeAssistant, issue_id: str, data: dict[str, str | int | float | None] | None,
-) -> AuthorityRepairFlow | ClockRepairFlow | UnmappedPackRepairFlow:
-    """Resolve the issue's entry without accepting owner-entered paths or modes."""
+) -> AuthorityRepairFlow | ClockRepairFlow | UnmappedPackRepairFlow | UnknownRepairFlow:
+    """Resolve the issue's entry without accepting owner-entered paths or modes.
+
+    Only known prefixes get their own flow; any other fixable id aborts rather
+    than falling through to the authority confirmation.
+    """
     entry_id = data.get("entry_id") if data else None
     entry: SparkConfigEntry | None = (
         hass.config_entries.async_get_entry(entry_id) if isinstance(entry_id, str) else None
@@ -142,4 +160,6 @@ async def async_create_fix_flow(
         return UnmappedPackRepairFlow(
             entry if entry is not None and entry.domain == DOMAIN else None,
         )
-    return AuthorityRepairFlow(entry)
+    if issue_id.startswith("authority_unknown_"):
+        return AuthorityRepairFlow(entry)
+    return UnknownRepairFlow()

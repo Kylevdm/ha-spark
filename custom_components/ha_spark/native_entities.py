@@ -53,19 +53,19 @@ class NativeEntity(CoordinatorEntity[SparkCoordinator]):
     def device_info(self) -> DeviceInfo:
         # Built fresh each time: HA 2026.11's DeviceInfo is a dataclass without copy().
         gateway = self.coordinator.native.gateway_id(self.inverter)
-        info = DeviceInfo(
-            identifiers={(DOMAIN, f"{gateway}_{self.inverter.gateway_unit_id}")},
-            name="Solis inverter", manufacturer="Solis",
-        )
+        # Keyword arguments only: HA 2026.12 deprecates dict-style DeviceInfo use (#966).
         parent = dr.async_get(self.coordinator.hass).async_get_device_by_identifier(
             (DOMAIN, gateway), self.coordinator.entry.entry_id,
         )
-        if parent:
-            info["via_device_id"] = parent.id
         probe = self.coordinator.native.probes.get(self.inverter.id)
-        if probe and len(probe.identity) == 3:
-            info["model"] = f"{probe.identity[0]:04X}/{probe.identity[1]:04X}"
-        return info
+        model = (f"{probe.identity[0]:04X}/{probe.identity[1]:04X}"
+                 if probe and len(probe.identity) == 3 else None)
+        return DeviceInfo(
+            identifiers={(DOMAIN, f"{gateway}_{self.inverter.gateway_unit_id}")},
+            name="Solis inverter", manufacturer="Solis",
+            **({"via_device_id": parent.id} if parent else {}),
+            **({"model": model} if model is not None else {}),
+        )
 
 
 class RegisterEntity(NativeEntity):
@@ -175,9 +175,8 @@ class BankEntity(CoordinatorEntity[SparkCoordinator], SensorEntity):
             (DOMAIN, coordinator.entry.data["site_id"]), coordinator.entry.entry_id)
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, bank_key)}, name="Battery bank",
+            **({"via_device_id": site.id} if site else {}),
         )
-        if site:
-            self._attr_device_info["via_device_id"] = site.id
         self.point = next(p for p in POINTS if p.address == 33139)
 
 

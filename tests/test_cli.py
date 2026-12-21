@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import os
 import signal
 from datetime import UTC, datetime
@@ -14,6 +15,7 @@ import httpx
 import pytest
 import respx
 import yaml
+from websockets.asyncio.server import ServerConnection, serve
 
 from ha_spark import cli
 from ha_spark.cli import (
@@ -683,6 +685,40 @@ async def test_backfill_load_derive_reports_failure(
         settings, source=None, list_only=False, derive=True
     ) == 2
     assert "Derived backfill failed" in capsys.readouterr().err
+
+
+async def test_backfill_load_derive_failure_hides_ha_error_text(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    canary = "CANARY_RAW_HA_RECORDER_TEXT"
+
+    async def handler(ws: ServerConnection) -> None:
+        await ws.send(json.dumps({"type": "auth_required"}))
+        await ws.recv()
+        await ws.send(json.dumps({"type": "auth_ok", "ha_version": "2026.5.4"}))
+        request = json.loads(await ws.recv())
+        await ws.send(json.dumps({
+            "id": request["id"],
+            "type": "result",
+            "success": False,
+            "error": {"code": "invalid_format", "message": canary},
+        }))
+
+    async with serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        settings = Settings(
+            ha_url=f"http://127.0.0.1:{port}",
+            ha_token="tok",
+            derive_grid_import_entity="sensor.grid",
+        )
+        assert await _cmd_backfill_load(
+            settings, source=None, list_only=False, derive=True
+        ) == 2
+    captured = capsys.readouterr()
+    assert "Derived backfill failed" in captured.err
+    assert "recorder/list_statistic_ids" in captured.err
+    assert "code=invalid_format" in captured.err
+    assert canary not in captured.out + captured.err
 
 
 def test_derive_specs_map_blanks_to_missing() -> None:

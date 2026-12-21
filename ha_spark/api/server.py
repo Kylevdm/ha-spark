@@ -660,6 +660,22 @@ _METER_HISTORY_PATHS = frozenset(("/api/meter-history", "/api/meter-history/pull
 _METER_HISTORY_HEADERS = {"Cache-Control": "no-store"}
 _MANUAL_PREVIEW_PATH = "/api/mode/manual-preview"
 _MANUAL_PREVIEW_HEADERS = {"Cache-Control": "no-store"}
+# The one shared definition of the no-store paths (#910): every HTTP reply the
+# ingress app produces for one of these paths carries the header, whichever
+# layer produced it (handler, gate or router).
+_NO_STORE_PATHS = (
+    _FACT_PATHS | _API_CLIENT_PATHS | _METER_HISTORY_PATHS | frozenset((_MANUAL_PREVIEW_PATH,))
+)
+_NO_STORE_HEADERS = _FACT_HEADERS  # identical to every family's headers above
+
+
+def _no_store(path: str) -> bool:
+    """Whether a reply on ``path`` must carry no-store.
+
+    A single trailing newline is ignored, because the router's ``$``-anchored
+    route patterns still match it.
+    """
+    return path.removesuffix("\n") in _NO_STORE_PATHS
 
 
 def _api_client_response(payload: dict[str, Any], status: int = 200) -> JSONResponse:
@@ -821,6 +837,10 @@ def build_app(
     solar_reader = measured_solar if measured_solar is not None else MeasuredSolar()
     assets = packaged_assets() if ingress else {}
     ui_paths = {"/", *(f"/static/{name}" for name in assets)} if ingress else set()
+    if ingress:
+        # Innermost, so the gates run first; it sees the router's replies, the
+        # wrong-method 405 included, and only adds a missing header (#910).
+        app.add_middleware(_NoStoreHeaders)
     # Added first so the ingress peer check runs before it.
     app.add_middleware(_RepairGate, state=state, ui_paths=ui_paths)
     if ingress_peer is not None:
@@ -1903,13 +1923,7 @@ class _RepairGate:
             if scope["type"] == "websocket":
                 await send({"type": "websocket.close", "code": 1013})
             else:
-                path = scope["path"]
-                headers = (
-                    _MANUAL_PREVIEW_HEADERS if path == _MANUAL_PREVIEW_PATH else
-                    _METER_HISTORY_HEADERS if path in _METER_HISTORY_PATHS else
-                    _API_CLIENT_HEADERS if path in _API_CLIENT_PATHS else
-                    _FACT_HEADERS if path in _FACT_PATHS else None
-                )
+                headers = _NO_STORE_HEADERS if _no_store(scope["path"]) else None
                 await JSONResponse(
                     {"error": "configuration_repair"}, status_code=503, headers=headers,
                 )(scope, receive, send)
@@ -1935,18 +1949,40 @@ class _PeerGate:
                 if scope["type"] == "websocket":
                     await send({"type": "websocket.close", "code": 1008})
                 else:
-                    path = scope["path"]
-                    headers = (
-                        _MANUAL_PREVIEW_HEADERS if path == _MANUAL_PREVIEW_PATH else
-                        _METER_HISTORY_HEADERS if path in _METER_HISTORY_PATHS else
-                        _API_CLIENT_HEADERS if path in _API_CLIENT_PATHS else
-                        _FACT_HEADERS if path in _FACT_PATHS else None
-                    )
+                    headers = _NO_STORE_HEADERS if _no_store(scope["path"]) else None
                     await JSONResponse(
                         {"error": "forbidden"}, status_code=403, headers=headers,
                     )(scope, receive, send)
                 return
         await self.app(scope, receive, send)
+
+
+class _NoStoreHeaders:
+    """ASGI middleware: every HTTP reply on the no-store paths carries no-store (#910).
+
+    The handlers and the gates set it on their own replies; this wrapper covers
+    the router's, chiefly a wrong-method 405, and any future no-store path's
+    router reply. It only ever adds the missing header: status, body and every
+    other header pass through untouched, and websocket and lifespan scopes too.
+    """
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "http" or not _no_store(scope["path"]):
+            await self.app(scope, receive, send)
+            return
+
+        async def send_no_store(message: Any) -> None:
+            if message["type"] == "http.response.start":
+                headers = list(message.get("headers", []))
+                if not any(name.lower() == b"cache-control" for name, _ in headers):
+                    headers.append((b"cache-control", b"no-store"))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_no_store)
 
 
 def make_server(app: FastAPI, host: str, port: int) -> uvicorn.Server:
