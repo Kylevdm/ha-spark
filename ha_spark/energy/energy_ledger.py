@@ -78,6 +78,11 @@ class ComponentFlow(BaseModel):
     reason: str | None = None
 
 
+def _inferred(flow: ComponentFlow) -> bool:
+    """A sun_down zero is an inference, never a measurement."""
+    return flow.reason == "sun_down"
+
+
 class RateEvidence(BaseModel):
     """Supplier prices and trusted import-session evidence at slot close."""
 
@@ -306,8 +311,14 @@ async def _merge_slot(
     row = LedgerSlot.model_validate_json(existing[0]) if existing else LedgerSlot(
         slot_start=start, components=missing, exclusions=("no_rate_capture",),
     )
-    updates = {name: flow for name, flow in changes.items()
-               if row.components[name].provenance in replace}
+    # An inferred sun_down zero is not a measurement: a real value (a boundary,
+    # a measured statistics_fill including a measured zero, or a distributed
+    # share) replaces it, while a sun_down change replaces only a gap.
+    updates = {
+        name: flow for name, flow in changes.items()
+        if row.components[name].provenance in replace
+        or (_inferred(row.components[name]) and not _inferred(flow))
+    }
     if not updates:
         return
     components = row.components | updates
@@ -490,12 +501,14 @@ class EnergyLedger:
                         (at.isoformat(),),
                     ) as cursor:
                         stored = await cursor.fetchone()
-                    kwh_stored = (LedgerSlot.model_validate_json(stored[0]).components[name].kwh
-                                  if stored is not None else None)
-                    if kwh_stored is None:
+                    flow = (LedgerSlot.model_validate_json(stored[0]).components[name]
+                            if stored is not None else None)
+                    # An inferred sun_down zero consumed none of the delta: it
+                    # counts as unfilled, so its slot takes a distributed share.
+                    if flow is None or flow.kwh is None or _inferred(flow):
                         unfilled.append(at)
                     else:
-                        filled += kwh_stored
+                        filled += flow.kwh
                     at += HALF_HOUR
                 remainder = delta - filled
                 if remainder < 0 and not math.isclose(delta, filled):
@@ -832,9 +845,10 @@ class EnergyLedger:
             partial = await _partly_filled_runs(db, start, end, fills)
             for instant, changes in fills.items():
                 # A distributed run's shares sum to its counter delta: replace them
-                # all or none, so a partial fill never double counts the gap.
+                # all or none, so a partial fill never double counts the gap. An
+                # inferred zero only ever fills a gap, whatever the run looks like.
                 keep = {name: flow for name, flow in changes.items()
-                        if (name, instant) in partial}
+                        if (name, instant) in partial or _inferred(flow)}
                 full = {name: flow for name, flow in changes.items() if name not in keep}
                 if full:
                     await _merge_slot(db, instant, full, ("absent", "distributed"), missing)
@@ -848,13 +862,14 @@ async def _partly_filled_runs(
     fills: dict[datetime, dict[str, ComponentFlow]],
 ) -> set[tuple[str, datetime]]:
     """(component, slot) pairs in a multi-slot reading gap the fill does not wholly cover."""
-    # A rejected half-hour is a gap, not a measurement: only a passing fill
+    # A rejected half-hour is a gap, not a measurement, and an inferred
+    # sun_down zero is no more measured than a forecast: only a passing fill
     # counts as covering a distributed run.
     covering = {
         (name, instant)
         for instant, changes in fills.items()
         for name, flow in changes.items()
-        if flow.provenance == "statistics_fill"
+        if flow.provenance == "statistics_fill" and not _inferred(flow)
     }
     partial: set[tuple[str, datetime]] = set()
     for name in {name for changes in fills.values() for name in changes}:
