@@ -15,6 +15,7 @@ from datetime import datetime, time
 from enum import Enum
 from math import floor
 from typing import TYPE_CHECKING
+from uuid import UUID
 
 from homeassistant.util import dt as dt_util
 from pydantic import ValidationError
@@ -130,8 +131,8 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
         # requested amps, verified). Each such apply replaces the whole map; verified
         # needs one well-formed window for that inverter, applied or unchanged, whose
         # Slot 1 block this apply itself read back (``window_writes`` advanced).
-        self.plan_windows: dict[str, tuple[int, datetime, tuple[int, int, int, int], float,
-                                           bool]] = {}
+        self.plan_windows: dict[str, tuple[int, UUID, datetime, tuple[int, int, int, int],
+                                           float, bool]] = {}
         # Reloaded records are live only after the startup stage re-verified them
         # against Slot 1; records saved in this session need no such re-read.
         self.reverified: set[str] = set()
@@ -391,6 +392,13 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
         accepted_at = dt_util.utcnow()
         raw_intents = ApplyPayload.model_validate(command.payload).intents
         window_writes = dict(self.window_writes)
+        raw_windows = [raw.get("inverter_id") for raw in raw_intents
+                       if raw.get("kind") == "charge_window"]
+        state = self.coordinator.authority.state
+        if raw_windows:
+            # A newer window is in flight: the last plan stops counting until this one
+            # has its own results and read-back.
+            self.plan_windows = {}
         schemas: dict[str, type[ChargeCurrentLimit] | type[ChargeWindow] | type[ExportNone]
                      | type[ExportUntrusted] | type[ExportWindow]] = {
             "charge_current_limit": ChargeCurrentLimit, "charge_window": ChargeWindow,
@@ -515,17 +523,17 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
         finally:
             self.slot2_dated = frozenset()
         final = [result or IntentResult(outcome="failed") for result in results]
-        raw_windows = [raw.get("inverter_id") for raw in raw_intents
-                       if raw.get("kind") == "charge_window"]
-        if raw_windows:
+        if raw_windows and state is not None:
             # Any window in this apply, even a malformed one, replaces the last plan.
-            plan: dict[str, tuple[int, datetime, tuple[int, int, int, int], float, bool]] = {}
+            plan: dict[str, tuple[int, UUID, datetime, tuple[int, int, int, int], float,
+                                  bool]] = {}
             for _kind, intent, index in parsed:
                 if not isinstance(intent, ChargeWindow):
                     continue
                 (sh, sm), (eh, em) = (map(int, t.split(":")) for t in (intent.start, intent.end))
                 plan[intent.inverter_id] = (
-                    command.epoch, accepted_at, (sh, sm, eh, em), intent.current_a,
+                    command.epoch, state.store_id, accepted_at, (sh, sm, eh, em),
+                    intent.current_a,
                     final[index].outcome in ("applied", "unchanged")
                     # Two windows for one inverter (valid or not) are ambiguous.
                     and raw_windows.count(intent.inverter_id) == 1

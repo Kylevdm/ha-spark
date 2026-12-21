@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
+from uuid import uuid4
 
 import pytest
 from freezegun.api import FrozenDateTimeFactory
@@ -518,24 +519,31 @@ async def test_each_plan_gate_alone_refuses_the_first_release(
     assert state is not None
     assert c.holds._plan_charge(inverter, state, WINDOW_AT)
     plan = c.writes.plan_windows["inv1"]
-    # A 0 A request, with the resident current still positive.
-    c.writes.plan_windows["inv1"] = (*plan[:3], 0.0, plan[4])
-    assert not c.holds._plan_charge(inverter, state, WINDOW_AT)
-    # Not verified.
-    c.writes.plan_windows["inv1"] = (*plan[:4], False)
-    assert not c.holds._plan_charge(inverter, state, WINDOW_AT)
-    # Another face, still fresh.
-    c.writes.plan_windows["inv1"] = (plan[0], plan[1], (23, 30, 5, 0), *plan[3:])
-    assert not c.holds._plan_charge(inverter, state, WINDOW_AT)
-    # Another epoch.
-    c.writes.plan_windows["inv1"] = (plan[0] - 1, *plan[1:])
-    assert not c.holds._plan_charge(inverter, state, WINDOW_AT)
-    # Older than 40 minutes, or from the future.
-    c.writes.plan_windows["inv1"] = (plan[0], WINDOW_AT - timedelta(minutes=41), *plan[2:])
-    assert not c.holds._plan_charge(inverter, state, WINDOW_AT)
-    c.writes.plan_windows["inv1"] = (plan[0], WINDOW_AT + timedelta(seconds=1), *plan[2:])
-    assert not c.holds._plan_charge(inverter, state, WINDOW_AT)
+    epoch, store, accepted, face, amps, verified = plan
+    for bad in (
+        (epoch, store, accepted, face, 0.0, verified),        # a 0 A request
+        (epoch, store, accepted, face, amps, False),          # not verified
+        (epoch, store, accepted, (23, 30, 5, 0), amps, verified),  # another face
+        (epoch - 1, store, accepted, face, amps, verified),   # another epoch
+        (epoch, uuid4(), accepted, face, amps, verified),     # another authority store
+        (epoch, store, WINDOW_AT - timedelta(minutes=41), face, amps, verified),
+        (epoch, store, WINDOW_AT + timedelta(seconds=1), face, amps, verified),
+    ):
+        c.writes.plan_windows["inv1"] = bad
+        assert not c.holds._plan_charge(inverter, state, WINDOW_AT), bad
     c.writes.plan_windows["inv1"] = plan
+    assert c.holds._plan_charge(inverter, state, WINDOW_AT)
+    # The guard's last verified current write was 0 A, though the cached frame is older.
+    c.writes.written_a["inv1"] = 0.0
+    assert not c.holds._plan_charge(inverter, state, WINDOW_AT)
+    c.writes.written_a["inv1"] = AMPS
+    # Grid charging not permitted on a fresh read.
+    battery_reading = c.native.readings["inv1"]["input_33132"]
+    assert battery_reading.registers is not None
+    c.native.readings["inv1"]["input_33132"] = Reading(
+        battery_reading.read_at, (0, *battery_reading.registers[1:]), battery_reading.epoch)
+    assert not c.holds._plan_charge(inverter, state, WINDOW_AT)
+    c.native.readings["inv1"]["input_33132"] = battery_reading
     # A resident current of 0 A (the guard's cut).
     native_transport.set_holding(43141, [0])
     stale_frames(c)
@@ -567,7 +575,7 @@ async def test_an_apply_that_does_not_verify_its_window_is_no_plan(
     await c._async_dispatch_command(apply_command(c, intents, sequence=2))
     if case == "untrusted_export":
         monkeypatch.setattr(c.writes, "live_export_record", live)
-    assert not c.writes.plan_windows.get("inv1", (0, 0, 0, 0, False))[4]
+    assert "inv1" not in c.writes.plan_windows or not c.writes.plan_windows["inv1"][5]
     await at(c, freezer, WINDOW_AT)
     assert switch_writes(native_transport) == [] and causes(c) == {"ev"}
 
@@ -663,11 +671,59 @@ def test_the_occurrence_end_is_resolved_in_a_repeated_hour(
     state = c.authority.state
     assert state is not None
     epoch = c.native.transport(inverter).connection_epoch
-    for now, end in ((datetime(2026, 10, 25, 0, 10, tzinfo=UTC),    # 01:10 BST
-                      datetime(2026, 10, 25, 0, 30, tzinfo=UTC)),
-                     (datetime(2026, 10, 25, 1, 10, tzinfo=UTC),    # 01:10 GMT
-                      datetime(2026, 10, 25, 1, 30, tzinfo=UTC))):
+    cases = (
+        # Falling back on 25 Oct: 01:10 BST, then 01:10 GMT.
+        (datetime(2026, 10, 25, 0, 10, tzinfo=UTC), datetime(2026, 10, 25, 0, 30, tzinfo=UTC)),
+        (datetime(2026, 10, 25, 1, 10, tzinfo=UTC), datetime(2026, 10, 25, 1, 30, tzinfo=UTC)),
+        # Springing forward on 29 Mar: 01:30 never happens, the window closes at the jump,
+        # and every tick of that occurrence names the same end.
+        (datetime(2026, 3, 29, 0, 10, tzinfo=UTC), datetime(2026, 3, 29, 1, 0, tzinfo=UTC)),
+        (datetime(2026, 3, 29, 0, 45, tzinfo=UTC), datetime(2026, 3, 29, 1, 0, tzinfo=UTC)),
+        # An ordinary night.
+        (WINDOW_AT, datetime(2026, 12, 21, 5, 30, tzinfo=UTC)),
+    )
+    for now, end in cases:
         freezer.move_to(now)
-        c.native.readings["inv1"]["holding_43141"] = Reading(
-            now, (200, 0, 23, 30, 1, 30) + (0,) * 24, epoch)
-        assert c.holds._window_end(inverter, state, now) == end
+        words = (200, 0, 23, 30, 5, 30) if now == WINDOW_AT else (200, 0, 23, 30, 1, 30)
+        c.native.readings["inv1"]["holding_43141"] = Reading(now, words + (0,) * 24, epoch)
+        assert c.holds._window_end(inverter, state, now) == end, now
+
+
+async def test_an_apply_carrying_a_window_withdraws_the_last_plan_while_in_flight(
+    writer: SparkCoordinator, native_transport: FakeSolisDevice,
+    monkeypatch: pytest.MonkeyPatch, freezer: FrozenDateTimeFactory,
+) -> None:
+    c = writer
+    await night(c, monkeypatch, native_transport, freezer)
+    seen: list[bool] = []
+    original = c.writes.async_current
+
+    async def current(request: Any, *, epoch: int) -> Any:
+        seen.append("inv1" in c.writes.plan_windows)
+        return await original(request, epoch=epoch)
+    monkeypatch.setattr(c.writes, "async_current", current)
+    await replan(c)
+    assert seen and not any(seen)
+    assert c.writes.plan_windows["inv1"][5]
+
+
+async def test_a_window_lapsing_at_the_write_keeps_the_release_budget(
+    writer: SparkCoordinator, native_transport: FakeSolisDevice,
+    monkeypatch: pytest.MonkeyPatch, freezer: FrozenDateTimeFactory,
+) -> None:
+    """A window refusal is not a hardware failure: no backoff, no refusal fields."""
+    c = writer
+    await night(c, monkeypatch, native_transport, freezer)
+    original = c.writes.async_restoration_held
+
+    async def restoration(inverter: Any, *, epoch: int, handover: bool = False) -> bool:
+        ok = await original(inverter, epoch=epoch, handover=handover)
+        c.writes.written_a["inv1"] = 0.0  # a guard cut lands before the On
+        return ok
+    monkeypatch.setattr(c.writes, "async_restoration_held", restoration)
+    await at(c, freezer, WINDOW_AT)
+    assert switch_writes(native_transport) == [] and causes(c) == {"ev"}
+    assert "inv1" not in c.holds.backoff
+    state = c.authority.state
+    assert state is not None
+    assert all(h.release_refused_reason is None and not h.pending_release for h in state.holds)
