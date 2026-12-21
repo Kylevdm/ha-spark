@@ -242,6 +242,10 @@ class NativeHolds:
             # read stays unknown, which still holds.
             for inverter in c.native.inverters.values():
                 await c.native.async_refresh(inverter, EXCLUSION_FRAMES, now, EXCLUSION_MAX_AGE_S)
+            # A re-read is stamped when it completes, after this tick's start; judged
+            # at the start it would look future-dated, so not fresh. A later `now`
+            # only ages every other reading: freshness is a maximum age.
+            now = max(now, dt_util.utcnow())
             evidence = self.evidence.read(now)
             success = True
             for inverter in c.native.inverters.values():
