@@ -9,12 +9,25 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from datetime import datetime
 from typing import Any
 
 from websockets.asyncio.client import connect
 
 from ha_spark.ha.websocket import _authenticate
+
+_ERROR_CODE = re.compile(r"[a-z0-9_]{1,64}")
+
+
+def _failure_code(msg: dict[str, Any]) -> str:
+    """Return HA's error code only when it is a short safe token, else ``unknown``."""
+    error = msg.get("error")
+    if isinstance(error, dict):
+        code = error.get("code")
+        if isinstance(code, str) and _ERROR_CODE.fullmatch(code):
+            return code
+    return "unknown"
 
 
 async def _command(
@@ -33,7 +46,7 @@ async def _command(
             if msg.get("id") != req_id or msg.get("type") != "result":
                 continue
             if not msg.get("success"):
-                raise RuntimeError(f"{payload['type']} failed: {msg.get('error')}")
+                raise RuntimeError(f"{payload['type']} failed (code={_failure_code(msg)})")
             return msg.get("result")
 
 
