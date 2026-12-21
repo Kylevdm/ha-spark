@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime
 
@@ -55,6 +56,19 @@ def _forget_kraken_tokens():
     forget_kraken_tokens()
     yield
     forget_kraken_tokens()
+
+
+@pytest.fixture(autouse=True)
+def _restore_root_logging(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """``setup_logging()`` (directly or via ``cli.main``) sets the process-wide root level;
+    no test inherits another's (#1001)."""
+    from ha_spark import logging as spark_logging
+
+    monkeypatch.setattr(spark_logging, "_CONFIGURED", spark_logging._CONFIGURED)
+    root = logging.getLogger()
+    level = root.level
+    yield
+    root.setLevel(level)
 
 
 @pytest.fixture
