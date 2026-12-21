@@ -818,3 +818,46 @@ async def test_reread_window_that_excludes_the_dispatch_still_holds(
     assert native_transport.holding[43007] == 222
     state = c.authority.state
     assert state is not None and {h.cause for h in state.holds} == {"dispatch", "ev"}
+
+
+async def test_a_reread_that_completes_after_the_tick_started_counts_as_fresh(
+    held_site: SparkCoordinator, native_transport: FakeSolisDevice, freezer: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The #981 re-read is stamped when it completes; the tick must judge it from then."""
+    c = held_site
+    _overnight_site(c, native_transport, datetime.now(UTC))
+    original = native_transport.read_holding
+
+    async def slow(address: int, count: int, *, device_id: int = 1) -> Any:
+        if address == 43141:
+            freezer.tick(timedelta(seconds=2))  # the bus read takes time on a real clock
+        return await original(address, count, device_id=device_id)
+    monkeypatch.setattr(native_transport, "read_holding", slow)
+    native_transport.traffic.clear()
+    await tick(c)
+    assert any(t.op == "read" and t.address == 43141 for t in native_transport.traffic)
+    assert native_transport.holding[43007] == 190
+    assert not any(t.op == "write" for t in native_transport.traffic)
+    assert c.authority.state is not None and not c.authority.state.holds
+
+
+async def test_a_stale_cached_window_is_still_rejected_when_its_reread_fails(
+    held_site: SparkCoordinator, native_transport: FakeSolisDevice,
+) -> None:
+    """A later tick time never extends an old reading: stale and unreadable still holds."""
+    from custom_components.ha_spark.solis_frames import Reading
+    c = held_site
+    now = datetime.now(UTC)
+    _overnight_site(c, native_transport, now)
+    inverter = c.native.inverters["inv1"]
+    epoch = c.native.transport(inverter).connection_epoch
+    for key, address, count in (("holding_43141", 43141, 30), ("input_33132", 33132, 21)):
+        words = tuple((native_transport.holding if key.startswith("holding")
+                       else native_transport.input)[address + n] for n in range(count))
+        c.native.readings["inv1"][key] = Reading(now - timedelta(seconds=90), words, epoch)
+    native_transport.holding.pop(43141)
+    await tick(c)
+    assert native_transport.holding[43007] == 222
+    state = c.authority.state
+    assert state is not None and {h.cause for h in state.holds} == {"dispatch", "ev"}
