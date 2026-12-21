@@ -16,9 +16,10 @@ start rules hold again, and no window release runs again in that occurrence.
 """
 import asyncio
 from collections.abc import Iterable
-from datetime import datetime, timedelta
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Literal
-from uuid import NAMESPACE_URL, uuid5
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.util import dt as dt_util
@@ -69,9 +70,12 @@ class NativeHolds:
         # dispatch hold; a restart forgets it and the entity decides again.
         self.addon_backed: dict[str, datetime] = {}
         # Memory only (#1006): per inverter, the resident window occurrence (its end)
-        # in which a window-start release ran, and whether the battery was then seen
-        # discharging in it. A restart forgets it.
-        self.window_released: dict[str, tuple[datetime, bool, bool]] = {}
+        # in which a window-start release released a hold, the authority (epoch,
+        # store) it ran under, and whether the battery was then seen discharging in
+        # it. A restart forgets it.
+        self.window_released: dict[str, tuple[datetime, int, UUID, bool]] = {}
+        # The occurrence (window end) the owner was last told about, site-wide.
+        self.window_notified: datetime | None = None
 
     def topology(self) -> Topology | None:
         topology = validate_topology(self.coordinator.entry.options.get("topology"))
@@ -316,10 +320,11 @@ class NativeHolds:
         local = now.astimezone(zone)
         if resident is None or not in_window(local.time(), *resident):
             return None
-        end = datetime.combine(local.date(), resident[1], tzinfo=zone)
-        if end <= local:
-            end += timedelta(days=1)
-        return end
+        # The next instant the end's wall time occurs, either fold (a repeated hour).
+        return min(moment for day in (local.date(), local.date() + timedelta(days=1))
+                   for fold in (0, 1)
+                   if (moment := datetime.combine(day, resident[1], tzinfo=zone).replace(
+                       fold=fold).astimezone(UTC)) > now)
 
     def _plan_charge(self, inverter: Inverter, expected: AuthorityState, now: datetime) -> bool:
         """This epoch's latest plan window for this inverter is resident with a charge.
@@ -354,16 +359,24 @@ class NativeHolds:
             return None
         marker = self.window_released.get(inverter.id)
         if marker is not None and marker[0] == end:
-            return None if marker[1] else end
+            if marker[3]:
+                return None
+            if (marker[1], marker[2]) == (expected.epoch, expected.store_id):
+                return end
         return end if self._plan_charge(inverter, expected, now) else None
 
-    def _window_release(self, inverter: Inverter, expected: AuthorityState, now: datetime,
-                        evidence: EvidenceRead) -> datetime | None:
+    def _latch_discharge(self, inverter: Inverter, now: datetime,
+                         evidence: EvidenceRead) -> None:
+        """Discharge seen after a window release ends window releases for that occurrence."""
         marker = self.window_released.get(inverter.id)
         if marker is not None and now >= marker[0]:
             del self.window_released[inverter.id]
         elif marker is not None and evidence.discharging:
-            self.window_released[inverter.id] = (marker[0], True, marker[2])
+            self.window_released[inverter.id] = (*marker[:3], True)
+
+    def _window_release(self, inverter: Inverter, expected: AuthorityState, now: datetime,
+                        evidence: EvidenceRead) -> datetime | None:
+        self._latch_discharge(inverter, now, evidence)
         return self._window_ok(inverter, expected, now, evidence.overnight)
 
     def _backed_end(self, inverter: Inverter, now: datetime, evidence: EvidenceRead,
@@ -528,21 +541,28 @@ class NativeHolds:
             self._drop_handover(inverter)
         if window_end is None:
             return await self._release(inverter, expected, now)
-        held = bool(records)
+        pending = {h.cause: h.pending_release for h in records}
+        owned = any(h.confirmed and h.owned for h in records)
         released = await self._release(inverter, expected, now, window=True)
-        if released:
-            # (occurrence end, discharge seen, owner told)
+        state = c.authority.state
+        left = () if state is None else tuple(
+            h for h in state.holds if h.device == hold_device(inverter))
+        if not released and left:
+            # A refused window release never stands in for ordinary clearance.
+            await self._replace(inverter, tuple(h.model_copy(update={
+                "pending_release": pending.get(h.cause, False)}) for h in left), expected)
+        if released and owned and not left:
             marker = self.window_released.get(inverter.id)
-            if marker is None or marker[0] != window_end:
-                marker = (window_end, False, False)
-            if held and not marker[2]:
-                marker = (marker[0], marker[1], True)
+            self.window_released[inverter.id] = (
+                window_end, expected.epoch, expected.store_id,
+                marker is not None and marker[0] == window_end and marker[3])
+            if self.window_notified != window_end:
+                self.window_notified = window_end
                 notify_target.async_notice(
                     c.hass, c.entry, notification_id=(
                         "ha_spark_hold_" + str(uuid5(NAMESPACE_URL,
-                                                     f"{c.entry.entry_id}:window:{inverter.id}"))),
+                                                     f"{c.entry.entry_id}:window_release"))),
                     title="ha-spark protection", message=WINDOW_RELEASE_MESSAGE)
-            self.window_released[inverter.id] = marker
         return released
 
     async def async_release(self, now: datetime, *, removal: bool = False) -> bool:
@@ -595,6 +615,17 @@ class NativeHolds:
             return False
         mismatch = False
         reason: Literal["switch_unreadable", "schedule_unverified"] | None = None
+
+        def window_refusal() -> str | None:
+            """The window-start release is re-judged at each point it would retire the hold."""
+            if not window:
+                return None
+            at = max(now, dt_util.utcnow())
+            evidence = self.evidence.read(at)
+            self._latch_discharge(inverter, at, evidence)
+            return (None if self._window_ok(inverter, expected, at, evidence.overnight)
+                    is not None else "window_closed")
+
         async with guard.lock:
             async with c.native.lock:
                 if self._refusal(inverter, expected, release=True) is not None:
@@ -603,6 +634,8 @@ class NativeHolds:
                     43007, 1, device_id=inverter.gateway_unit_id)
                 before = decode_power(list(read.registers)) if read.error is None else None
                 if before == "on":
+                    if window_refusal() is not None:
+                        return False
                     return await self._replace(inverter, (), expected)
                 if before == "off" and not any(h.confirmed and h.owned for h in records):
                     return await self._replace(inverter, (), expected) if handover or all(
@@ -616,17 +649,14 @@ class NativeHolds:
                             "pending_release": True}) for h in records), expected):
                         return False
                     def recheck() -> str | None:
-                        reason = self._refusal(inverter, expected, release=True)
-                        at = max(now, dt_util.utcnow())
-                        if reason is None and window and self._window_ok(
-                                inverter, expected, at, self.evidence.read(at).overnight) is None:
-                            # The window-start release is re-judged at the write.
-                            return "window_closed"
-                        return reason
+                        return self._refusal(inverter, expected, release=True) or window_refusal()
 
                     result = await async_write_power_locked(
                         c.native, inverter, "on", recheck=recheck)
                     mismatch = result.mismatch
+                    if result.outcome == "unchanged" and window_refusal() is not None:
+                        # Found On without passing the recheck: keep the hold.
+                        result = replace(result, outcome="refused")
                     if result.outcome in ("applied", "unchanged"):
                         saved = await self._replace(inverter, (), expected)
                         if saved:

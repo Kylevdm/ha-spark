@@ -33,24 +33,31 @@ the **window-start release**.
   (the existing `overnight` evidence).
 - **The plan's charge.** The first release in a window occurrence also needs this
   inverter's Slot 1 window from the latest apply that carried one: in this epoch,
-  accepted within 40 minutes (the add-on applies every half-hour slot), verified,
-  asking for more than 0 A, and equal to the fresh resident charge window, whose
-  resident (guard-clamped) current is above zero. This record is kept in memory
-  only. The add-on's summary `plan` block is display-only and is not used.
+  accepted within 40 minutes (the add-on applies every half-hour slot), applied or
+  unchanged with that apply's own Slot 1 read-back (a skipped pass, a malformed or
+  duplicate window doesn't count), asking for more than 0 A, and equal to the
+  fresh resident charge window, whose resident (guard-clamped) current is above
+  zero. This record is kept in memory only. The add-on's summary `plan` block is display-only and is not used.
 - **How.** No EV or dispatch hold is wanted on that inverter, so the ordinary
   release runs: guard lock, then bus lock, the write-time refusal check, the Slot 1
   restoration read-back, `pending_release` saved, On only to a readable switch with
-  read-back. The final recheck before On also re-judges the window condition. The
-  records are removed as in any release, and the owner gets one fixed-text notice.
-  `HoldRecord` is unchanged.
-- **For the rest of that occurrence.** Once released, no new EV or dispatch hold
+  read-back. The window condition is re-judged (with a fresh evidence read) before
+  each point that would retire the hold: a switch already On and the final write.
+  The records are removed as in any release, and the owner gets one fixed-text
+  notice per window occurrence for the site. A refused window release restores
+  the records' earlier `pending_release`, so it never stands in for ordinary
+  clearance. `HoldRecord` is unchanged.
+- **For the rest of that occurrence.** Once a hold has actually been released, in
+  the same authority epoch and store, no new EV or dispatch hold
   starts on that inverter while the window, mode and `overnight` conditions hold,
   even if the plan's apply goes stale or the guard cuts the current to 0 A. This
   stops the switch flapping. A failed fresh re-read (#981, #1024), leaving Optimise
   or the window ending makes the normal start rules apply again. Seeing the battery
   discharge inside the window does too, and then no further window release runs in
-  that occurrence. The occurrence marker is memory only, keyed by the window's dated
-  end, so a restart forgets it.
+  that occurrence, including discharge first seen at the write-time recheck. The
+  occurrence marker is memory only, keyed by the window's dated end (resolved to
+  the right fold in a repeated hour), so a restart forgets it. A new epoch needs
+  its own plan before the release runs again.
 
 ## Relation to ADR-0015 and ADR-0016
 

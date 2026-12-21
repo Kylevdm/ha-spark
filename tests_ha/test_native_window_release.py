@@ -18,7 +18,8 @@ from custom_components.ha_spark.authority_store import (
 from custom_components.ha_spark.coordinator import SparkCoordinator
 from custom_components.ha_spark.native_evidence import EvidenceRead
 from custom_components.ha_spark.native_hold import DispatchWindow, hold_device
-from custom_components.ha_spark.native_holds import WINDOW_RELEASE_MESSAGE
+from custom_components.ha_spark.native_holds import EXCLUSION_FRAMES, WINDOW_RELEASE_MESSAGE
+from custom_components.ha_spark.solis_frames import Reading
 from tests_ha.fake_solis import FakeSolisDevice
 from tests_ha.test_native_export import apply_command, charge_intents
 from tests_ha.test_native_write import hass_config_dir, hass_storage, writer
@@ -240,7 +241,8 @@ async def test_without_a_charge_in_the_current_plan_the_hold_stays(
 
 
 @pytest.mark.parametrize("case", ["protect", "observe", "fallback", "manual", "transition",
-                                  "stale_epoch", "not_owned", "read_only", "handover"])
+                                  "stale_epoch", "not_owned", "read_only", "handover",
+                                  "off_owed"])
 async def test_no_release_through_this_path_outside_plain_optimise(
     writer: SparkCoordinator, native_transport: FakeSolisDevice,
     monkeypatch: pytest.MonkeyPatch, freezer: FrozenDateTimeFactory, case: str,
@@ -268,6 +270,8 @@ async def test_no_release_through_this_path_outside_plain_optimise(
         monkeypatch.setattr(c.control, "owned", lambda: False)
     elif case == "read_only":
         monkeypatch.setattr(c.native, "write_reason", lambda inverter: "read_only")
+    elif case == "off_owed":
+        c.writes.off_owed.add("inv1")
     else:
         c.writes.handovers["inv1"] = SimpleNamespace(  # type: ignore[assignment]
             start=now, end=now + timedelta(minutes=30), target_soc_pct=80.0,
@@ -321,7 +325,7 @@ async def test_a_failed_reread_after_the_release_holds_again(
 ) -> None:
     """Unknown never removes protection: a re-read that fails re-holds."""
     c = writer
-    await night(c, monkeypatch, native_transport, freezer)
+    notice = await night(c, monkeypatch, native_transport, freezer)
     await at(c, freezer, WINDOW_AT)
     saved = [native_transport.holding.pop(43141 + n) for n in range(30)]
     await at(c, freezer, WINDOW_AT + timedelta(minutes=1))
@@ -330,6 +334,7 @@ async def test_a_failed_reread_after_the_release_holds_again(
     native_transport.set_holding(43141, saved)
     await at(c, freezer, WINDOW_AT + timedelta(minutes=2))
     assert switch_writes(native_transport) == [ON, OFF, ON] and causes(c) == set()
+    assert notice.call_count == 1
 
 
 async def test_an_unreadable_switch_is_never_written_on(
@@ -353,6 +358,7 @@ async def test_the_write_time_recheck_refuses_a_window_that_closed_meanwhile(
     c = writer
     await night(c, monkeypatch, native_transport, freezer)
     original = c.writes.async_restoration_held
+    mutated: list[bool] = []
 
     async def restoration(inverter: Any, *, epoch: int, handover: bool = False) -> bool:
         ok = await original(inverter, epoch=epoch, handover=handover)
@@ -361,11 +367,16 @@ async def test_the_write_time_recheck_refuses_a_window_that_closed_meanwhile(
         assert reading.registers is not None
         c.native.readings["inv1"]["holding_43141"] = type(reading)(
             reading.read_at, (0, *reading.registers[1:]), reading.epoch)
+        mutated.append(ok)
         return ok
     monkeypatch.setattr(c.writes, "async_restoration_held", restoration)
     await at(c, freezer, WINDOW_AT)
+    assert mutated == [True]
     assert switch_writes(native_transport) == []
     assert native_transport.holding[43007] == OFF and causes(c) == {"ev"}
+    # A refused window release never counts as ordinary clearance (one stopped report).
+    state = c.authority.state
+    assert state is not None and not any(h.pending_release for h in state.holds)
 
 
 async def test_a_hold_started_while_the_window_read_was_unknown_is_released(
@@ -490,3 +501,173 @@ async def test_a_reread_on_a_moving_clock_releases_and_keeps_the_release(
     battery(native_transport, 3000)
     await at(c, freezer, WINDOW_AT + timedelta(minutes=1))
     assert switch_writes(native_transport) == [ON] and causes(c) == set()
+
+
+async def test_each_plan_gate_alone_refuses_the_first_release(
+    writer: SparkCoordinator, native_transport: FakeSolisDevice,
+    monkeypatch: pytest.MonkeyPatch, freezer: FrozenDateTimeFactory,
+) -> None:
+    """Every D1 condition is needed on its own, judged on the predicate itself."""
+    c = writer
+    await night(c, monkeypatch, native_transport, freezer)
+    freezer.move_to(WINDOW_AT)
+    stale_frames(c)
+    inverter = c.native.inverters["inv1"]
+    await c.native.async_refresh(inverter, EXCLUSION_FRAMES, WINDOW_AT, 60)
+    state = c.authority.state
+    assert state is not None
+    assert c.holds._plan_charge(inverter, state, WINDOW_AT)
+    plan = c.writes.plan_windows["inv1"]
+    # A 0 A request, with the resident current still positive.
+    c.writes.plan_windows["inv1"] = (*plan[:3], 0.0, plan[4])
+    assert not c.holds._plan_charge(inverter, state, WINDOW_AT)
+    # Not verified.
+    c.writes.plan_windows["inv1"] = (*plan[:4], False)
+    assert not c.holds._plan_charge(inverter, state, WINDOW_AT)
+    # Another face, still fresh.
+    c.writes.plan_windows["inv1"] = (plan[0], plan[1], (23, 30, 5, 0), *plan[3:])
+    assert not c.holds._plan_charge(inverter, state, WINDOW_AT)
+    # Another epoch.
+    c.writes.plan_windows["inv1"] = (plan[0] - 1, *plan[1:])
+    assert not c.holds._plan_charge(inverter, state, WINDOW_AT)
+    # Older than 40 minutes, or from the future.
+    c.writes.plan_windows["inv1"] = (plan[0], WINDOW_AT - timedelta(minutes=41), *plan[2:])
+    assert not c.holds._plan_charge(inverter, state, WINDOW_AT)
+    c.writes.plan_windows["inv1"] = (plan[0], WINDOW_AT + timedelta(seconds=1), *plan[2:])
+    assert not c.holds._plan_charge(inverter, state, WINDOW_AT)
+    c.writes.plan_windows["inv1"] = plan
+    # A resident current of 0 A (the guard's cut).
+    native_transport.set_holding(43141, [0])
+    stale_frames(c)
+    await c.native.async_refresh(inverter, EXCLUSION_FRAMES, WINDOW_AT, 60)
+    assert not c.holds._plan_charge(inverter, state, WINDOW_AT)
+    # No record at all.
+    c.writes.plan_windows.clear()
+    assert not c.holds._plan_charge(inverter, state, WINDOW_AT)
+
+
+@pytest.mark.parametrize("case", ["malformed_replacement", "duplicate", "untrusted_export"])
+async def test_an_apply_that_does_not_verify_its_window_is_no_plan(
+    writer: SparkCoordinator, native_transport: FakeSolisDevice,
+    monkeypatch: pytest.MonkeyPatch, freezer: FrozenDateTimeFactory, case: str,
+) -> None:
+    c = writer
+    await night(c, monkeypatch, native_transport, freezer)
+    window = charge_intents(AMPS)[0]
+    if case == "malformed_replacement":
+        intents = [window | {"start": "24:00"}]
+    elif case == "duplicate":
+        intents = [window, window | {"start": "99:99"}]
+    else:
+        # Skipped without reading Slot 1 (a live export with an untrusted read).
+        live = c.writes.live_export_record
+        monkeypatch.setattr(c.writes, "live_export_record", lambda inverter_id, now: object())
+        intents = [*charge_intents(AMPS),
+                   {"kind": "export", "inverter_id": "inv1", "request": "untrusted"}]
+    await c._async_dispatch_command(apply_command(c, intents, sequence=2))
+    if case == "untrusted_export":
+        monkeypatch.setattr(c.writes, "live_export_record", live)
+    assert not c.writes.plan_windows.get("inv1", (0, 0, 0, 0, False))[4]
+    await at(c, freezer, WINDOW_AT)
+    assert switch_writes(native_transport) == [] and causes(c) == {"ev"}
+
+
+async def test_no_marker_without_a_release_and_none_across_epochs(
+    writer: SparkCoordinator, native_transport: FakeSolisDevice,
+    monkeypatch: pytest.MonkeyPatch, freezer: FrozenDateTimeFactory,
+) -> None:
+    c = writer
+    await night(c, monkeypatch, native_transport, freezer, cause="dispatch")
+    state = c.authority.state
+    assert state is not None
+    # No hold at the window start: nothing was released, so no marker.
+    await c.authority.async_save(state.model_copy(update={"holds": ()}))
+    native_transport.set_holding(43007, [ON])
+    c.hass.states.async_set("binary_sensor.dispatch", "on", {"planned_dispatches": []})
+    await at(c, freezer, WINDOW_AT, "ev")
+    assert "inv1" not in c.holds.window_released
+    # The plan goes stale and a pre-window dispatch shows up: it holds as today.
+    freezer.move_to(WINDOW_AT + timedelta(minutes=50))
+    stale_frames(c)
+    dispatch(c, HOLD_AT, HOLD_AT + timedelta(hours=4))
+    await tick(c)
+    assert causes(c) == {"dispatch"} and native_transport.holding[43007] == OFF
+
+
+async def test_a_new_epoch_needs_its_own_plan_before_suppressing(
+    writer: SparkCoordinator, native_transport: FakeSolisDevice,
+    monkeypatch: pytest.MonkeyPatch, freezer: FrozenDateTimeFactory,
+) -> None:
+    c = writer
+    await night(c, monkeypatch, native_transport, freezer, cause="dispatch")
+    await at(c, freezer, WINDOW_AT, "dispatch")
+    assert native_transport.holding[43007] == ON and causes(c) == set()
+    state = c.authority.state
+    assert state is not None
+    await c.authority.async_save(state.model_copy(update={"epoch": state.epoch + 1}))
+    await at(c, freezer, WINDOW_AT + timedelta(minutes=1), "dispatch")
+    assert switch_writes(native_transport) == [ON, OFF] and causes(c) == {"dispatch"}
+
+
+async def test_leaving_optimise_after_the_release_returns_to_the_normal_rules(
+    writer: SparkCoordinator, native_transport: FakeSolisDevice,
+    monkeypatch: pytest.MonkeyPatch, freezer: FrozenDateTimeFactory,
+) -> None:
+    c = writer
+    await night(c, monkeypatch, native_transport, freezer, cause="dispatch")
+    await at(c, freezer, WINDOW_AT, "dispatch")
+    state = c.authority.state
+    assert state is not None
+    await c.authority.async_save(state.model_copy(update={"committed_mode": "protect"}))
+    await at(c, freezer, WINDOW_AT + timedelta(minutes=1), "dispatch")
+    assert switch_writes(native_transport) == [ON, OFF] and causes(c) == {"dispatch"}
+
+
+async def test_discharge_first_seen_at_the_write_is_latched(
+    writer: SparkCoordinator, native_transport: FakeSolisDevice,
+    monkeypatch: pytest.MonkeyPatch, freezer: FrozenDateTimeFactory,
+) -> None:
+    c = writer
+    await night(c, monkeypatch, native_transport, freezer)
+    await at(c, freezer, WINDOW_AT)
+    saved = [native_transport.holding.pop(43141 + n) for n in range(30)]
+    await at(c, freezer, WINDOW_AT + timedelta(minutes=1))
+    assert causes(c) == {"ev"}
+    native_transport.set_holding(43141, saved)
+    original = c.writes.async_restoration_held
+
+    async def restoration(inverter: Any, *, epoch: int, handover: bool = False) -> bool:
+        ok = await original(inverter, epoch=epoch, handover=handover)
+        # The battery is seen discharging between the decision and the On.
+        battery(native_transport, -2000)
+        words = tuple(native_transport.input[33132 + n] for n in range(21))
+        c.native.readings["inv1"]["input_33132"] = Reading(
+            datetime.now(UTC), words, c.native.transport(inverter).connection_epoch)
+        return ok
+    monkeypatch.setattr(c.writes, "async_restoration_held", restoration)
+    await at(c, freezer, WINDOW_AT + timedelta(minutes=2))
+    assert switch_writes(native_transport) == [ON, OFF] and causes(c) == {"ev"}
+    assert c.holds.window_released["inv1"][3]
+    monkeypatch.setattr(c.writes, "async_restoration_held", original)
+    battery(native_transport, 0)
+    await at(c, freezer, WINDOW_AT + timedelta(minutes=3))
+    assert switch_writes(native_transport) == [ON, OFF] and causes(c) == {"ev"}
+
+
+def test_the_occurrence_end_is_resolved_in_a_repeated_hour(
+    writer: SparkCoordinator, freezer: FrozenDateTimeFactory,
+) -> None:
+    """Europe/London falls back at 02:00 BST on 25 Oct 2026; 01:10 occurs twice."""
+    c = writer
+    inverter = c.native.inverters["inv1"]
+    state = c.authority.state
+    assert state is not None
+    epoch = c.native.transport(inverter).connection_epoch
+    for now, end in ((datetime(2026, 10, 25, 0, 10, tzinfo=UTC),    # 01:10 BST
+                      datetime(2026, 10, 25, 0, 30, tzinfo=UTC)),
+                     (datetime(2026, 10, 25, 1, 10, tzinfo=UTC),    # 01:10 GMT
+                      datetime(2026, 10, 25, 1, 30, tzinfo=UTC))):
+        freezer.move_to(now)
+        c.native.readings["inv1"]["holding_43141"] = Reading(
+            now, (200, 0, 23, 30, 1, 30) + (0,) * 24, epoch)
+        assert c.holds._window_end(inverter, state, now) == end

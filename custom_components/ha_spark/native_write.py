@@ -122,11 +122,14 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
         self.verified_fallback: dict[str, tuple[int, tuple[int, ...]]] = {}
         # The last exactly read-back armed Slot 2 block, per inverter.
         self.verified_slot2: dict[str, tuple[int, tuple[int, ...]]] = {}
+        self.window_writes: dict[str, int] = {}
         self.slot2_dated: frozenset[str] = frozenset()
         self.last_apply: tuple[int, datetime, bool] | None = None
         # Memory only (#1006): per inverter, the Slot 1 charge window of the latest
         # apply that carried one: (epoch, accepted_at, (start h, m, end h, m),
-        # requested amps, verified). Each such apply replaces the whole map.
+        # requested amps, verified). Each such apply replaces the whole map; verified
+        # needs one well-formed window for that inverter, applied or unchanged, whose
+        # Slot 1 block this apply itself read back (``window_writes`` advanced).
         self.plan_windows: dict[str, tuple[int, datetime, tuple[int, int, int, int], float,
                                            bool]] = {}
         # Reloaded records are live only after the startup stage re-verified them
@@ -387,6 +390,7 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
         # Freshness is judged from acceptance, not completion.
         accepted_at = dt_util.utcnow()
         raw_intents = ApplyPayload.model_validate(command.payload).intents
+        window_writes = dict(self.window_writes)
         schemas: dict[str, type[ChargeCurrentLimit] | type[ChargeWindow] | type[ExportNone]
                      | type[ExportUntrusted] | type[ExportWindow]] = {
             "charge_current_limit": ChargeCurrentLimit, "charge_window": ChargeWindow,
@@ -511,17 +515,22 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
         finally:
             self.slot2_dated = frozenset()
         final = [result or IntentResult(outcome="failed") for result in results]
-        windows = [(intent, final[index]) for kind, intent, index in parsed
-                   if isinstance(intent, ChargeWindow)]
-        if windows:
+        raw_windows = [raw.get("inverter_id") for raw in raw_intents
+                       if raw.get("kind") == "charge_window"]
+        if raw_windows:
+            # Any window in this apply, even a malformed one, replaces the last plan.
             plan: dict[str, tuple[int, datetime, tuple[int, int, int, int], float, bool]] = {}
-            for intent, result in windows:
+            for _kind, intent, index in parsed:
+                if not isinstance(intent, ChargeWindow):
+                    continue
                 (sh, sm), (eh, em) = (map(int, t.split(":")) for t in (intent.start, intent.end))
-                # Two windows for one inverter are ambiguous: neither is the plan's.
                 plan[intent.inverter_id] = (
                     command.epoch, accepted_at, (sh, sm, eh, em), intent.current_a,
-                    result.outcome in ("applied", "unchanged")
-                    and intent.inverter_id not in plan)
+                    final[index].outcome in ("applied", "unchanged")
+                    # Two windows for one inverter (valid or not) are ambiguous.
+                    and raw_windows.count(intent.inverter_id) == 1
+                    and self.window_writes.get(intent.inverter_id, 0)
+                    > window_writes.get(intent.inverter_id, 0))
             self.plan_windows = plan
         charge = [result for kind, result in zip(kinds, final, strict=False)
                   if kind in ("charge_current_limit", "charge_window")]

@@ -59,6 +59,7 @@ class NativeExportWrites:
         written_a: dict[str, float]
         written_at: dict[str, datetime]
         verified_windows: dict[str, tuple[int, tuple[int, ...]]]
+        window_writes: dict[str, int]
         verified_fallback: dict[str, tuple[int, tuple[int, ...]]]
         reverified: set[str]
         armed_this_session: set[str]
