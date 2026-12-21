@@ -727,3 +727,85 @@ async def test_a_window_lapsing_at_the_write_keeps_the_release_budget(
     state = c.authority.state
     assert state is not None
     assert all(h.release_refused_reason is None and not h.pending_release for h in state.holds)
+
+
+@pytest.mark.parametrize("gate", ["guard_cut_pending", "soc_untrusted"])
+async def test_the_first_release_waits_for_the_guard_and_soc(
+    writer: SparkCoordinator, native_transport: FakeSolisDevice,
+    monkeypatch: pytest.MonkeyPatch, freezer: FrozenDateTimeFactory, gate: str,
+) -> None:
+    c = writer
+    await night(c, monkeypatch, native_transport, freezer)
+    if gate == "guard_cut_pending":
+        # The guard holds a 0 kW ceiling whose cut has not landed: the resident
+        # current and the last verified write are still the plan's.
+        guard = c.guard
+        assert guard is not None
+        monkeypatch.setattr(guard, "allowance_for", lambda bank_id: 0.0)
+    else:
+        monkeypatch.setattr(c.soc, "increases_allowed", lambda bank: False)
+    await at(c, freezer, WINDOW_AT)
+    assert switch_writes(native_transport) == [] and causes(c) == {"ev"}
+
+
+@pytest.mark.parametrize("path", ["already_on", "unchanged"])
+async def test_a_switch_found_on_still_needs_the_window_at_that_moment(
+    writer: SparkCoordinator, native_transport: FakeSolisDevice,
+    monkeypatch: pytest.MonkeyPatch, freezer: FrozenDateTimeFactory, path: str,
+) -> None:
+    """Both retirements without an On write re-judge the window first."""
+    c = writer
+    await night(c, monkeypatch, native_transport, freezer)
+    guard = c.guard
+    assert guard is not None
+    original = native_transport.read_holding
+    locked_reads: list[int] = []
+
+    async def read_holding(address: int, count: int, *, device_id: int = 1) -> Any:
+        if address == 43007 and guard.lock.locked() and c.native.lock.locked():
+            locked_reads.append(address)
+            if path == "already_on" or len(locked_reads) == 2:
+                native_transport.set_holding(43007, [ON])  # someone turned it On
+                c.writes.written_a["inv1"] = 0.0           # and the plan lapsed
+        return await original(address, count, device_id=device_id)
+    monkeypatch.setattr(native_transport, "read_holding", read_holding)
+    await at(c, freezer, WINDOW_AT)
+    assert locked_reads
+    assert switch_writes(native_transport) == []
+    assert causes(c) == {"ev"} and "inv1" not in c.holds.window_released
+    assert "inv1" not in c.holds.backoff
+
+
+async def test_discharge_with_a_failed_window_read_still_latches(
+    writer: SparkCoordinator, native_transport: FakeSolisDevice,
+    monkeypatch: pytest.MonkeyPatch, freezer: FrozenDateTimeFactory,
+) -> None:
+    c = writer
+    await night(c, monkeypatch, native_transport, freezer)
+    await at(c, freezer, WINDOW_AT)
+    assert switch_writes(native_transport) == [ON]
+    saved = [native_transport.holding.pop(43141 + n) for n in range(30)]
+    battery(native_transport, -2000)
+    await at(c, freezer, WINDOW_AT + timedelta(minutes=1))
+    assert switch_writes(native_transport) == [ON, OFF] and causes(c) == {"ev"}
+    assert c.holds.window_released["inv1"][3]
+    native_transport.set_holding(43141, saved)
+    battery(native_transport, 0)
+    await replan(c)
+    await at(c, freezer, WINDOW_AT + timedelta(minutes=2))
+    assert switch_writes(native_transport) == [ON, OFF] and causes(c) == {"ev"}
+
+
+async def test_a_latched_occurrence_outlives_a_changed_window(
+    writer: SparkCoordinator, native_transport: FakeSolisDevice,
+    monkeypatch: pytest.MonkeyPatch, freezer: FrozenDateTimeFactory,
+) -> None:
+    """Discharge latched for a 05:30 end still bars a release after the window moves."""
+    c = writer
+    await night(c, monkeypatch, native_transport, freezer)
+    state = c.authority.state
+    assert state is not None
+    c.holds.window_released["inv1"] = (
+        WINDOW_AT + timedelta(hours=7), state.epoch, state.store_id, True)
+    await at(c, freezer, WINDOW_AT)
+    assert switch_writes(native_transport) == [] and causes(c) == {"ev"}

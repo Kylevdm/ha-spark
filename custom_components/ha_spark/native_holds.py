@@ -25,6 +25,7 @@ from homeassistant.util import dt as dt_util
 
 from . import native_handover, notify_target
 from .authority_store import AuthorityState, HoldRecord
+from .clamp import DeviceIntent, clamp_intent
 from .const import DOMAIN
 from .native_evidence import EvidenceRead, NativeEvidence
 from .native_hold import (
@@ -336,10 +337,15 @@ class NativeHolds:
         Its apply, in this authority epoch and store, was accepted within
         WINDOW_PLAN_MAX_AGE and verified and asked for more than 0 A; a fresh Slot 1
         read shows the same charge window with a current above zero (the
-        guard-clamped resident value), the last verified current write (a guard cut
-        included) is above zero, and a fresh read shows grid charging permitted.
+        guard-clamped resident value) and within the guard's present allowance, the
+        last verified current write (a guard cut included) is above zero, a fresh
+        read shows grid charging permitted, and SoC allows an increase.
         """
         c = self.coordinator
+        guard = c.guard
+        soc = getattr(c, "soc", None)
+        if guard is None or soc is None or not soc.increases_allowed(inverter.bank_id):
+            return False
         plan = c.writes.plan_windows.get(inverter.id)
         reading = c.native.reading(inverter, "holding_43141")
         battery = c.native.reading(inverter, "input_33132")
@@ -350,6 +356,14 @@ class NativeHolds:
                 or not fresh(battery.read_at, now, EXCLUSION_MAX_AGE_S)):
             return False
         epoch, store_id, accepted_at, face, amps, verified = plan
+        ceiling = clamp_intent(
+            DeviceIntent(inverter.id, inverter.bank_id, reading.registers[0] / 10),
+            allowance_kw=guard.allowance_for(inverter.bank_id),
+            last_requested_a=guard.last_requested_a, topology=guard.topology,
+            limits=guard.limits)
+        if ceiling is None or ceiling.charge_a < reading.registers[0] / 10:
+            # A guard cut that has not landed yet.
+            return False
         return (epoch == expected.epoch and store_id == expected.store_id and verified
                 and amps > 0 and c.writes.written_a.get(inverter.id, 0.0) > 0
                 and timedelta(0) <= now - accepted_at <= WINDOW_PLAN_MAX_AGE
@@ -369,11 +383,13 @@ class NativeHolds:
         if end is None:
             return None
         marker = self.window_released.get(inverter.id)
-        if marker is not None and marker[0] == end:
-            if marker[3]:
-                return None
-            if (marker[1], marker[2]) == (expected.epoch, expected.store_id):
-                return end
+        if marker is not None and now < marker[0] and marker[3]:
+            # Discharge seen: no window release here until that occurrence ends,
+            # even if the resident window has changed meanwhile.
+            return None
+        if (marker is not None and marker[0] == end
+                and (marker[1], marker[2]) == (expected.epoch, expected.store_id)):
+            return end
         return end if self._plan_charge(inverter, expected, now) else None
 
     def _latch_discharge(self, now: datetime, evidence: EvidenceRead) -> None:
@@ -390,7 +406,9 @@ class NativeHolds:
     def _window_release(self, inverter: Inverter, expected: AuthorityState, now: datetime,
                         evidence: EvidenceRead) -> datetime | None:
         self._latch_discharge(now, evidence)
-        return self._window_ok(inverter, expected, now, evidence.overnight)
+        end = self._window_ok(inverter, expected, now, evidence.overnight)
+        # A slow earlier inverter can carry this tick past the end.
+        return end if end is not None and dt_util.utcnow() < end else None
 
     def _backed_end(self, inverter: Inverter, now: datetime, evidence: EvidenceRead,
                     records: Iterable[HoldRecord]) -> datetime | None:
@@ -556,14 +574,26 @@ class NativeHolds:
             return await self._release(inverter, expected, now)
         pending = {h.cause: h.pending_release for h in records}
         owned = any(h.confirmed and h.owned for h in records)
-        released = await self._release(inverter, expected, now, window=True)
+        async def restore_pending() -> list[HoldRecord]:
+            state = c.authority.state
+            left = [] if state is None else [
+                h for h in state.holds if h.device == hold_device(inverter)]
+            if left:
+                # A refused window release never stands in for ordinary clearance.
+                await self._replace(inverter, tuple(h.model_copy(update={
+                    "pending_release": pending.get(h.cause, False)}) for h in left), expected)
+            return left
+
+        try:
+            released = await self._release(inverter, expected, now, window=window_end)
+        except BaseException:
+            await restore_pending()
+            raise
         state = c.authority.state
         left = () if state is None else tuple(
             h for h in state.holds if h.device == hold_device(inverter))
         if not released and left:
-            # A refused window release never stands in for ordinary clearance.
-            await self._replace(inverter, tuple(h.model_copy(update={
-                "pending_release": pending.get(h.cause, False)}) for h in left), expected)
+            await restore_pending()
         if released and owned and not left:
             marker = self.window_released.get(inverter.id)
             self.window_released[inverter.id] = (
@@ -613,7 +643,7 @@ class NativeHolds:
             return success
 
     async def _release(self, inverter: Inverter, expected: AuthorityState, now: datetime,
-                       *, handover: bool = False, window: bool = False) -> bool:
+                       *, handover: bool = False, window: datetime | None = None) -> bool:
         c = self.coordinator
         state = c.authority.state
         if state is None:
@@ -631,14 +661,18 @@ class NativeHolds:
         reason: Literal["switch_unreadable", "schedule_unverified"] | None = None
 
         def window_refusal() -> str | None:
-            """The window-start release is re-judged at each point it would retire the hold."""
-            if not window:
+            """The window-start release is re-judged at each point it would retire the hold.
+
+            It must still be the same occurrence, so its marker and notice are the ones
+            this release earns.
+            """
+            if window is None:
                 return None
             at = max(now, dt_util.utcnow())
             evidence = self.evidence.read(at)
             self._latch_discharge(at, evidence)
             return (None if self._window_ok(inverter, expected, at, evidence.overnight)
-                    is not None else "window_closed")
+                    == window else "window_closed")
 
         async with guard.lock:
             async with c.native.lock:
@@ -648,6 +682,12 @@ class NativeHolds:
                     43007, 1, device_id=inverter.gateway_unit_id)
                 before = decode_power(list(read.registers)) if read.error is None else None
                 if before == "on":
+                    if window is not None:
+                        # This read supersedes an older cached Off, so discharge seen
+                        # next can hold again at once.
+                        c.native.readings.setdefault(inverter.id, {})["holding_43007"] = Reading(
+                            dt_util.utcnow(), tuple(read.registers),
+                            c.native.transport(inverter).connection_epoch)
                     if window_refusal() is not None:
                         return False
                     return await self._replace(inverter, (), expected)

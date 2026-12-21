@@ -210,8 +210,8 @@ class NativeEvidence:
             windows = []
         inverters = list(c.native.inverters.values())
         overnight = bool(inverters) and all(self._overnight(i, now, options) for i in inverters)
-        discharging = any(self._resident_now(i, now)
-                          and self._direction(i, now, options) is False for i in inverters)
+        # Fresh discharge counts even when a window read fails on the same tick.
+        discharging = any(self._direction(i, now, options) is False for i in inverters)
         # Match the shipped start-clock exclusion, only when
         # every inverter has a fresh readable window. Unknown retains the hold.
         windows = [w for w in windows if not all(self._covered(i, w, now) for i in inverters)]

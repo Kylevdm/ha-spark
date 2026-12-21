@@ -32,12 +32,15 @@ the **window-start release**.
   fresh (60 s) resident Slot 1 read covering now and no battery is seen discharging
   (the existing `overnight` evidence).
 - **The plan's charge.** The first release in a window occurrence also needs this
-  inverter's Slot 1 window from the latest apply that carried one: in this epoch,
-  accepted within 40 minutes (the add-on applies every half-hour slot), applied or
-  unchanged with that apply's own Slot 1 read-back (a skipped pass, a malformed or
-  duplicate window doesn't count), asking for more than 0 A, and equal to the
-  fresh resident charge window, whose resident (guard-clamped) current is above
-  zero. This record is kept in memory only. The add-on's summary `plan` block is display-only and is not used.
+  inverter's Slot 1 window from the latest apply that carried one: in this epoch and
+  authority store, accepted within 40 minutes (the add-on applies every half-hour
+  slot), applied or unchanged with that apply's own Slot 1 read-back (a skipped
+  pass, a malformed or duplicate window doesn't count; an apply still running
+  withdraws the last one), asking for more than 0 A, and equal to the fresh
+  resident charge window. The resident current must be above zero and within the
+  guard's present allowance, the last verified current write above zero, a fresh
+  read must show grid charging permitted, and SoC must allow an increase. This
+  record is kept in memory only. The add-on's summary `plan` block is display-only and is not used.
 - **How.** No EV or dispatch hold is wanted on that inverter, so the ordinary
   release runs: guard lock, then bus lock, the write-time refusal check, the Slot 1
   restoration read-back, `pending_release` saved, On only to a readable switch with
@@ -80,7 +83,12 @@ the **window-start release**.
   Off (an unconfirmed record) is never released, as before. When a daytime dated
   purchase comes before the window, the add-on puts that purchase's current in Slot 1
   too (existing behaviour), so a positive resident current doesn't always mean an
-  overnight need.
+  overnight need. The grid-charge permission check uses the polled 33132 frame (at
+  most 60 seconds old), not a newer direct read by another write. Discharge first
+  seen while a switch already reads On keeps the hold, and the Off follows on the
+  next hold tick. A restart in the moment between saving a release's pending mark
+  and the On finishing keeps that mark, as an ordinary release's does (a cancelled
+  task restores it).
 - The release assumes the inverter keeps reporting grid charging permitted
   (33132 bit 5) while it's switched Off. If it doesn't, the plan's apply is refused
   under a hold and the release never fires. The live overnight check confirms this.
