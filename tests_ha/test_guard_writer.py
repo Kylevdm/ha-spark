@@ -754,10 +754,24 @@ async def test_unowned_tightening_keeps_native_cut_epoch_for_reload(
 ) -> None:
     previous = guarded.guard
     assert previous is not None
+    # The cut's heartbeat refresh polls the inverter and can replace the
+    # reported 2 kW reading before the report's second evaluation runs; that
+    # evaluation then has no fresh measurement and leaves the cut at 1.0 kW
+    # instead of tightening it to the written 18.9 A (#979). Give a poll the
+    # same 2 kW frame, as `evaluate_once` does, so either order agrees.
+    native_transport.set_input(33132, (native_transport.input[33132],) + (0,) * 19 + (2000,))
     await cut(guarded, freezer)
+    # Then drive one more evaluation of the same report with nothing in flight.
+    await guarded.hass.async_block_till_done(wait_background_tasks=True)
+    limit_w = previous.limits.connections[0].import_kw * 1000
+    await previous.async_evaluate({"sensor.grid": (limit_w + 1000, datetime.now(UTC))})
+    await guarded.hass.async_block_till_done(wait_background_tasks=True)
     key = previous.topology.connections[0].id
+    bank = previous.topology.banks[0]
+    assert native_transport.holding[43141] == 189
+    written_kw = 18.9 * bank.nominal_voltage_v / bank.one_way_charge_efficiency / 1000
     old = replace(previous.states[key], latched=True, restores_used=7)
-    assert old.cut_kw == 1.0 and old.epoch is not None
+    assert old.cut_kw == pytest.approx(written_kw) and old.epoch is not None
     async with previous.lock:
         previous.states[key] = old
         await previous._save()
