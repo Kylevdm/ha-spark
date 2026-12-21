@@ -124,6 +124,11 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
         self.verified_slot2: dict[str, tuple[int, tuple[int, ...]]] = {}
         self.slot2_dated: frozenset[str] = frozenset()
         self.last_apply: tuple[int, datetime, bool] | None = None
+        # Memory only (#1006): per inverter, the Slot 1 charge window of the latest
+        # apply that carried one: (epoch, accepted_at, (start h, m, end h, m),
+        # requested amps, verified). Each such apply replaces the whole map.
+        self.plan_windows: dict[str, tuple[int, datetime, tuple[int, int, int, int], float,
+                                           bool]] = {}
         # Reloaded records are live only after the startup stage re-verified them
         # against Slot 1; records saved in this session need no such re-read.
         self.reverified: set[str] = set()
@@ -506,6 +511,18 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
         finally:
             self.slot2_dated = frozenset()
         final = [result or IntentResult(outcome="failed") for result in results]
+        windows = [(intent, final[index]) for kind, intent, index in parsed
+                   if isinstance(intent, ChargeWindow)]
+        if windows:
+            plan: dict[str, tuple[int, datetime, tuple[int, int, int, int], float, bool]] = {}
+            for intent, result in windows:
+                (sh, sm), (eh, em) = (map(int, t.split(":")) for t in (intent.start, intent.end))
+                # Two windows for one inverter are ambiguous: neither is the plan's.
+                plan[intent.inverter_id] = (
+                    command.epoch, accepted_at, (sh, sm, eh, em), intent.current_a,
+                    result.outcome in ("applied", "unchanged")
+                    and intent.inverter_id not in plan)
+            self.plan_windows = plan
         charge = [result for kind, result in zip(kinds, final, strict=False)
                   if kind in ("charge_current_limit", "charge_window")]
         if charge:

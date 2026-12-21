@@ -482,8 +482,11 @@ hold needs five distinct, advancing fresh not-charging reports or explicit
 handover to end, while a dispatch hold ends at its last trusted end time.
 A verified charge window with fresh battery-direction evidence showing no
 discharge can prevent a new hold, but cannot clear a confirmed EV hold. A hold
-outranks fallback charging and a flexibility-event export.
-(Decisions: #170, 2026-10-04; #267, 2026-10-12.)
+outranks fallback charging and a flexibility-event export. On an
+integration-owned site in Optimise, the **window-start release** also ends an EV
+or dispatch hold once the resident charge window opens and the plan needs a
+charge in it (ADR-0019).
+(Decisions: #170, 2026-10-04; #267, 2026-10-12; #1006, 2026-12-21.)
 _Avoid_: dispatch hold (when meaning either cause), pause, block
 
 **Fresh protection evidence**:

@@ -1,0 +1,79 @@
+# ADR-0019: A needed overnight charge releases an EV or dispatch hold at the window start
+
+Status: Proposed (#1006, owner rule 2026-12-21; awaiting the owner's review and a live
+overnight check).
+
+## Context
+
+A hold turns the Solis power switch Off so the house battery never feeds the car.
+Until now a hold ended only on fresh clear evidence, a dispatch's last trusted end or
+an explicit owner handover. The overnight exclusion stopped a hold *starting* inside
+the resident Slot 1 charge window while the battery wasn't discharging, but a hold
+that started before the window stayed in force through it.
+
+On 2026-12-20/21 an EV hold began at 22:30 with the car charging. The overnight
+window opened at 23:30 and the plan asked for a charge, but the switch stayed Off
+until the car stopped at 02:00, so the battery missed 2½ hours of the window. Inside
+the resident window with grid charging permitted the battery charges, not
+discharges, so the hold protected nothing there.
+
+Owner rule (2026-12-21): if the plan needs a charge, the battery always charges from
+the start of the overnight window. An EV or dispatch hold that started earlier must
+not block it.
+
+## Decision
+
+On an integration-owned native site the hold loop gains a fourth way a hold ends:
+the **window-start release**.
+
+- **When.** On a hold tick in plain Optimise (no manual session, fallback or
+  transition), in the expected authority, with a writable gateway and no recorded
+  ADR-0015 handover or owed take-back on that inverter, when every inverter has a
+  fresh (60 s) resident Slot 1 read covering now and no battery is seen discharging
+  (the existing `overnight` evidence).
+- **The plan's charge.** The first release in a window occurrence also needs this
+  inverter's Slot 1 window from the latest apply that carried one: in this epoch,
+  accepted within 40 minutes (the add-on applies every half-hour slot), verified,
+  asking for more than 0 A, and equal to the fresh resident charge window, whose
+  resident (guard-clamped) current is above zero. This record is kept in memory
+  only. The add-on's summary `plan` block is display-only and is not used.
+- **How.** No EV or dispatch hold is wanted on that inverter, so the ordinary
+  release runs: guard lock, then bus lock, the write-time refusal check, the Slot 1
+  restoration read-back, `pending_release` saved, On only to a readable switch with
+  read-back. The final recheck before On also re-judges the window condition. The
+  records are removed as in any release, and the owner gets one fixed-text notice.
+  `HoldRecord` is unchanged.
+- **For the rest of that occurrence.** Once released, no new EV or dispatch hold
+  starts on that inverter while the window, mode and `overnight` conditions hold,
+  even if the plan's apply goes stale or the guard cuts the current to 0 A. This
+  stops the switch flapping. A failed fresh re-read (#981, #1024), leaving Optimise
+  or the window ending makes the normal start rules apply again. Seeing the battery
+  discharge inside the window does too, and then no further window release runs in
+  that occurrence. The occurrence marker is memory only, keyed by the window's dated
+  end, so a restart forgets it.
+
+## Relation to ADR-0015 and ADR-0016
+
+- ADR-0015: a recorded handover (live, or with a take-back owed) is left alone. The
+  window release doesn't run on that inverter.
+- ADR-0016: the add-on window rules are unchanged. Add-on windows can still only start
+  or extend a dispatch hold, the backing stays in memory, and an add-on list never
+  ends a hold on the add-on's account. The window release is a separate owner rule
+  that doesn't read the add-on list. Inside the window it also ends a backed dispatch
+  hold, and for the rest of that occurrence a corroborated window doesn't start a new
+  one. Outside the window a backed hold behaves as before.
+
+## Consequences
+
+- CLAUDE.md's hold-end sentence needs a fourth case (proposed wording in the #1006 PR
+  for the owner).
+- Known limits: a released dispatch hold that lived only on its stored trusted end,
+  with stale entity evidence, isn't recreated by a later failed re-read. EV evidence,
+  live entity dispatches and corroborated windows still start a hold. An owner's own
+  Off (an unconfirmed record) is never released, as before. When a daytime dated
+  purchase comes before the window, the add-on puts that purchase's current in Slot 1
+  too (existing behaviour), so a positive resident current doesn't always mean an
+  overnight need.
+- The release assumes the inverter keeps reporting grid charging permitted
+  (33132 bit 5) while it's switched Off. If it doesn't, the plan's apply is refused
+  under a hold and the release never fires. The live overnight check confirms this.

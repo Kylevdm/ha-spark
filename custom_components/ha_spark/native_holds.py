@@ -7,10 +7,16 @@ releases; an explicit removal additionally needs fresh clear evidence.
 A hold handed over to a purchase window (#769) leaves its switch On only while
 that window is live (``native_handover``), and takes it back before any Slot 2
 change; a failed take-back retries every tick behind a repair and a notice.
+
+A needed charge always runs from the overnight window start (#1006, ADR-0019):
+inside a fresh resident Slot 1 window holding this epoch's verified positive-current
+plan, with no battery seen discharging, no EV or dispatch hold is wanted, so the
+ordinary release runs. Discharge seen there after such a release lets the normal
+start rules hold again, and no window release runs again in that occurrence.
 """
 import asyncio
 from collections.abc import Iterable
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Literal
 from uuid import NAMESPACE_URL, uuid5
 
@@ -27,8 +33,10 @@ from .native_hold import (
     RELEASE_BACKOFF_AFTER,
     REPEAT_AFTER,
     advance_ev,
+    fresh,
     hold_device,
     hold_identity_valid,
+    in_window,
     remapped,
 )
 from .native_power import async_write_power_locked, decode_power, polled_power
@@ -43,6 +51,10 @@ if TYPE_CHECKING:
 EXCLUSION_FRAMES = tuple(f for f in FRAMES if f.key in ("holding_43141", "input_33132"))
 # The resident window's own freshness limit in native_evidence._window.
 EXCLUSION_MAX_AGE_S = 60
+# The add-on applies its plan every half-hour slot; an older apply is not "the current plan".
+WINDOW_PLAN_MAX_AGE = timedelta(minutes=40)
+WINDOW_RELEASE_MESSAGE = ("A protection hold was released so the planned overnight "
+                          "charge can run.")
 
 
 class NativeHolds:
@@ -56,6 +68,10 @@ class NativeHolds:
         # inverter. While it runs, the entity's empty list cannot release the
         # dispatch hold; a restart forgets it and the entity decides again.
         self.addon_backed: dict[str, datetime] = {}
+        # Memory only (#1006): per inverter, the resident window occurrence (its end)
+        # in which a window-start release ran, and whether the battery was then seen
+        # discharging in it. A restart forgets it.
+        self.window_released: dict[str, tuple[datetime, bool, bool]] = {}
 
     def topology(self) -> Topology | None:
         topology = validate_topology(self.coordinator.entry.options.get("topology"))
@@ -256,9 +272,11 @@ class NativeHolds:
                     success = False
                     continue
                 try:
-                    verified = await self._reconcile(inverter, state, now, evidence)
+                    window_end = self._window_release(inverter, state, now, evidence)
+                    verified = await self._reconcile(inverter, state, now, evidence,
+                                                     window_end=window_end)
                     current = c.authority.state
-                    needed = (evidence.charging is True
+                    needed = window_end is None and (evidence.charging is True
                         or any(w.start <= now < w.end for w in evidence.dispatches)
                         or current is not None and any(
                             h.device == hold_device(inverter) and h.owned and h.confirmed
@@ -275,6 +293,78 @@ class NativeHolds:
                                              "A protection hold could not be applied.")
                     success = False
             return success
+
+    def _window_end(self, inverter: Inverter, expected: AuthorityState,
+                    now: datetime) -> datetime | None:
+        """The dated end of the fresh resident Slot 1 charge window covering now, else None.
+
+        Only in plain Optimise (no manual session, fallback or transition) in the
+        expected authority, with integration authority, a writable gateway and no
+        recorded handover or owed take-back on this inverter.
+        """
+        c = self.coordinator
+        state = c.authority.state
+        zone = c.control.household_zone()
+        if (state is None or zone is None or state.epoch != expected.epoch
+                or state.store_id != expected.store_id
+                or state.committed_mode != "optimise" or state.manual_session is not None
+                or state.fallback.active or state.transition is not None
+                or not c.control.owned() or c.native.write_reason(inverter) is not None
+                or inverter.id in c.writes.handovers or inverter.id in c.writes.off_owed):
+            return None
+        resident = self.evidence.window(inverter, now)
+        local = now.astimezone(zone)
+        if resident is None or not in_window(local.time(), *resident):
+            return None
+        end = datetime.combine(local.date(), resident[1], tzinfo=zone)
+        if end <= local:
+            end += timedelta(days=1)
+        return end
+
+    def _plan_charge(self, inverter: Inverter, expected: AuthorityState, now: datetime) -> bool:
+        """This epoch's latest plan window for this inverter is resident with a charge.
+
+        Its apply was accepted within WINDOW_PLAN_MAX_AGE and verified, asked for
+        more than 0 A, and a fresh Slot 1 read shows the same charge window with a
+        current above zero (the guard-clamped resident value).
+        """
+        c = self.coordinator
+        plan = c.writes.plan_windows.get(inverter.id)
+        reading = c.native.reading(inverter, "holding_43141")
+        if (plan is None or reading is None or reading.registers is None
+                or len(reading.registers) < 6
+                or not fresh(reading.read_at, now, EXCLUSION_MAX_AGE_S)):
+            return False
+        epoch, accepted_at, face, amps, verified = plan
+        return (epoch == expected.epoch and verified and amps > 0
+                and timedelta(0) <= now - accepted_at <= WINDOW_PLAN_MAX_AGE
+                and tuple(reading.registers[2:6]) == face and reading.registers[0] > 0)
+
+    def _window_ok(self, inverter: Inverter, expected: AuthorityState, now: datetime,
+                   overnight: bool) -> datetime | None:
+        """The window end while no EV or dispatch hold is wanted on this inverter (#1006).
+
+        Needs ``overnight`` (every inverter's fresh window covers now, no battery seen
+        discharging). The first release in a window occurrence also needs the plan's
+        charge; after it the release holds for that occurrence without it, until
+        discharge is seen there, which ends window releases for that occurrence.
+        """
+        end = self._window_end(inverter, expected, now) if overnight else None
+        if end is None:
+            return None
+        marker = self.window_released.get(inverter.id)
+        if marker is not None and marker[0] == end:
+            return None if marker[1] else end
+        return end if self._plan_charge(inverter, expected, now) else None
+
+    def _window_release(self, inverter: Inverter, expected: AuthorityState, now: datetime,
+                        evidence: EvidenceRead) -> datetime | None:
+        marker = self.window_released.get(inverter.id)
+        if marker is not None and now >= marker[0]:
+            del self.window_released[inverter.id]
+        elif marker is not None and evidence.discharging:
+            self.window_released[inverter.id] = (marker[0], True, marker[2])
+        return self._window_ok(inverter, expected, now, evidence.overnight)
 
     def _backed_end(self, inverter: Inverter, now: datetime, evidence: EvidenceRead,
                     records: Iterable[HoldRecord]) -> datetime | None:
@@ -297,7 +387,7 @@ class NativeHolds:
         return backed
 
     async def _reconcile(self, inverter: Inverter, expected: AuthorityState, now: datetime,
-                         evidence: EvidenceRead) -> bool:
+                         evidence: EvidenceRead, *, window_end: datetime | None = None) -> bool:
         # Read each pass from one shared evidence observation, not one per inverter.
         c = self.coordinator
         state = c.authority.state
@@ -354,7 +444,8 @@ class NativeHolds:
         active = any(h.owned and not h.pending_release and (
             h.confirmed or h.cause == "dispatch" and h.trusted_end is not None
             and now < h.trusted_end) for h in records)
-        wanted = ev_wanted or dispatch_end is not None or active
+        # A needed charge in the resident window outranks every EV or dispatch cause (#1006).
+        wanted = window_end is None and (ev_wanted or dispatch_end is not None or active)
         if wanted:
             self.backoff.pop(inverter.id, None)
             mismatch = False
@@ -435,7 +526,24 @@ class NativeHolds:
         # No hold wanted: a handover ends with the ordinary release.
         if inverter.id in c.writes.handovers:
             self._drop_handover(inverter)
-        return await self._release(inverter, expected, now)
+        if window_end is None:
+            return await self._release(inverter, expected, now)
+        held = bool(records)
+        released = await self._release(inverter, expected, now, window=True)
+        if released:
+            # (occurrence end, discharge seen, owner told)
+            marker = self.window_released.get(inverter.id)
+            if marker is None or marker[0] != window_end:
+                marker = (window_end, False, False)
+            if held and not marker[2]:
+                marker = (marker[0], marker[1], True)
+                notify_target.async_notice(
+                    c.hass, c.entry, notification_id=(
+                        "ha_spark_hold_" + str(uuid5(NAMESPACE_URL,
+                                                     f"{c.entry.entry_id}:window:{inverter.id}"))),
+                    title="ha-spark protection", message=WINDOW_RELEASE_MESSAGE)
+            self.window_released[inverter.id] = marker
+        return released
 
     async def async_release(self, now: datetime, *, removal: bool = False) -> bool:
         async with self.coordinator.control.lock:
@@ -471,7 +579,7 @@ class NativeHolds:
             return success
 
     async def _release(self, inverter: Inverter, expected: AuthorityState, now: datetime,
-                       *, handover: bool = False) -> bool:
+                       *, handover: bool = False, window: bool = False) -> bool:
         c = self.coordinator
         state = c.authority.state
         if state is None:
@@ -507,9 +615,17 @@ class NativeHolds:
                     if not await self._replace(inverter, tuple(h.model_copy(update={
                             "pending_release": True}) for h in records), expected):
                         return False
+                    def recheck() -> str | None:
+                        reason = self._refusal(inverter, expected, release=True)
+                        at = max(now, dt_util.utcnow())
+                        if reason is None and window and self._window_ok(
+                                inverter, expected, at, self.evidence.read(at).overnight) is None:
+                            # The window-start release is re-judged at the write.
+                            return "window_closed"
+                        return reason
+
                     result = await async_write_power_locked(
-                        c.native, inverter, "on", recheck=lambda:
-                        self._refusal(inverter, expected, release=True))
+                        c.native, inverter, "on", recheck=recheck)
                     mismatch = result.mismatch
                     if result.outcome in ("applied", "unchanged"):
                         saved = await self._replace(inverter, (), expected)

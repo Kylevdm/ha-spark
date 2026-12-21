@@ -1403,6 +1403,15 @@ an EV hold even without a dispatch; eco+ Diverting does not. A verified charge w
 battery evidence showing no discharge can prevent a new EV hold, but cannot clear a confirmed
 one. A hold outranks fallback and export.
 
+On an integration-owned site in Optimise, a needed overnight charge always runs from the start of
+the window. Inside the inverter's resident charge window, while no battery is seen discharging and
+the plan's latest verified window for that inverter asks for a charge (an apply in the last 40
+minutes), an EV or dispatch hold that started earlier is released through the ordinary release,
+and the integration sends **ha-spark protection** once. For the rest of that window no new EV or
+dispatch hold starts unless the battery is seen discharging, a fresh window read fails, or the site
+leaves Optimise; once discharge is seen there, holds work as usual until the window ends. A live
+dispatch handover is left alone.
+
 An EV hold survives stale evidence and restart. It needs five distinct, strictly advancing fresh
 **own** reports of not charging to clear, or an explicit owner handover. Stale or backwards
 reports reset clearance; equal times or sibling liveness cannot advance it. A dispatch hold
