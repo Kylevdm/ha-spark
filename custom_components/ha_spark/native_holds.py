@@ -356,11 +356,28 @@ class NativeHolds:
                 or not fresh(battery.read_at, now, EXCLUSION_MAX_AGE_S)):
             return False
         epoch, store_id, accepted_at, face, amps, verified = plan
+        # The guard's own allocation: recorded requests, else resident currents, for
+        # every inverter on this connection (a peer with neither is unknown).
+        requests = {**{inverter.id: reading.registers[0] / 10}, **guard.last_requested_a}
+        bank = next((b for b in guard.topology.banks if b.id == inverter.bank_id), None)
+        if bank is None:
+            return False
+        for peer in guard.topology.inverters:
+            peer_bank = next((b for b in guard.topology.banks if b.id == peer.bank_id), None)
+            if (peer.id in requests or peer_bank is None
+                    or peer_bank.connection_id != bank.connection_id):
+                continue
+            peer_native = c.native.inverters.get(peer.id)
+            resident = (None if peer_native is None
+                        else c.native.reading(peer_native, "holding_43141"))
+            if (resident is None or resident.registers is None or not resident.registers
+                    or not fresh(resident.read_at, now, EXCLUSION_MAX_AGE_S)):
+                return False
+            requests[peer.id] = resident.registers[0] / 10
         ceiling = clamp_intent(
             DeviceIntent(inverter.id, inverter.bank_id, reading.registers[0] / 10),
             allowance_kw=guard.allowance_for(inverter.bank_id),
-            last_requested_a=guard.last_requested_a, topology=guard.topology,
-            limits=guard.limits)
+            last_requested_a=requests, topology=guard.topology, limits=guard.limits)
         if ceiling is None or ceiling.charge_a < reading.registers[0] / 10:
             # A guard cut that has not landed yet.
             return False
