@@ -10,10 +10,12 @@ fake-server / monkeypatch pattern as ``tests/test_onboarding.py`` and
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from websockets.asyncio.server import ServerConnection, serve
 
 from ha_spark.config import Settings
 from ha_spark.energy import derived_base_load
@@ -985,6 +987,42 @@ async def test_rerive_trailing_window_failure_does_not_propagate(
             statistic_id=BACKFILL_STATISTIC_ID,
             statistic_name=BACKFILL_NAME,
         )
+
+
+async def test_rolling_refresh_logs_command_and_code_without_ha_error_text(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from ha_spark.energy.scheduler import _run_derived_rerive
+
+    canary = "CANARY_RAW_HA_RECORDER_TEXT"
+    seen: list[dict[str, Any]] = []
+
+    async def handler(ws: ServerConnection) -> None:
+        await ws.send(json.dumps({"type": "auth_required"}))
+        await ws.recv()
+        await ws.send(json.dumps({"type": "auth_ok", "ha_version": "2026.5.4"}))
+        request = json.loads(await ws.recv())
+        seen.append(request)
+        await ws.send(json.dumps({
+            "id": request["id"],
+            "type": "result",
+            "success": False,
+            "error": {"code": "invalid_format", "message": canary},
+        }))
+
+    async with serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        settings = Settings(
+            ha_url=f"http://127.0.0.1:{port}",
+            ha_token="tok",
+            derive_grid_import_entity="sensor.grid",
+        )
+        with caplog.at_level("ERROR"):
+            assert await asyncio.wait_for(_run_derived_rerive(settings), 2) is None
+    assert seen  # the failure came from the recorder reply, not a local setup error
+    assert "recorder/statistics_during_period" in caplog.text
+    assert "code=invalid_format" in caplog.text
+    assert canary not in caplog.text
 
 
 # --- DeriveResult shape (helps catch accidental field renames) ---

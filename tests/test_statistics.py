@@ -117,11 +117,15 @@ async def test_import_statistics_sends_metadata_and_stats() -> None:
 async def test_import_statistics_raises_on_failure() -> None:
     requests: list[dict[str, Any]] = []
     handler = _handler(
-        lambda req: {"success": False, "error": {"message": "bad stats"}}, requests
+        lambda req: {
+            "success": False,
+            "error": {"code": "invalid_format", "message": "bad stats"},
+        },
+        requests,
     )
     async with serve(handler, "127.0.0.1", 0) as server:
         port = server.sockets[0].getsockname()[1]
-        with pytest.raises(RuntimeError, match="bad stats"):
+        with pytest.raises(RuntimeError) as excinfo:
             await import_statistics(
                 f"ws://127.0.0.1:{port}",
                 "tok",
@@ -130,3 +134,41 @@ async def test_import_statistics_raises_on_failure() -> None:
                 unit_of_measurement="kWh",
                 stats=[],
             )
+    message = str(excinfo.value)
+    assert "recorder/import_statistics" in message
+    assert "code=invalid_format" in message
+    assert "bad stats" not in message
+
+
+_MISSING = object()
+
+
+@pytest.mark.parametrize(("error", "expected"), [
+    ({"code": "invalid_format", "message": "CANARY ha text"}, "invalid_format"),
+    ({"code": "a" * 64, "message": "CANARY ha text"}, "a" * 64),
+    ({"code": "a" * 65, "message": "CANARY ha text"}, "unknown"),
+    ({"code": "CANARY", "message": "CANARY ha text"}, "unknown"),
+    ({"code": 7, "message": "CANARY ha text"}, "unknown"),
+    ({"message": "CANARY ha text"}, "unknown"),
+    ("CANARY ha text", "unknown"),
+    (None, "unknown"),
+    (_MISSING, "unknown"),
+])
+async def test_statistics_command_failure_uses_only_a_short_code(
+    error: object, expected: str,
+) -> None:
+    requests: list[dict[str, Any]] = []
+
+    def respond(req: dict[str, Any]) -> dict[str, Any]:
+        if error is _MISSING:
+            return {"success": False}
+        return {"success": False, "error": error}
+
+    handler = _handler(respond, requests)
+    async with serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        with pytest.raises(RuntimeError) as excinfo:
+            await list_statistic_ids(f"ws://127.0.0.1:{port}", "tok")
+    message = str(excinfo.value)
+    assert message == f"recorder/list_statistic_ids failed (code={expected})"
+    assert "CANARY" not in message
