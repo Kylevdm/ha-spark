@@ -156,6 +156,34 @@ async def test_repair_confirms_only_observe_without_other_writes(
     assert not await store.async_confirm_observe()
 
 
+async def test_unknown_fixable_issue_aborts_without_authority_confirm(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker,
+) -> None:
+    """A fixable id the factory cannot classify aborts, never confirms Observe."""
+    aioclient_mock.post(URL, exc=aiohttp.ClientError())
+    entry = await setup(hass)
+    store = entry.runtime_data.authority
+    assert await store.async_initialise()
+    await hass.async_add_executor_job(Path(store.marker.path).unlink)
+    await store.async_load()
+    assert store.status == "unknown" and store.state is None
+    ir.async_create_issue(
+        hass, DOMAIN, "future_issue_x", is_fixable=True, severity=ir.IssueSeverity.WARNING,
+        translation_key="future_issue", data={"entry_id": entry.entry_id},
+    )
+    assert await async_setup_component(hass, "repairs", {})
+    manager = hass.data["repairs"]["flow_manager"]
+    requests = len(aioclient_mock.mock_calls)
+    with patch.object(store, "async_confirm_observe", new=AsyncMock()) as confirm:
+        result = await manager.async_init(DOMAIN, context={"issue_id": "future_issue_x"})
+        if result["type"] is FlowResultType.FORM:  # A wrong fallthrough would show a form.
+            result = await manager.async_configure(result["flow_id"], {})
+        confirm.assert_not_called()
+    assert result["type"] is FlowResultType.ABORT and result["reason"] == "unknown_issue"
+    assert len(aioclient_mock.mock_calls) == requests
+    assert store.status == "unknown" and store.state is None
+
+
 async def test_local_entities_survive_addon_loss_and_hide_unknown_state(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker,
 ) -> None:
