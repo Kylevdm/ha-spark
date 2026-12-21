@@ -24,7 +24,10 @@ The order is:
    bump and the folded changelog together.
 2. Tag it `vX.Y.Z`.
 3. Push the branch and the tag.
-4. Merge to `master`.
+4. Merge to `master`. The CI job `release-tag` (`scripts/check-release-tag.sh`)
+   fails a PR that changes the `config.yaml` `version` until `vX.Y.Z` is pushed
+   at a commit in the PR whose `config.yaml` has that version. Re-run it once the
+   tag is pushed. PRs that leave the version alone pass it.
 5. Publish the GitHub Release for `vX.Y.Z` (a pre-release for release
    candidates). HACS reads Releases, not tags, and publishing last keeps HACS
    from offering an integration before its add-on is in the store.
