@@ -39,6 +39,7 @@ from ha_spark.energy.slot_measurements import (
     day_bounds,
     measurement_series,
     slot_start,
+    sun_down,
 )
 from ha_spark.energy.tariff import HAPPY_HOUR_ALLOWANCE_KWH, HAPPY_HOUR_MARGIN, _slot_overlap
 from ha_spark.ha.rest import HomeAssistantRest
@@ -75,6 +76,11 @@ class ComponentFlow(BaseModel):
     kwh: float | None = Field(default=None, ge=0)
     provenance: Provenance = "absent"
     reason: str | None = None
+
+
+def _inferred(flow: ComponentFlow) -> bool:
+    """A sun_down zero is an inference, never a measurement."""
+    return flow.reason == "sun_down"
 
 
 class RateEvidence(BaseModel):
@@ -305,8 +311,14 @@ async def _merge_slot(
     row = LedgerSlot.model_validate_json(existing[0]) if existing else LedgerSlot(
         slot_start=start, components=missing, exclusions=("no_rate_capture",),
     )
-    updates = {name: flow for name, flow in changes.items()
-               if row.components[name].provenance in replace}
+    # An inferred sun_down zero is not a measurement: a real value (a boundary,
+    # a measured statistics_fill including a measured zero, or a distributed
+    # share) replaces it, while a sun_down change replaces only a gap.
+    updates = {
+        name: flow for name, flow in changes.items()
+        if row.components[name].provenance in replace
+        or (_inferred(row.components[name]) and not _inferred(flow))
+    }
     if not updates:
         return
     components = row.components | updates
@@ -349,6 +361,45 @@ def _valid_interval(row: object, field: str, invert: bool) -> bool:
     except (TypeError, ValueError):
         return False
     return math.isfinite(number) and (-number if invert else number) >= 0
+
+
+def _is_zero_interval(row: dict[str, object], field: str) -> bool:
+    value = row.get(field)
+    if isinstance(value, bool):
+        return False
+    try:
+        number = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return False
+    return math.isfinite(number) and number == 0
+
+
+def _coordinate(value: object) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+async def _site_location(settings: Settings) -> tuple[float, float] | None:
+    # The explicit settings win; HA's configured location fills whichever is unset.
+    lat, lon = settings.latitude, settings.longitude
+    if lat is None or lon is None:
+        try:
+            async with HomeAssistantRest(
+                settings.ha_rest_url, settings.auth_token, timeout=settings.ha_timeout,
+            ) as rest:
+                config = await rest.get_config()
+            lat = lat if lat is not None else _coordinate(config.get("latitude"))
+            lon = lon if lon is not None else _coordinate(config.get("longitude"))
+        except Exception:  # noqa: BLE001 - a missing location only means no zero fills
+            return None
+    if lat is None or lon is None:
+        return None
+    return lat, lon
 
 
 class EnergyLedger:
@@ -450,12 +501,14 @@ class EnergyLedger:
                         (at.isoformat(),),
                     ) as cursor:
                         stored = await cursor.fetchone()
-                    kwh_stored = (LedgerSlot.model_validate_json(stored[0]).components[name].kwh
-                                  if stored is not None else None)
-                    if kwh_stored is None:
+                    flow = (LedgerSlot.model_validate_json(stored[0]).components[name]
+                            if stored is not None else None)
+                    # An inferred sun_down zero consumed none of the delta: it
+                    # counts as unfilled, so its slot takes a distributed share.
+                    if flow is None or flow.kwh is None or _inferred(flow):
                         unfilled.append(at)
                     else:
-                        filled += kwh_stored
+                        filled += flow.kwh
                     at += HALF_HOUR
                 remainder = delta - filled
                 if remainder < 0 and not math.isclose(delta, filled):
@@ -691,6 +744,9 @@ class EnergyLedger:
         tz = load_timezone(settings.timezone)
         fills: dict[datetime, dict[str, ComponentFlow]] = {}
         rejected_any = False
+        solar_measured = False
+        # Half-hours where a solar five-minute row is present but not a zero.
+        solar_dirty: set[datetime] = set()
         for name, spec in configured.items():
             entity = spec.entity_id.strip()
             meta = next((m for m in metas if isinstance(m, dict) and
@@ -743,12 +799,36 @@ class EnergyLedger:
                     fills.setdefault(instant, {})[name] = ComponentFlow(
                         kwh=measured.kwh, provenance="statistics_fill",
                     )
+                    if name == "solar_generation":
+                        solar_measured = True
+            if name == "solar_generation":
+                for row in fine:
+                    if not isinstance(row, dict) or _is_zero_interval(row, field):
+                        continue
+                    try:
+                        tick = datetime.fromtimestamp(float(row["start"]) / 1000, UTC)
+                    except (KeyError, TypeError, ValueError, OverflowError, OSError):
+                        continue
+                    solar_dirty.add(slot_start(tick.astimezone(tz)))
             for instant in rejected_slots:
                 if start <= instant < end:
                     rejected_any = True
                     fills.setdefault(instant, {})[name] = ComponentFlow(reason="rejected")
         if rejected_any:
             log.warning("Energy ledger rejected an implausible interval")
+        if solar_measured and "solar_generation" in configured:
+            # A dead or disabled sensor never reports in the day, so only a sensor that
+            # did report today can have its dark half-hours read as zero.
+            slots = [start + n * HALF_HOUR for n in range((end - start) // HALF_HOUR)]
+            gaps = [slot for slot in slots
+                    if "solar_generation" not in fills.get(slot, {}) and slot not in solar_dirty]
+            location = await _site_location(settings) if gaps else None
+            if location is not None:
+                for slot in gaps:
+                    if sun_down(slot, *location):
+                        fills.setdefault(slot, {})["solar_generation"] = ComponentFlow(
+                            kwh=0.0, provenance="statistics_fill", reason="sun_down",
+                        )
         if not fills:
             return
         missing = {name: ComponentFlow(reason="missed_boundary" if name in configured
@@ -765,9 +845,10 @@ class EnergyLedger:
             partial = await _partly_filled_runs(db, start, end, fills)
             for instant, changes in fills.items():
                 # A distributed run's shares sum to its counter delta: replace them
-                # all or none, so a partial fill never double counts the gap.
+                # all or none, so a partial fill never double counts the gap. An
+                # inferred zero only ever fills a gap, whatever the run looks like.
                 keep = {name: flow for name, flow in changes.items()
-                        if (name, instant) in partial}
+                        if (name, instant) in partial or _inferred(flow)}
                 full = {name: flow for name, flow in changes.items() if name not in keep}
                 if full:
                     await _merge_slot(db, instant, full, ("absent", "distributed"), missing)
@@ -781,13 +862,14 @@ async def _partly_filled_runs(
     fills: dict[datetime, dict[str, ComponentFlow]],
 ) -> set[tuple[str, datetime]]:
     """(component, slot) pairs in a multi-slot reading gap the fill does not wholly cover."""
-    # A rejected half-hour is a gap, not a measurement: only a passing fill
+    # A rejected half-hour is a gap, not a measurement, and an inferred
+    # sun_down zero is no more measured than a forecast: only a passing fill
     # counts as covering a distributed run.
     covering = {
         (name, instant)
         for instant, changes in fills.items()
         for name, flow in changes.items()
-        if flow.provenance == "statistics_fill"
+        if flow.provenance == "statistics_fill" and not _inferred(flow)
     }
     partial: set[tuple[str, datetime]] = set()
     for name in {name for changes in fills.values() for name in changes}:

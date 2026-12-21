@@ -1,14 +1,16 @@
 """Reconcile boundary gaps through fake HA counters and recorder statistics."""
 
 import asyncio
-from datetime import timedelta
+from datetime import UTC, timedelta
 
+import aiosqlite
 import pytest
 import respx
 
 from ha_spark.energy import energy_ledger
 from ha_spark.energy.energy_ledger import EnergyLedger, RateEvidence
 from ha_spark.energy.readiness_measurements import REQUIRED
+from ha_spark.energy.stats import compute_stats
 from tests.test_energy_ledger import CLOSE, HALF_HOUR, counter, settings_for
 from tests.test_readiness_ledger import START
 
@@ -418,3 +420,263 @@ async def test_a_gap_closing_after_a_fill_spreads_only_the_unfilled_energy(
             second.components["grid_import"].provenance) == (1.5, "statistics_fill")
     flow = last.components["grid_import"]
     assert (flow.kwh, flow.provenance, flow.reason) == third_flow
+
+
+NOON = START + timedelta(hours=12)
+ONE = START + timedelta(hours=1)
+SITE = {"latitude": 51.5, "longitude": 0.0}
+UNITS = {"sensor.grid_import": "kWh", "sensor.solar": "kWh"}
+RATES_ROW = RateEvidence(import_rate=0.2, export_rate=0.05, revision_id="A")
+
+
+def solar_settings(tmp_path, **kwargs):
+    return settings_for(tmp_path, timezone="UTC", derive_solar_generation_entity="sensor.solar",
+                        **{**SITE, **kwargs})
+
+
+async def close_midnight_slot(tmp_path, monkeypatch, fill_settings, rows, *, boundary=None):
+    """Boundary at 00:30 (grid only unless given) plus fills read from `rows`."""
+    boundary_settings = boundary or settings_for(tmp_path, timezone="UTC")
+    ledger = EnergyLedger(boundary_settings.db_path)
+    counter("sensor.grid_import", ("10", START), ("13", CLOSE))
+    for at in (START, CLOSE):
+        await ledger.record_boundary(boundary_settings, at, RATES_ROW)
+    fake_recorder(monkeypatch, UNITS, lambda entity, start: rows.get(entity, [])
+                  if start == START else [])
+    await energy_ledger.fill_closed_days(fill_settings, SETTLED)
+    return {row.slot_start: row for row in await ledger.slots(START, END)}
+
+
+def day_rows(solar, grid=None):
+    rows = {"sensor.solar": solar}
+    if grid is not None:
+        rows["sensor.grid_import"] = grid
+    return rows
+
+
+@respx.mock
+async def test_night_gap_becomes_sun_down_zero_when_solar_reported_by_day(tmp_path, monkeypatch):
+    rows = day_rows(five_minutes(NOON, change="0.1"))
+    by_slot = await close_midnight_slot(tmp_path, monkeypatch, solar_settings(tmp_path), rows)
+    night = by_slot[START]
+    solar = night.components["solar_generation"]
+    assert (solar.kwh, solar.provenance, solar.reason) == (0.0, "statistics_fill", "sun_down")
+    assert night.house_load_kwh == night.base_load_kwh == 3
+    assert (night.import_rate, night.export_rate, night.revision_id) == (0.2, 0.05, "A")
+    assert by_slot[NOON].components["solar_generation"].kwh == pytest.approx(0.6)
+
+
+@respx.mock
+async def test_daylight_gap_stays_absent(tmp_path, monkeypatch):
+    morning = five_minutes(START + timedelta(hours=9), change="0.1")
+    by_slot = await close_midnight_slot(tmp_path, monkeypatch, solar_settings(tmp_path),
+                                        day_rows(morning))
+    assert by_slot[START + timedelta(hours=9)].components["solar_generation"].kwh == (
+        pytest.approx(0.6))
+    noon = by_slot.get(NOON)
+    assert noon is None or noon.components["solar_generation"].kwh is None
+
+
+@respx.mock
+async def test_no_measured_solar_that_day_means_no_zeros(tmp_path, monkeypatch):
+    by_slot = await close_midnight_slot(tmp_path, monkeypatch, solar_settings(tmp_path),
+                                        day_rows([]))
+    solar = by_slot[START].components["solar_generation"]
+    assert (solar.kwh, solar.reason) != (0.0, "sun_down")
+    assert solar.kwh is None
+
+
+@respx.mock
+async def test_missing_location_means_no_zeros_but_other_components_fill(tmp_path, monkeypatch):
+    respx.get("http://ha.test/api/config").respond(500)
+    settings = solar_settings(tmp_path, latitude=None, longitude=None)
+    grid = five_minutes(NOON, change="0.2")
+    by_slot = await close_midnight_slot(tmp_path, monkeypatch, settings,
+                                        day_rows(five_minutes(NOON, change="0.1"), grid))
+    assert by_slot[START].components["solar_generation"].reason != "sun_down"
+    assert by_slot[START].components["solar_generation"].kwh is None
+    assert by_slot[NOON].components["grid_import"].kwh == pytest.approx(1.2)
+    assert by_slot[NOON].components["grid_import"].provenance == "statistics_fill"
+
+
+@respx.mock
+async def test_location_falls_back_to_ha_config(tmp_path, monkeypatch):
+    respx.get("http://ha.test/api/config").respond(json={"latitude": 51.5, "longitude": 0.0})
+    settings = solar_settings(tmp_path, latitude=None, longitude=None)
+    by_slot = await close_midnight_slot(tmp_path, monkeypatch, settings,
+                                        day_rows(five_minutes(NOON, change="0.1")))
+    solar = by_slot[START].components["solar_generation"]
+    assert (solar.kwh, solar.reason) == (0.0, "sun_down")
+
+
+@pytest.mark.parametrize("bad", ["0.1", "-0.1", "nan", None])
+@respx.mock
+async def test_non_zero_or_invalid_raw_row_blocks_the_dark_zero(tmp_path, monkeypatch, bad):
+    dark = five_minutes(START, change="0")
+    dark[3]["change"] = bad
+    by_slot = await close_midnight_slot(tmp_path, monkeypatch, solar_settings(tmp_path),
+                                        day_rows(dark + five_minutes(NOON, change="0.1")))
+    solar = by_slot[START].components["solar_generation"]
+    assert solar.reason != "sun_down"
+    assert solar.kwh != 0  # a real reading (0.1) or nothing, never a dark zero
+
+
+@respx.mock
+async def test_boundary_solar_is_never_overwritten_by_a_dark_zero(tmp_path, monkeypatch):
+    settings = solar_settings(tmp_path)
+    counter("sensor.solar", ("10", START), ("10.3", CLOSE))
+    by_slot = await close_midnight_slot(tmp_path, monkeypatch, settings,
+                                        day_rows(five_minutes(NOON, change="0.1")),
+                                        boundary=settings)
+    solar = by_slot[START].components["solar_generation"]
+    assert (solar.kwh, solar.provenance) == (pytest.approx(0.3), "boundary")
+
+
+async def dark_delta_ledger(tmp_path):
+    """A 0.6 kWh solar counter delta over 00:00-01:00, the 00:30 boundary missing.
+
+    Both dark half-hours hold a distributed share before any day close, and
+    the shares sum to the captured counter delta.
+    """
+    settings = solar_settings(tmp_path)
+    ledger = EnergyLedger(settings.db_path)
+    counter("sensor.solar", ("10", START), ("10.6", ONE))
+    counter("sensor.grid_import", ("10", START), ("13", ONE))
+    for at in (START, ONE):
+        await ledger.record_boundary(settings, at, RATES_ROW)
+    first, second = await ledger.slots(START, ONE)
+    for row in (first, second):
+        solar = row.components["solar_generation"]
+        assert (solar.kwh, solar.provenance, solar.reason) == (pytest.approx(0.3),
+                                                               "distributed", None)
+    assert (first.components["solar_generation"].kwh
+            + second.components["solar_generation"].kwh) == pytest.approx(0.6)
+    return settings, ledger
+
+
+@respx.mock
+async def test_dark_zero_cannot_replace_a_distributed_solar_delta(tmp_path, monkeypatch):
+    # Day close has only a midday measurement: the dark zeros are inferences,
+    # so they never count as covering the 00:00-01:00 run and both shares (and
+    # the day total) keep the captured 0.6 kWh delta.
+    settings, ledger = await dark_delta_ledger(tmp_path)
+    rows = day_rows(five_minutes(NOON, change="0.1"))
+    fake_recorder(monkeypatch, UNITS, lambda entity, start: rows.get(entity, [])
+                  if start == START else [])
+    await energy_ledger.fill_closed_days(settings, SETTLED)
+    slots = await ledger.slots(START, END)
+    first, second = slots[0], slots[1]
+    for row in (first, second):
+        solar = row.components["solar_generation"]
+        assert (solar.kwh, solar.provenance, solar.reason) == (pytest.approx(0.3),
+                                                               "distributed", None)
+    stats = compute_stats(slots, START, END, UTC)
+    assert stats.totals.components_kwh["solar_generation"] == pytest.approx(0.6 + 0.6)
+
+
+@respx.mock
+async def test_one_measured_share_replaces_neither_share_of_the_run(tmp_path, monkeypatch):
+    # A measured half-hour for 00:00 alone does not wholly cover the run: the
+    # all-or-none rule keeps both distributed shares rather than mixing one
+    # fill with one share, and the inferred zero replaces nothing.
+    settings, ledger = await dark_delta_ledger(tmp_path)
+    rows = day_rows(five_minutes(START, change="0.2"))
+    fake_recorder(monkeypatch, UNITS, lambda entity, start: rows.get(entity, [])
+                  if start == START else [])
+    await energy_ledger.fill_closed_days(settings, SETTLED)
+    first, second = await ledger.slots(START, ONE)
+    for row in (first, second):
+        solar = row.components["solar_generation"]
+        assert (solar.kwh, solar.provenance, solar.reason) == (pytest.approx(0.3),
+                                                               "distributed", None)
+
+
+@respx.mock
+async def test_two_measured_shares_replace_the_whole_run(tmp_path, monkeypatch):
+    # Measured half-hours for both slots cover the run, and a measured zero
+    # (change "0") is as much a measurement as any other value.
+    settings, ledger = await dark_delta_ledger(tmp_path)
+    rows = day_rows(five_minutes(START, change="0.2") + five_minutes(CLOSE, change="0"))
+    fake_recorder(monkeypatch, UNITS, lambda entity, start: rows.get(entity, [])
+                  if start == START else [])
+    await energy_ledger.fill_closed_days(settings, SETTLED)
+    first, second = await ledger.slots(START, ONE)
+    solar = first.components["solar_generation"]
+    assert (solar.kwh, solar.provenance, solar.reason) == (pytest.approx(1.2),
+                                                           "statistics_fill", None)
+    solar = second.components["solar_generation"]
+    assert (solar.kwh, solar.provenance, solar.reason) == (0.0, "statistics_fill", None)
+
+
+@respx.mock
+async def test_a_later_measured_fill_replaces_a_stored_dark_zero(tmp_path, monkeypatch):
+    # Day close infers a zero for the dark gap; a later repair pass with real
+    # recorder rows for that slot supersedes the inference.
+    settings = solar_settings(tmp_path)
+    by_slot = await close_midnight_slot(tmp_path, monkeypatch, settings,
+                                        day_rows(five_minutes(NOON, change="0.1")))
+    solar = by_slot[START].components["solar_generation"]
+    assert (solar.kwh, solar.provenance, solar.reason) == (0.0, "statistics_fill", "sun_down")
+    ledger = EnergyLedger(settings.db_path)
+    later = day_rows(five_minutes(START, change="0.1"))
+    fake_recorder(monkeypatch, UNITS, lambda entity, start: later.get(entity, [])
+                  if start == START else [])
+    await ledger._fill_day(settings, START, END, energy_ledger._configured_components(settings))
+    slots = {row.slot_start: row for row in await ledger.slots(START, END)}
+    solar = slots[START].components["solar_generation"]
+    assert (solar.kwh, solar.provenance, solar.reason) == (pytest.approx(0.6),
+                                                           "statistics_fill", None)
+    # The still-dark 00:30 slot keeps its inferred zero: no measurement covers it.
+    solar = slots[CLOSE].components["solar_generation"]
+    assert (solar.kwh, solar.provenance, solar.reason) == (0.0, "statistics_fill", "sun_down")
+
+
+@respx.mock
+async def test_a_stored_dark_zero_gets_a_share_when_a_late_boundary_closes_the_run(
+    tmp_path, monkeypatch,
+):
+    # Day close left inferred zeros over the still-open 00:00-01:00 run; the
+    # late boundary spreads its delta over both slots, zeros included, so the
+    # shares still sum to the counter's 0.6 kWh.
+    settings = solar_settings(tmp_path)
+    ledger = EnergyLedger(settings.db_path)
+    counter("sensor.solar", ("10", START), ("unavailable", CLOSE), ("10.6", ONE))
+    counter("sensor.grid_import", ("10", START), ("13", CLOSE), ("15", ONE))
+    for at in (START, CLOSE):
+        await ledger.record_boundary(settings, at, RATES_ROW)
+    fake_recorder(monkeypatch, UNITS, lambda entity, start: day_rows(
+        five_minutes(NOON, change="0.1")).get(entity, []) if start == START else [])
+    await energy_ledger.fill_closed_days(settings, SETTLED)
+    for row in await ledger.slots(START, ONE):
+        solar = row.components["solar_generation"]
+        assert (solar.kwh, solar.provenance, solar.reason) == (0.0, "statistics_fill",
+                                                               "sun_down")
+    await ledger.record_boundary(settings, ONE, RATES_ROW)
+    first, second = await ledger.slots(START, ONE)
+    shares = [row.components["solar_generation"] for row in (first, second)]
+    for solar in shares:
+        assert (solar.kwh, solar.provenance, solar.reason) == (pytest.approx(0.3),
+                                                               "distributed", None)
+    assert shares[0].kwh + shares[1].kwh == pytest.approx(0.6)
+
+
+
+@respx.mock
+async def test_dark_zero_never_replaces_a_share_after_an_out_of_order_boundary(
+    tmp_path, monkeypatch,
+):
+    # A 00:30 reading stored after 01:00 split the run leaves day close two
+    # one-slot intervals, but an inferred zero still replaces only a gap.
+    settings, ledger = await dark_delta_ledger(tmp_path)
+    async with aiosqlite.connect(settings.db_path) as db:
+        await db.execute("INSERT INTO energy_ledger_readings VALUES (?, ?, ?, ?, ?)",
+                         ("solar_generation", CLOSE.isoformat(), "sensor.solar", 0, 10.3))
+        await db.commit()
+    rows = day_rows(five_minutes(NOON, change="0.1"))
+    fake_recorder(monkeypatch, UNITS, lambda entity, start: rows.get(entity, [])
+                  if start == START else [])
+    await energy_ledger.fill_closed_days(settings, SETTLED)
+    shares = [row.components["solar_generation"] for row in await ledger.slots(START, ONE)]
+    assert [(flow.kwh, flow.provenance) for flow in shares] == [
+        (pytest.approx(0.3), "distributed"), (pytest.approx(0.3), "distributed"),
+    ]

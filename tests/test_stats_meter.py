@@ -40,7 +40,8 @@ def test_reconciliation_range_uses_only_days_with_both_sides_covered() -> None:
     }
     assert result.covered_days == 2
     assert result.range_fraction == pytest.approx(0.0)  # Weighted by kWh, not by day.
-    assert stats.totals.components_kwh["grid_import"] is None  # Meter never fills energy totals.
+    # Each flow totals its own measured half-hours (48 * 105 + 47); the meter adds nothing.
+    assert stats.totals.components_kwh["grid_import"] == pytest.approx(5087)
 
 
 def test_reconciliation_with_zero_meter_import_is_unknown_but_covered() -> None:

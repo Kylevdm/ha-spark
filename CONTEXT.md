@@ -821,8 +821,9 @@ _Avoid_: free savings, extra savings
 
 **Coverage**:
 The share of a span's half-hours that have trustworthy measurements (and, for
-cost figures, captured rates). Statistics always state their coverage;
-missing half-hours are left out, never filled from a forecast.
+cost figures, captured rates). Statistics always state their coverage; load and
+cost totals leave out missing half-hours, each flow totals its own measured
+ones, and nothing is filled from a forecast.
 (Decision: #309, 2026-10-14.)
 
 **Energy ledger**:
