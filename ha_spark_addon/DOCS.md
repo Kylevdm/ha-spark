@@ -716,8 +716,8 @@ supervisions and leaves a live export running until you use **End supervision**.
 doesn't supervise that event automatically again, even after a restart, but still supervises
 other events. If the event's times change, it counts as a new event, so automatic supervision
 can take it up again after you ended it. To export in the event after all, supervise it by
-hand and stay with it, unless the event has already been held at its start: that refuses every
-pass of it.
+hand and stay with it. That doesn't work if ha-spark ever sent **Axle export held: write not
+verified** for the event: it then refuses every pass.
 
 Refusals are retried on later plans until the event ends, with one notice per reason per event.
 Automatic acceptances and refusals appear in the export log. A moved or cancelled event needs

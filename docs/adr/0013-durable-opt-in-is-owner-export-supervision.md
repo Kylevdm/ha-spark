@@ -47,10 +47,10 @@ integration restarts. The mark covers one event: other events are still supervis
 event whose times change is a new event, so automatic supervision can take it up again after
 the owner ended it. It refuses the opt-in only. The owner can supervise
 the event by hand, which leaves the mark in place, so if that supervision ends too, the
-opt-in doesn't take over. The exception: an event that was ever held, even one settled by a
-verified arm, is aborted at its start, and every pass of it is then refused
-(`export_aborted`), supervised by hand or not. A trip is stricter: its stop latch refuses even a supervision
-made by hand.
+opt-in doesn't take over. The exception: if the event was ever held, even if a verified arm
+settled the hold, the next plan after the owner ends it logs an abort, and every later pass
+is refused (`export_aborted`), supervised by hand or not. A trip is stricter: its stop latch
+refuses even a supervision made by hand.
 
 **Import during events** (not built) is a planner gate only. Import writes keep today's
 gates: the operating mode, the charge boundary and the grid-charge permission.
