@@ -18,7 +18,7 @@ from homeassistant.core import HomeAssistant
 from pydantic import JsonValue
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
-from custom_components.ha_spark import guard_loop, native_power, native_write
+from custom_components.ha_spark import guard_loop, native_power, native_write, supply_guard
 from custom_components.ha_spark.authority_store import FallbackState, ManualSession, Transition
 from custom_components.ha_spark.channel import Outcome
 from custom_components.ha_spark.commands import (
@@ -431,7 +431,7 @@ async def test_one_stopped_bank_defers_a_restore_for_its_whole_connection(
     await site.apply(current(30), current(30, "inv2"))
     assert guard.last_requested_a == {"inv1": 30, "inv2": 30}
     asked: list[bool] = []
-    step = guard_loop.step
+    step = supply_guard.step
 
     def recorded(state: Any, inputs: Any, now: datetime) -> Any:
         asked.append(inputs.restore_allowed)

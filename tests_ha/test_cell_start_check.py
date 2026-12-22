@@ -595,7 +595,7 @@ async def test_a_failing_off_on_a_handed_over_inverter_never_stalls_the_move(
     assert decision.refusal is None
     state = writer.authority.state
     assert state is not None and (state.committed_mode, state.transition) == ("observe", None)
-    assert state.holds == state.dated_charges == ()
+    assert state.holds == () and state.dated_charges == ()
     written = [(t.address, t.payload) for t in native_transport.traffic if t.op == "write"]
     assert native_transport.holding[CURRENT] == (0 if stopped else 200)
     assert (SLOT2, CLEAR) in written and POWER not in [address for address, _ in written]
