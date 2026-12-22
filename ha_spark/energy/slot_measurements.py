@@ -54,7 +54,7 @@ def measurement_series(
     """Convert recorder rows to half-hours, without scaling partial coverage."""
     if unit not in POWER_FACTORS and unit not in ENERGY_FACTORS:
         raise ValueError(
-            f"Unsupported unit {unit!r}; need one of {sorted(SUPPORTED_UNITS)}"
+            f"Unsupported unit; need one of {sorted(SUPPORTED_UNITS)}"
         )
     power = unit in POWER_FACTORS
     factor = (POWER_FACTORS if power else ENERGY_FACTORS)[unit] * (-1 if invert else 1)

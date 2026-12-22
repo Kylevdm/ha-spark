@@ -145,3 +145,21 @@ async def test_backfill_load_errors_when_no_usable_rows(
     monkeypatch.setattr(onboarding, "statistics_during_period", fake_stats)
     with pytest.raises(ValueError, match="No usable"):
         await backfill_load(_settings(), "sensor.zappi")
+
+
+def test_statistic_unit_ignores_non_string() -> None:
+    canary = "CANARY_HA_UNIT_TEXT"
+    assert statistic_unit({"statistics_unit_of_measurement": {"text": canary}}) == ""
+    assert statistic_unit({"statistics_unit_of_measurement": 42}) == ""
+
+
+def test_hourly_kwh_rejects_unsupported_unit_without_echoing_it() -> None:
+    canary = "CANARY_HA_UNIT_TEXT"
+    with pytest.raises(ValueError) as excinfo:
+        hourly_kwh_from_stats([], canary, "sensor.x")
+    message = str(excinfo.value)
+    assert "Unsupported unit" in message
+    assert "Unsupported unit for" in message
+    assert "sensor.x" in message
+    assert "kWh" in message
+    assert canary not in message
