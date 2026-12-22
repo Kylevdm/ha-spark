@@ -3,7 +3,9 @@
 Status: Accepted (#766; review follow-ups 2026-11-23). An exception to the
 invalid-SoC rule in
 [ADR-0007](0007-protection-evidence-and-outage-boundary.md) and
-[ADR-0008](0008-operating-mode-and-authority-lifecycle.md).
+[ADR-0008](0008-operating-mode-and-authority-lifecycle.md). Corrected on 2026-12-22:
+fallback doesn't "still refuse on untrusted SoC", as the Decision says. It never runs
+in a manual session, and in Optimise its fixed schedule doesn't depend on SoC (ADR-0008).
 
 ## Context
 

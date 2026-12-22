@@ -5,8 +5,8 @@ Status: Accepted (2026-10-07). Amended on 2026-12-22:
 - The setting is a `Settings` field, not an entry in `config.yaml` or
   `_OPTION_KEYS`; those no longer take new settings
   ([ADR-0006](0006-configuration-ownership-and-agent-edits.md)).
-- A booked hour now fills the battery to 100 % and then holds it, rather than
-  charging to the cap
+- A booked hour now charges towards 100 %, not the cap, as far as its allowance and
+  the charge rate allow, and holds the battery once it is full
   ([ADR-0017](0017-happy-hour-fills-to-full-and-holds.md)).
 
 ## Context

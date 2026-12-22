@@ -26,12 +26,16 @@ remaining risk. The ban stands everywhere else.
   ([ADR-0015](0015-dispatch-hold-handover.md)).
 - **Known gap:** the overnight exception's battery-direction check applies only to
   EV holds. A dispatch that starts inside the charge window starts no dispatch
-  hold, even while the battery discharges
+  hold, even while the battery discharges or after the window ends
   ([#1029](https://github.com/Kylevdm/ha-spark/issues/1029)). Until that ships, only an EV
-  hold protects the battery there.
-- A native release writes no schedule. In Optimise it reads the inverter's schedule
-  back and compares it with the one this plan wrote. In Protect it accepts the
-  schedule it finds.
+  hold, which needs fresh EV evidence, protects the battery during that dispatch.
+- A dispatch hold also ends early, on a fresh trusted report that no dispatch is
+  running, or on an explicit owner handover.
+- A native release writes no schedule. An ordinary release in Optimise reads the
+  inverter's schedule back and compares it with the last one verified: the plan's, or
+  the fallback schedule while fallback is active. In Protect, in a manual session, and
+  in an owner handover to Observe or to manual control without protection, it accepts
+  any schedule it can read.
 
 **Evidence.** An owner can name a second entity that vouches for a source which
 reports only when it changes. An unchanged report up to 12 hours old then counts as
@@ -43,15 +47,25 @@ charge edits through while SoC is untrusted, in a manual session started for tha
 [ADR-0018](0018-pack-telemetry-as-a-soc-source.md) adds battery packs as a
 second measured source. Neither invents a value.
 
-**Add-on-owned sites.** There the add-on runs the holds, so stopping it ends
-protection ([ADR-0008, two authority owners](0008-operating-mode-and-authority-lifecycle.md#amendment-2026-12-22-two-authority-owners)).
+**Add-on-owned sites.** There the add-on runs the holds. While it is stopped no hold
+starts or is released; a switch already `Off` for a running hold stays `Off`
+([ADR-0008, two authority owners](0008-operating-mode-and-authority-lifecycle.md#amendment-2026-12-22-two-authority-owners)).
 
 ## Required validation before implementation
 
-The Solis items are done ([#419](https://github.com/Kylevdm/ha-spark/issues/419),
-[#679](https://github.com/Kylevdm/ha-spark/issues/679),
-[#704](https://github.com/Kylevdm/ha-spark/issues/704)), and so is the clean-shutdown
-policy (#195). The AlphaESS item is open in #196.
+State on 2026-12-22, for the reference Solis:
+
+- **Done:** report cadence and maximum ages
+  ([#419](https://github.com/Kylevdm/ha-spark/issues/419),
+  [#679](https://github.com/Kylevdm/ha-spark/issues/679)), and the clean-shutdown policy
+  (#195). [#704](https://github.com/Kylevdm/ha-spark/issues/704) also showed that a forced
+  charge doesn't feed the car.
+- **No recorded test:** whether the switch survives an inverter restart or a Home
+  Assistant outage, and how an export window behaves without Home Assistant
+  ([#1036](https://github.com/Kylevdm/ha-spark/issues/1036)). Keep
+  assuming that the switch doesn't persist and that the window repeats.
+
+The AlphaESS item is open in #196.
 
 - Establish the actual report cadence and trustworthy freshness signal for each supported EV, dispatch, and battery-direction source, then set and test its maximum age. Test stale positive, stale negative, unavailable, and recovery states separately.
 - On each supported Solis model, verify hold and release read-back, whether the switch survives HA stop, HA restart and device restart, and whether it also stops PV. Verify how timed export windows behave without HA and whether any device-resident expiry can bound them. Do not generalise the battery-only AC-coupled result to a hybrid model.

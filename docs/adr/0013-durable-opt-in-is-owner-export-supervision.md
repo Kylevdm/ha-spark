@@ -41,17 +41,28 @@ No supervision is added for import.
 [ADR-0007](0007-protection-evidence-and-outage-boundary.md) bans unattended
 export where the inverter's window repeats daily and nothing in the device ends
 it. This ADR didn't mention that ban. The owner ruled on 2026-12-22 that the
-opt-in is a deliberate exception to it: with **Export during events** on, nobody
-needs to be present.
+opt-in is a deliberate exception to it: nobody needs to be present for an export
+that **Export during events** supervises.
 
 **The remaining risk.** The export window in the inverter has a time of day and
-no date. If Home Assistant or the integration stops while a window is armed, that
-export runs to its end time without the tripwire. The window then repeats at the same time every day until ha-spark is running again
-and clears it, or the owner clears it at the inverter.
+no date. It can be set up to a day before the event, and is cleared afterwards. If
+Home Assistant or the integration stops in between, the export still runs at its
+set time without the tripwire, and repeats at that time every day until the window
+is cleared.
+
+- A restart clears it only outside Observe, from the integration's own record, and
+  once the inverter can be reached. A re-added integration has no such record.
+- If only the add-on stops, the integration enters fallback and cancels the export
+  itself. If that cancel fails, the window can still repeat.
+- An uncleared window raises no repair yet ([#1033](https://github.com/Kylevdm/ha-spark/issues/1033)); **Export record** is
+  the only sign.
+
+[Export during events](../../ha_spark_addon/DOCS.md#export-during-events) in the
+add-on documentation says what to check after an outage.
 
 The exception covers only native sites with the opt-in on. An export the owner
-supervises by hand, and any export on an add-on-owned site, still needs someone
-present.
+supervises by hand, even with the opt-in on, and any export on an add-on-owned
+site, still needs someone present.
 
 **Import during events is not built** ([#726](https://github.com/Kylevdm/ha-spark/issues/726),
 Post-1.0). The paragraph above describes the intended switch.

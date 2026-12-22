@@ -15,7 +15,12 @@ On an **add-on-owned** site, read the rest of this ADR with these differences:
 
 - The add-on's own durable store holds the mode, holds and epoch. The add-on writes
   the hardware and runs protection.
-- There is no temporary manual control, and stopping the add-on stops protection.
+- There is no temporary manual control.
+- While the add-on is stopped, no hold starts or is released. A switch already `Off`
+  for a running hold stays `Off`.
+- The supply guard writes only in Optimise.
+- A move from Optimise to Observe stays pending until the fallback schedule is written
+  and verified.
 - An active mode needs exactly one inverter.
 
 ## Amendment (2026-12-22): other changes
@@ -24,17 +29,22 @@ On an **add-on-owned** site, read the rest of this ADR with these differences:
   admin turn on standing export supervision
   ([ADR-0013](0013-durable-opt-in-is-owner-export-supervision.md)). No service can
   still move the site to Protect or Optimise.
-- **Protect writes charge current for the supply guard.** The guard cuts and restores
-  it in Protect as well as in Optimise.
-- **Removing the integration writes nothing.** Home Assistant closes its connections
-  first, so an armed export window stays in the inverter and repeats daily, and a hold
-  stays `Off`. The owner is told that the handover is incomplete. Disabling the
-  integration does make the handover attempt described below. Choose Observe before
-  removing it.
+- **Protect writes charge current for the supply guard** on an integration-owned site.
+  The guard cuts and restores it in Protect as well as in Optimise.
+- **Removing the integration writes nothing to the inverter.** Home Assistant closes its
+  connections first, so whatever is set stays. An armed export window or Slot 2 charge
+  window repeats daily. The switch stays `Off` under a hold, or `On` during a dispatch
+  handover ([ADR-0015](0015-dispatch-hold-handover.md)). The attempt is recorded and the
+  owner is told that it is incomplete. Disabling the integration does make the handover
+  attempt described below. Choose Observe before removing it.
 - **Discharge edits need a manual session.** Home Assistant callers can't change
   discharge current or times in plain Observe or Protect.
 - **There are two notify targets:** the integration's, and the add-on's
   `notify_service`.
+- **Leaving fallback needs no new add-on session.** Five minutes of continuous counted
+  heartbeats clear the add-on cause, in the same session or a new one.
+- **Setup needs the add-on.** The config flow has no manual host, port and token entry
+  ([ADR-0011](0011-integration-identity-is-a-generated-site-id.md)).
 - **SoC.** [ADR-0014](0014-manual-soc-trust-override.md) is an exception to
   "invalid SoC blocks any write". The recovery time is the owner's setting,
   `soc_recovery_minutes`, and

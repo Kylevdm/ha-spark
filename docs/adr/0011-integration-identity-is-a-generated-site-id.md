@@ -20,9 +20,11 @@ site. The generated site identity and the intent above are unchanged.
   It identifies an inverter by model, inverter type and TOU version only, so a same-model
   replacement at the same address keeps the old one's claim, limits and export ratings.
   The owner ruled that the check should be built
-  ([#1030](https://github.com/Kylevdm/ha-spark/issues/1030)). Until then, choose Observe
-  before replacing an inverter, turn off **Export during events**, and check its limits
-  and ratings before leaving Observe.
+  ([#1030](https://github.com/Kylevdm/ha-spark/issues/1030)). Until then, before replacing
+  an inverter, turn off **Export during events**, choose Observe and wait for the handover
+  to finish. Observe doesn't block entity edits or a clock sync, so stop automations that
+  edit the inverter's entities and don't sync the clock. Check the new inverter's limits,
+  ratings and timed windows before leaving Observe.
 - **The shipped id formats differ** from those listed below. A gateway's id is derived
   from the config entry, host and port. An inverter's is the gateway id plus its Modbus
   unit id, and a bank's comes from the config entry and bank id. Changing a gateway's host

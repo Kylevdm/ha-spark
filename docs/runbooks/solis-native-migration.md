@@ -39,9 +39,9 @@ earlier versions register no native inverter entities (#675).
    automatic export and releases legacy holds through the verified release
    protocol. Do not continue with a hold, transition or unknown authority.
    Observe stops automatic writes; it does not erase an inverter-resident
-   charging schedule. Once the site is integration-owned, an explicit owner clock sync is the one
-   write Observe permits there; do not request one during the read-only
-   validation.
+   charging schedule. Once the site is integration-owned, Observe still permits edits to the
+   native charge current, charge schedule and power switch entities, and an explicit clock
+   sync. Do neither during the read-only validation.
 2. **Disable, do not delete, the other Modbus integration.** Disconnect direct
    tools and all other clients for this gateway, not just their writing
    automations. Leave the old entities and statistics in place for now.
@@ -270,8 +270,10 @@ Protect. Watch the first verified hold and release actions. After a successful
 24 hours, review readiness again before explicitly choosing Optimise, with a
 live add-on and trusted SoC; watch the first verified plan actions.
 
-Leave **Export during events** off during this migration, and supervise any export
-yourself. Slot 1 repeats daily without a resident expiry;
+Leave **Export during events** off during this migration. Supervise any export
+yourself, and be present from preparation to verified cleanup: follow the
+[supervised export runbook](supervised-axle-export.md). Slot 1 repeats daily without a
+resident expiry;
 [ADR-0013](../adr/0013-durable-opt-in-is-owner-export-supervision.md) states the
 risk of running it unattended later. The live Axle
 proof remains an RC-line item, not a prerequisite for this code release.
@@ -316,7 +318,9 @@ without ever reconnecting competing clients:
 
 Removing the integration does **not** release holds. Call `ha_spark.set_observe`
 and verify the handover before removal, or disable it first and inspect its
-handover result; never use removal to bypass a failed release.
+handover result; never use removal to bypass a failed release. Do this while the car
+isn't charging, and check the inverter afterwards, as
+[DOCS](../../ha_spark_addon/DOCS.md#native-solis-setup-and-authority-switch) describes.
 
 A re-added entry has a new site id and is refused as `site_not_paired`. Recover
 using `ha-spark pair --replace --from <paired site id> --to <new site id>` (#646),

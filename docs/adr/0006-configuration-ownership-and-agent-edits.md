@@ -12,9 +12,12 @@ onboarding ([#385](https://github.com/Kylevdm/ha-spark/issues/385)). Three point
 differ from the text below:
 
 - **Freshness limits are the owner's to set.** Each protection source has its own
-  maximum age, 300 seconds by default and up to 24 hours
+  maximum age, up to 24 hours. The default is 300 seconds for entity sources and 45
+  minutes for the add-on's Octopus dispatch fetch
   ([#419](https://github.com/Kylevdm/ha-spark/issues/419),
-  [#679](https://github.com/Kylevdm/ha-spark/issues/679)).
+  [#679](https://github.com/Kylevdm/ha-spark/issues/679)). The integration's 45-minute
+  limit on the add-on's dispatch windows is fixed
+  ([ADR-0016](0016-corroborated-addon-dispatch-windows.md)).
 - **Protect needs no fallback schedule.** Only Optimise does
   ([ADR-0008](0008-operating-mode-and-authority-lifecycle.md)).
 - **Integration-owned fields are edited only in the integration's options in Home

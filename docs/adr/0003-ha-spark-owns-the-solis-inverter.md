@@ -27,8 +27,9 @@ Amended since:
 
 These decisions stand:
 
-- ha-spark is the only controller of the Solis inverter. Anything else that
-  writes it must be disabled before the site enters Protect or Optimise.
+- ha-spark is the only controller of the Solis inverter. Other controllers, such as
+  automations and other Modbus clients, must be disabled before the site enters
+  Protect or Optimise. The owner can still edit charging in Protect.
 - It drives the timed slots, not RC.
 - It owns both edges of the power switch. The clock and the hold evidence decide
   them, not a change of plan.
@@ -48,12 +49,17 @@ These statements below no longer hold:
   43007. `reconcile_holds`, `write_safe_state` and the overlay path run only on
   add-on-owned sites.
 - **Holds are remembered.** They are durable records that survive a restart
-  ([ADR-0007](0007-protection-evidence-and-outage-boundary.md)). An `Off` that
-  ha-spark has no record of belongs to the owner and is never turned `On`.
-- **Release depends on SoC in Optimise.** Only holding is exempt from the SoC
-  guard. `On` waits until this plan's schedule, or the fallback schedule, has
-  been applied and read back, so a dead SoC sensor keeps a held switch `Off`
-  ([#424](https://github.com/Kylevdm/ha-spark/issues/424)). After five refusals the
+  ([ADR-0007](0007-protection-evidence-and-outage-boundary.md)). A hold release
+  never turns `On` an `Off` that ha-spark has no record of. On an add-on-owned site
+  the safe state still does: at a clean shutdown in Optimise, or when hold data stays
+  untrusted past the last known hold
+  ([#1035](https://github.com/Kylevdm/ha-spark/issues/1035)).
+- **Release depends on SoC in Optimise** on an add-on-owned site. Only holding is
+  exempt from the SoC guard. `On` waits until this plan's schedule, or the active
+  fallback schedule, has been applied and read back
+  ([#424](https://github.com/Kylevdm/ha-spark/issues/424)). A dead SoC sensor therefore
+  keeps a held switch `Off` until fallback starts, SoC recovers, or the owner chooses
+  Observe, which needs no SoC. After five refusals the
   check runs at most every ten minutes
   ([#448](https://github.com/Kylevdm/ha-spark/issues/448)).
 - **Clean shutdown can leave the switch `Off`.** It does so while an EV hold is
@@ -290,9 +296,13 @@ file's history at 0.51.2.
   ([ADR-0012](0012-native-modbus-replaces-the-overlay-hub.md)).
 - **Add-on-owned (legacy) sites:** follow "Before enabling control" in the
   [add-on documentation](../../ha_spark_addon/DOCS.md#before-enabling-control).
-  To hand the inverter back, choose Observe and wait for the verified handover
-  before you enable anything else that writes it. Observe doesn't erase the
-  schedule stored in the inverter.
+  It covers recording the inverter's settings and supervising the first plan. To
+  hand the inverter back, follow
+  [Legacy hold release and shutdown](../../ha_spark_addon/DOCS.md#legacy-hold-release-and-shutdown):
+  leaving Optimise writes the fallback schedule, so the owner restores the old one.
+
+"Recorded at step 2", under Consequences, refers to the removed runbook. That record
+is now part of "Before enabling control".
 
 ## Alternatives considered
 

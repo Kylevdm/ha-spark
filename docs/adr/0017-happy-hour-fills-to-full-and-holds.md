@@ -1,6 +1,9 @@
 # ADR-0017: A booked Happy Hour fills the battery to 100 % and then holds it
 
-Status: Accepted (#809 item 4, owner decisions 2026-11-29).
+Status: Accepted (#809 item 4, owner decisions 2026-11-29). Corrected on
+2026-12-22: native holds also start from EV charging, not only dispatches, and a
+hold stops solar only on a hybrid inverter. Neither gives the owner a hold to use
+for a Happy Hour, so the decision is unchanged.
 
 ## Context
 

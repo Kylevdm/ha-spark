@@ -24,9 +24,10 @@ Two points differ from the text below:
 - **Add-on-owned sites.** "The integration owns writes, protection and fallback"
   is true only of an integration-owned site
   ([ADR-0008, two authority owners](0008-operating-mode-and-authority-lifecycle.md#amendment-2026-12-22-two-authority-owners)).
-- **Moving to Observe.** If restoring the fallback schedule is refused, or no
-  valid schedule is saved, the move to Observe still completes, with no notice
-  about the schedule. A write that fails or can't be verified still blocks it.
+- **Moving to Observe.** On an integration-owned site, if restoring the fallback
+  schedule is refused, or no valid schedule is saved, the move to Observe still
+  completes, with no notice about the schedule. A write that fails or can't be
+  verified still blocks it. On an add-on-owned site all of these block it.
 
 The companion integration owns device I/O, entities, command validation,
 device limits, write authority, and read-back verification. The add-on owns

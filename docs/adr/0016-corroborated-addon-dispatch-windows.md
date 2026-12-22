@@ -3,7 +3,7 @@
 Status: Accepted (#800, owner decisions 2026-11-28). Amends
 [ADR-0007](0007-protection-evidence-and-outage-boundary.md) and
 [ADR-0015](0015-dispatch-hold-handover.md). A window that starts inside the
-overnight charge window is ignored, as the entity's own are
+overnight charge window is ignored for its whole length, as the entity's own are
 ([#1029](https://github.com/Kylevdm/ha-spark/issues/1029)).
 
 ## Context

@@ -85,9 +85,9 @@ every export event automatically with the same checks, Optimise-only rule,
 tripwire and stop latch; an administrator switches it with the
 `ha_spark.set_export_during_events` service after entering each inverter's
 export rating in **Options → Flexibility events**. It is off by default, and a
-manual supervision is never replaced by it. This runbook's preparation,
-watches and cleanup checks still apply; see [Export during
-events](../../ha_spark_addon/DOCS.md#export-during-events) in the add-on docs.
+manual supervision is never replaced by it. Nobody needs to be present for the exports
+it supervises, but read the risk and the checks after an outage in [Export during
+events](../../ha_spark_addon/DOCS.md#export-during-events) first.
 
 ## Watch lifecycle notices
 
@@ -104,10 +104,11 @@ and does not control hardware. No notice replaces telemetry or cleanup checks.
 | `cleanup_verified` | **Axle export cleanup verified**: resident export window cleared and read back |
 | `clock_hold` | **Axle export held: inverter clock**: retryable refusal, not a terminal abort |
 | `unverified` | **Axle export held: write not verified**: the window or discharge current did not read back before the event start; retried every pass, check its safe result. An event that starts without a verified arm is then **aborted** |
-| `aborted` | **Axle export aborted**: terminal refusal or failed operation; inspect its reason and safe result |
+| `aborted` | **Axle export aborted**: refusal or failed operation; inspect its reason and safe result. Unless it followed `unverified`, a later plan can still arm the event |
 | `tripped` | **Axle export aborted**, reason **site export over limit**: the stop latch is saved, not proof cleanup succeeded |
 
-`not_supervised` generates a terminal abort notice. A trip shares the abort
+`not_supervised` generates an abort notice, but supervising the event afterwards can
+still arm it. A trip shares the abort
 notice's deduplication step; do not expect a second abort message for the same
 event. A failed or unverified cancel can report **the Solis export state was
 not verified; switch to Observe and inspect it**. Follow the verified handover
@@ -141,8 +142,9 @@ Abort if the event changes unexpectedly, evidence becomes untrustworthy, a
 hold applies, telemetry cannot confirm safe direction and limits, a writer
 conflicts, a write fails, or export runs outside the paid window.
 
-1. Choose **End supervision** beside the active supervision on the Mode
-   screen, and confirm, to end export early.
+1. Turn **Export during events** off if it is on; otherwise the next plan can supervise
+   the same event again. Then choose **End supervision** beside the active supervision on
+   the Mode screen, and confirm, to end export early.
    Alternatively request Observe on the mode page or use the administrator's
    `ha_spark.set_observe` service. These are requests for verified cleanup,
    not evidence that the inverter has already stopped.
@@ -198,8 +200,10 @@ The stop latch is independent of all of these recovery paths.
 The legacy overlay path still ships. It uses the daemon's authority store,
 `<solis_control_hub>` read-back sensors and `ha-spark mode set optimise` /
 `ha-spark mode set observe`. The native supervision command, tripwire and stop
-latch above are not guards on that legacy path. Keep the same human-present
-Observe → Optimise → verified cleanup → Observe procedure.
+latch above are not guards on that legacy path. Events export there without
+asking: set `export_event_provider` to `axle` only for an attended run
+([details](../../ha_spark_addon/DOCS.md#paid-export-on-legacy-solis)). Keep the same
+human-present Observe → Optimise → verified cleanup → Observe procedure.
 
 Before enabling Optimise, verify the overlay sensors and household clock with
 `ha-spark health`. Once writes are authorised, `ha-spark solis sync-clock`

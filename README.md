@@ -25,7 +25,7 @@ shows the plan and writes nothing to your hardware.
 - **Shows its reasons.** The web app's Home, Plan and Activity screens say what it
   is doing, why, and what the battery saved. `ha-spark ask` answers in plain language.
 - **Keeps the battery out of the car.** It holds the battery while an EV charges
-  or during an Octopus dispatch.
+  or during an Octopus dispatch ([limits](ha_spark_addon/DOCS.md#hold-evidence)).
 - **Buys cheap and free daytime energy** on native Solis sites: booked Octopus
   Happy Hours, Free Electricity Sessions and low dynamic prices
   ([details](ha_spark_addon/DOCS.md#daytime-cheap-and-free-charging)).
@@ -120,15 +120,17 @@ settlement figure.
 
 Export runs only in Optimise. On native Solis sites you supervise each event, or
 turn on **Export during events** to supervise them all
-([ADR-0013](docs/adr/0013-durable-opt-in-is-owner-export-supervision.md)). If the
-grid reading goes over the site's export limit, a tripwire stops the export
-([how it works](ha_spark_addon/DOCS.md#native-supervised-export)).
+([ADR-0013](docs/adr/0013-durable-opt-in-is-owner-export-supervision.md)). On native
+sites a tripwire stops the export after two grid readings in a row more than 200 W
+over the site's export limit ([how it works](ha_spark_addon/DOCS.md#native-supervised-export)).
 
-With **Export during events** on, nobody needs to be present, but there is a
-risk: if Home Assistant stops while an export window is set, the inverter repeats
-that export every day until ha-spark runs again or you clear the window. If you
-supervise an export yourself, or on a legacy Solis site, stay with it and follow
-the [runbook](docs/runbooks/supervised-axle-export.md).
+With **Export during events** on, nobody needs to be present, but if Home Assistant
+stops while an export window is set, the inverter repeats that export every day
+until the window is cleared. [Read what to check](ha_spark_addon/DOCS.md#export-during-events)
+before you turn it on. A legacy Solis site
+[exports without asking](ha_spark_addon/DOCS.md#paid-export-on-legacy-solis). Stay with
+any export there, and any you supervise yourself, and follow the
+[runbook](docs/runbooks/supervised-axle-export.md).
 
 ## Design rules
 
@@ -200,9 +202,8 @@ leave Observe, turn off any automation that writes the same inverter controls.
 
 ## Road to v1.0.0
 
-Three releases remain before the first release candidate: actuation hardening
-(0.50.0), pack telemetry (0.51.0) and a weekly balancing charge (0.52.0). Chat
-follows 1.0, in 1.1.0. 1.0.0 ships once the
+One release remains before the first release candidate: a weekly balancing charge
+(0.52.0). Chat follows 1.0, in 1.1.0. 1.0.0 ships once the
 [release gate](docs/releasing.md#v100-release-gate) is confirmed on real hardware.
 Open work is in the [milestones](https://github.com/Kylevdm/ha-spark/milestones).
 
