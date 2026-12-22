@@ -31,7 +31,8 @@ def test_command_golden(kind: str) -> None:
     assert len(reply.model_dump_json().encode()) < 65536
 
 
-@pytest.mark.parametrize("name", ["command_result", "command_result_apply"])
+@pytest.mark.parametrize("name", [
+    "command_result", "command_result_apply", "command_result_unmet"])
 def test_command_result_and_fetch_golden(name: str) -> None:
     result = fixture(name)
     assert CommandResult.model_validate(result).model_dump() == result

@@ -2,7 +2,7 @@
 
 Status: accepted (2026-10-12, [#266](https://github.com/Kylevdm/ha-spark/issues/266)). Implemented as of 0.51.2, except everything about overrides ([ADR-0009](0009-planner-mediated-overrides.md)). It completes the lifecycle left open by [ADR-0005](0005-integration-authority-and-operating-modes.md), takes precedence over it and [ADR-0007](0007-protection-evidence-and-outage-boundary.md) where they differ, and uses the stores fixed by [ADR-0006](0006-configuration-ownership-and-agent-edits.md).
 
-Changed by [#291](https://github.com/Kylevdm/ha-spark/issues/291) (2026-10-13: commands are fetched, not sent as services), [#324](https://github.com/Kylevdm/ha-spark/issues/324) (2026-10-15: owner services, clock sync, notices, version skew, unknown authority), [#322](https://github.com/Kylevdm/ha-spark/issues/322) (2026-10-24: site snapshot and plan summary), [#563](https://github.com/Kylevdm/ha-spark/issues/563) (2026-10-29: two authority owners), an audit against 0.51.2 (2026-12-22, [#1032](https://github.com/Kylevdm/ha-spark/issues/1032)) and [#1033](https://github.com/Kylevdm/ha-spark/issues/1033) (2026-12-22: a notice when a move to Observe skips the fallback schedule, a repair for an uncleared export window).
+Changed by [#291](https://github.com/Kylevdm/ha-spark/issues/291) (2026-10-13: commands are fetched, not sent as services), [#324](https://github.com/Kylevdm/ha-spark/issues/324) (2026-10-15: owner services, clock sync, notices, version skew, unknown authority), [#322](https://github.com/Kylevdm/ha-spark/issues/322) (2026-10-24: site snapshot and plan summary), [#563](https://github.com/Kylevdm/ha-spark/issues/563) (2026-10-29: two authority owners), an audit against 0.51.2 (2026-12-22, [#1032](https://github.com/Kylevdm/ha-spark/issues/1032)), [#1033](https://github.com/Kylevdm/ha-spark/issues/1033) (2026-12-22: a notice when a move to Observe skips the fallback schedule, a repair for an uncleared export window) and [#1041](https://github.com/Kylevdm/ha-spark/issues/1041) (2026-12-22: returning to Optimise from a manual session is checked, because the site could sit there with no valid fallback schedule).
 
 ## Two authority owners
 
@@ -38,19 +38,30 @@ On an integration-owned site the integration's durable runtime store is the only
 | From → To | Refused unless | Steps |
 |---|---|---|
 | Observe → Protect | every device has a validated hold, release, read-back and freshness contract (ADR-0007), protection evidence is configured, and every inverter's limits are confirmed | protection starts evaluating evidence; the only charging writes are the supply guard's cuts and restores |
-| Observe or Protect → Optimise | the above, a valid fallback schedule, a live add-on session, and a trusted SoC with no recovery still running | *activating* until the charge writes of the first fresh plan verify; a failed export or dated charge window doesn't delay it |
+| Observe or Protect → Optimise | the above, a valid fallback schedule, a grid-charge permission that every inverter's last poll read as on, a live add-on session, and a trusted SoC with no recovery still running | *activating* until the charge writes of the first fresh plan verify; a failed export or dated charge window doesn't delay it |
 | Optimise → Protect | — | clear the export window and Slots 2 and 3, dated charge windows included, then write the fallback schedule as the owner's starting schedule. Every write must verify, so a missing schedule blocks the move. Protection continues |
 | Optimise → Observe | — | the same clears and schedule write, then release holds. A write that fails or can't be verified blocks the move; a missing or refused fallback schedule doesn't, but sends a notice with the reason |
 | Protect → Observe | — | release holds only; no fallback schedule is written and the owner's charging is never touched |
 | Protect or Optimise → manual | — | from Optimise, clear the export window and Slots 2 and 3; then hand over every control except those kept protection owns. Without protection, release holds |
-| Manual → Protect or Optimise | — | only the return-to mode changes and the deadline stays; the entry conditions above aren't checked, even for Optimise ([#1041](https://github.com/Kylevdm/ha-spark/issues/1041)) |
-| Manual → its return-to mode (expiry or resume) | — | also unchecked. Optimise waits for a fresh plan, or re-applies fallback if a cause remains. Protect evaluates evidence again, and the owner's charging edits stay |
+| Manual → Protect or Optimise | choosing Optimise needs every Optimise entry condition above; choosing Protect needs nothing | only the return-to mode changes and the deadline stays |
+| Manual → its return-to mode (expiry or resume) | never refused for its conditions; without the conditions it needs for Optimise it ends in Protect ([below](#returning-to-optimise)) | Optimise waits for a fresh plan, or re-applies fallback if a cause remains. Protect evaluates evidence again, and the owner's charging edits stay |
 | Manual → Observe | — | end the session, finish any clear still owed and release holds; no fallback schedule is written and the owner's edits stay |
 | Observe → manual | not offered | ha-spark owns nothing in Observe |
 
 Every change in the table increments the epoch. [ADR-0007](0007-protection-evidence-and-outage-boundary.md) says what evidence a hold release needs. A refused transition writes nothing. A transition into an active mode keeps its grant when its first apply partly fails: the UI shows *activating* with the failing actions, failures stay isolated and retry on the normal cycle, and nothing rolls back automatically, because a rollback would be a transition the owner did not request. While a transition is in progress, only → Observe, a manual handover or, during a manual session, a new return-to mode is accepted; any other request is refused as *transition in progress*.
 
 Manual control may start while fallback is active. Protect does not depend on the add-on, so losing the add-on there is a warning only: protection and the supply guard continue. That is why only Optimise needs a fallback schedule.
+
+### Returning to Optimise
+
+The conditions are checked when the session ends, by the same function as a direct entry, because they can change during it. If any needed one is missing the site goes to Protect in one step, as if Protect had been the return-to mode: no fallback schedule is written and the inverter keeps the charge settings it has. One notice names what is missing. Nothing re-enters Optimise later; the owner chooses it again.
+
+What is needed depends on the mode the session started in:
+
+- **Protect:** every Optimise entry condition. The grid-charge permission is one of them, so a single failed poll as the session ends is enough to send it to Protect.
+- **Optimise:** only what the owner sets up and Optimise can't replace: protection evidence, confirmed limits and a valid fallback schedule (owner, 2026-12-22). Validated devices, the grid-charge permission, a live add-on session and a trusted, recovered SoC come and go, and a running Optimise already copes without them: an unvalidated device refuses every write, each charge write reads the permission itself, and the other two start fallback. The cost: a site whose grid charging was switched off during the session returns to Optimise, and its charge writes, fallback included, are refused. A SoC cause of fallback also can't clear during a manual session, so requiring SoC would send every session that began in that fallback to Protect, even after SoC recovered. `RETURN_MAY_LACK` in `transitions.py` holds this list.
+
+A deadline that passed while Home Assistant was down follows the same rule at startup. The add-on hasn't answered by then, so its session, the devices and SoC all count as missing: a session that started in Protect ends in Protect.
 
 ## Deadlines and the household clock
 
@@ -119,7 +130,7 @@ On startup the integration loads the authority store, connects the bus and reads
 
 **Version skew.** An add-on whose `api_version` the integration does not support is treated as unavailable: its session is not accepted, so the loss rules apply (fallback in Optimise, a warning in Protect), and a repair names the mismatch. Device-entity writes follow the normal mode rules, so the owner keeps manual control. This replaces #252's recommendation to make entities read-only on skew.
 
-**Notifications.** There are two notify targets: the integration's, in its config-entry options, and the add-on's `notify_service` for its own notices. Repairs carry conditions that need owner action and last until fixed: authority unknown, version skew, gateway caching, clock drift, re-probe gaps and an export window not cleared. The notify target carries time-sensitive events: fallback entered and cleared, a fallback apply that does not verify, a move to Observe that skipped the fallback schedule, and a hold that cannot be applied. Each is sent once; a fallback apply or a hold that keeps failing is sent once more after 30 minutes. The removal handover result is a persistent notification, and so is any phone notice when no target is set.
+**Notifications.** There are two notify targets: the integration's, in its config-entry options, and the add-on's `notify_service` for its own notices. Repairs carry conditions that need owner action and last until fixed: authority unknown, version skew, gateway caching, clock drift, re-probe gaps and an export window not cleared. The notify target carries time-sensitive events: fallback entered and cleared, a fallback apply that does not verify, a move to Observe that skipped the fallback schedule, a manual session that ended in Protect instead of Optimise, and a hold that cannot be applied. Each is sent once; a fallback apply or a hold that keeps failing is sent once more after 30 minutes. The removal handover result is a persistent notification, and so is any phone notice when no target is set.
 
 **Disabling** the integration's config entry while in Protect or Optimise makes one attempt at the → Observe steps above. It releases a hold only on fresh evidence that the car, or the dispatch, has finished (ADR-0007); otherwise the hold stays, because disabling is not evidence that the EV stopped.
 

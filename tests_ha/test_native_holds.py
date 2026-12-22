@@ -13,7 +13,7 @@ from custom_components.ha_spark import native_power
 from custom_components.ha_spark.authority_store import HoldRecord, ManualSession, Transition
 from custom_components.ha_spark.coordinator import SparkCoordinator
 from custom_components.ha_spark.native_hold import hold_device
-from custom_components.ha_spark.transitions import TransitionRequest
+from custom_components.ha_spark.transitions import Preconditions, TransitionRequest
 from tests_ha.fake_solis import FakeSolisDevice, WriteFault
 from tests_ha.test_native_device import native_entry
 
@@ -586,7 +586,13 @@ def _slot_one(window: list[int]) -> list[int]:
     return [120, 0, *window] + [0] * 20
 
 
+def _may_return_to_optimise(c: SparkCoordinator) -> None:
+    """This site has no fallback schedule; #1041 would end the session in Protect."""
+    c.control.preconditions = lambda: Preconditions(True, True, True, True)
+
+
 async def _manual_optimise(c: SparkCoordinator) -> None:
+    _may_return_to_optimise(c)
     state = c.authority.state
     assert state is not None
     await c.authority.async_save(state.model_copy(update={
@@ -704,6 +710,7 @@ async def test_resume_from_handed_over_session_reasserts_hold_on_next_tick(
         pass
     monkeypatch.setattr(native_write, "verify_sleep", sleep)
     c = held_site
+    _may_return_to_optimise(c)
     c.control.grace_until = datetime.now(UTC)
     state = c.authority.state
     assert state is not None

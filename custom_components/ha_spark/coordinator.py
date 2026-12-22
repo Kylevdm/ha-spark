@@ -24,7 +24,7 @@ from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
-from . import flexibility_events, native_handover, wire
+from . import flexibility_events, native_handover, notify_target, wire
 from .authority import AuthorityStore
 from .authority_control import AuthorityControl
 from .authority_store import EventIdentity
@@ -44,7 +44,7 @@ from .ownership import OwnershipStore
 from .pack_health import PackHealth
 from .pack_trust import PackView
 from .topology import Topology, validate_topology
-from .transitions import Preconditions
+from .transitions import Preconditions, TransitionDecision, return_refused_message
 from .wire import Summary, build_snapshot
 
 if TYPE_CHECKING:
@@ -116,7 +116,8 @@ class SparkCoordinator(CommandDispatch, ExportSupervisor, DataUpdateCoordinator[
             devices_validated=self._devices_validated(),
             evidence_configured=self.holds.evidence.configured,
             limits_confirmed=self._limits_confirmed(),
-            fallback_valid=self.fallback.valid(dt_util.utcnow()),
+            fallback_valid=self.fallback.valid(),
+            grid_charge_permitted=self.fallback.grid_charge_permitted(dt_util.utcnow()),
             live_session=(self.connected
                           and self.control.permits_non_protection(dt_util.utcnow())),
             soc_trusted=self.soc.all_trusted, soc_recovered=self.soc.recovered,
@@ -130,6 +131,7 @@ class SparkCoordinator(CommandDispatch, ExportSupervisor, DataUpdateCoordinator[
         self.native.held_remapped = self.holds.remapped
         self.control.writer = NativeTransitionWriter(self)
         self.control.manual_resumed = self.writes.async_reverify_windows
+        self.control.return_notice = self._return_notice
         self.control.write_barrier = self.writes.async_barrier
         self.release_version = release_version
         self.api_version = max(wire.SUPPORTED_API_VERSIONS)
@@ -159,6 +161,16 @@ class SparkCoordinator(CommandDispatch, ExportSupervisor, DataUpdateCoordinator[
     def running(self) -> bool:
         """False from the moment unload or shutdown begins; write paths fence on it."""
         return self._running
+
+    def _return_notice(self, decision: TransitionDecision) -> None:
+        """Say why a manual session ended in Protect; withdraw that once Optimise is entered."""
+        notice = "ha_spark_return_to_optimise"
+        if decision.reasons:
+            notify_target.async_notice(
+                self.hass, self.entry, notification_id=notice, title="ha-spark is in Protect",
+                message=return_refused_message(decision.reasons))
+        elif decision.state is not None and decision.state.committed_mode == "optimise":
+            notify_target.async_dismiss(self.hass, notice)
 
     def _devices_validated(self) -> bool:
         """Every inverter of the current topology, matched against current probe evidence."""

@@ -419,3 +419,16 @@ async def test_a_malformed_deadline_is_refused_before_anything_is_sent(native, v
     native.integration_link = link()
     response = await post_mode(native, duration="until_tomorrow", expected_deadline=value)
     assert response.status_code == 400 and sent(native) == []
+
+
+async def test_cli_mode_refusal_names_what_the_integration_found_missing(
+    native, monkeypatch, capsys,
+):
+    submit = AsyncMock(side_effect=[
+        Reply(authority={"mode": "protect", "epoch": 4}),
+        Reply(error="preconditions_unmet", reasons=["fallback_valid", "live_session"]),
+    ])
+    monkeypatch.setattr(cli, "submit_socket", submit)
+    assert await cli._cmd_mode_set(native.settings, "optimise") == 1
+    assert capsys.readouterr().out == (
+        "[REFUSED] preconditions_unmet: fallback_valid; live_session\n")

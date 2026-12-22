@@ -1772,7 +1772,9 @@ async def _cmd_mode_set(
     else:
         reply = await submit_socket(settings, "mode", target=target, expected_epoch=epoch)
     if reply is None or reply.error:
-        detail = f": {reply.text}" if reply and reply.text else ""
+        # An integration's refusal names its reasons but carries no text.
+        words = (reply.text or "; ".join(reply.reasons)) if reply else ""
+        detail = f": {words}" if words else ""
         print(REFUSED if reply is None else f"[REFUSED] {reply.error}{detail}")
         return 1
     print(json.dumps(reply.authority, indent=2))

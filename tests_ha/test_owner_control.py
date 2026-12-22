@@ -64,7 +64,7 @@ async def test_activation_partial_failure_keeps_grant_and_retries(
     assert await store.async_initialise()
     writer = Writer()
     control.writer = writer
-    control.preconditions = lambda: Preconditions(True, True, True, True, True, True, True)
+    control.preconditions = lambda: Preconditions(*[True] * 8)
     with patch("custom_components.ha_spark.authority.authority_owner", return_value="integration"):
         await control.async_start(now=NOW, zone=ZONE)
         freezer.tick(timedelta(minutes=2))
@@ -122,7 +122,7 @@ async def test_refusals_and_failed_save_never_write(
         decision = await control.async_request(
             TransitionRequest(target="optimise"), now=NOW, zone=ZONE,
         )
-        assert decision.refusal == "preconditions_unmet" and len(decision.reasons) == 7
+        assert decision.refusal == "preconditions_unmet" and len(decision.reasons) == 8
         assert not writer.effects
         control.preconditions = lambda: Preconditions(True, True, True)
         with patch.object(control.store, "async_save", return_value=False):
@@ -147,6 +147,7 @@ async def test_manual_expiry_startup_grace_and_durable_session_epoch(
     }))
     writer = Writer()
     control.writer = writer
+    control.preconditions = lambda: Preconditions(True, True, True, True)
     with patch("custom_components.ha_spark.authority.authority_owner", return_value="integration"):
         await control.async_start(now=NOW, zone=ZONE)
         assert store.state is not None and store.state.manual_session is None
