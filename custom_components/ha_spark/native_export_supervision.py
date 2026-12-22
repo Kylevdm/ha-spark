@@ -55,6 +55,7 @@ class ExportSupervisor:
         guard: SupplyGuardLoop | None
         writes: NativeChargeBoundary
         emitted_transitions: frozenset[str]
+        owner_ended_events: set[EventIdentity]
 
         async def _async_admin_user(self, payload: Any) -> str | None:
             ...
@@ -279,6 +280,9 @@ class ExportSupervisor:
             now = dt_util.utcnow()
             if event is None or event.end <= now:
                 return
+            if not tripped and (event in self.owner_ended_events or
+                                native_export_log.owner_ended(state.export_transitions, event)):
+                return  # The owner ended this event: only they can supervise it again.
             if not tripped and any(row.event == event for row in state.export_supervisions):
                 return
             reason = "tripped" if tripped else None
@@ -357,9 +361,17 @@ class ExportSupervisor:
         if not dropped:
             return base.model_copy(update={"reason": "invalid_intent"})
         now = dt_util.utcnow()
-        if not await self.authority.async_save(state.model_copy(update={
+        event = dropped[0].event
+        # In memory first: a failed save must not let the opt-in take the event up again.
+        self.owner_ended_events.add(event)
+        candidate = state.model_copy(update={
             "export_supervisions": kept, "last_changed_at": now,
-        })):
+        })
+        for inverter_id in dict.fromkeys(row.inverter_id for row in dropped):
+            candidate = native_export_log.with_append(
+                candidate, inverter_id=inverter_id, event=event, kind="refused",
+                reason=native_export_log.OWNER_ENDED, at=now)
+        if not await self.authority.async_save(candidate):
             return base.model_copy(update={"reason": "authority_unknown"})
         # Authority to export ended with that save; the clear is a separate
         # cleanup obligation whose failure keeps its records for the tick.
@@ -410,10 +422,9 @@ class ExportSupervisor:
             candidate = state
             for inverter_id, event in native_export_log.held_at_start(
                     state.export_transitions, now):
-                record = latest_record(candidate.export_records, inverter_id)
-                if (record is not None and record.event == event
-                        and record.state in ("armed", "active", "preserved")):
+                if native_export_log.verified_record(candidate, inverter_id, event):
                     continue  # re-armed and verified after the hold
+                record = latest_record(candidate.export_records, inverter_id)
                 candidate = native_export_log.with_append(
                     candidate, inverter_id=inverter_id, event=event, kind="aborted",
                     at=now, reason="unverified",

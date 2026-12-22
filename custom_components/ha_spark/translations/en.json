@@ -96,6 +96,10 @@
       "title": "Site grid reading missing during an export",
       "description": "The whole-site grid power reading has been missing or stale for over two minutes while a supervised export is live. The export continues within the inverter's confirmed bound; the tripwire cannot watch the site export limit until the reading returns."
     },
+    "export_not_cleared": {
+      "title": "Export window not cleared on {inverter}",
+      "description": "The export window that ha-spark set on `{inverter}` for {start} to {end} on {date} has not been cleared and confirmed zero. The inverter stores the time but no date, so it may export at that time every day. ha-spark retries every 30 seconds, but not in Observe or while it can't reach the inverter. To stop it now, clear the timed discharge window at the inverter and check that it reads 00:00 to 00:00. This repair closes once ha-spark has confirmed that the window is zero, so in Observe it stays until you choose Protect or Optimise."
+    },
     "guard_manual_cut": {
       "title": "Supply guard is holding a charge cut",
       "description": "The supply guard has cut the charge current on this connection. During manual control it won't raise the current again by itself. Set the charge current yourself to restore charging."

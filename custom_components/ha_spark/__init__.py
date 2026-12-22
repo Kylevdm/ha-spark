@@ -78,6 +78,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: SparkConfigEntry) -> boo
             await coordinator.fallback.async_evaluate(now)
             await coordinator.async_retry_export_records(now)
             await coordinator.writes.async_retry_dated(now)
+        await coordinator.writes.async_check_export_repairs(now)
         await coordinator.clock.async_tick(now)
         coordinator.async_update_listeners()
 

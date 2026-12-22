@@ -167,7 +167,8 @@ get an export supervision automatically, with the export ratings the owner
 stored once. The admin who turned it on confirms each of those supervisions.
 It is off by default and native-only. It adds no new way to export: each
 automatic supervision passes the same checks as a manual one. Nobody needs to
-be present for an export it supervises.
+be present for an export it supervises. It never takes up again an event whose
+supervision the owner ended.
 (Decision: #720, ADR-0013.)
 _Avoid_: auto-export, export automation
 

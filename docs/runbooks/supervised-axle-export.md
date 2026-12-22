@@ -103,14 +103,14 @@ and does not control hardware. No notice replaces telemetry or cleanup checks.
 | `started` | **Axle export started**: timed-discharge current and window read back inside the window |
 | `cleanup_verified` | **Axle export cleanup verified**: resident export window cleared and read back |
 | `clock_hold` | **Axle export held: inverter clock**: retryable refusal, not a terminal abort |
-| `unverified` | **Axle export held: write not verified**: the window or discharge current did not read back before the event start; retried every pass, check its safe result. An event that starts without a verified arm is then normally **aborted** |
+| `unverified` | **Axle export held: write not verified**: the window or discharge current did not read back before the event start; retried every pass, check its safe result. An event that starts while still held is always **aborted**, whatever was logged before, and can't arm again |
 | `aborted` | **Axle export aborted**: refusal or failed operation; inspect its reason and safe result. Unless it followed `unverified`, a later plan can still arm the event |
 | `tripped` | **Axle export aborted**, reason **site export over limit**: the stop latch is saved, not proof cleanup succeeded |
 
 `not_supervised` generates an abort notice, but unless it followed `unverified`,
-supervising the event afterwards can still arm it. A trip shares the abort
-notice's deduplication step; do not expect a second abort message for the same
-event. A failed or unverified cancel can report **the Solis export state was
+supervising the event afterwards can still arm it. All aborts of one event, a
+trip included, share one deduplication step; do not expect a second abort message
+for the same event. A failed or unverified cancel can report **the Solis export state was
 not verified; switch to Observe and inspect it**. Follow the verified handover
 and inspect the device; do not read this as confirmation that it is safe.
 
@@ -142,9 +142,9 @@ Abort if the event changes unexpectedly, evidence becomes untrustworthy, a
 hold applies, telemetry cannot confirm safe direction and limits, a writer
 conflicts, a write fails, or export runs outside the paid window.
 
-1. Turn **Export during events** off if it is on; otherwise the next plan can supervise
-   the same event again. Then choose **End supervision** beside the active supervision on
-   the Mode screen, and confirm, to end export early.
+1. Choose **End supervision** beside the active supervision on the Mode screen, and
+   confirm, to end export early. **Export during events** can stay on: it doesn't
+   supervise that event again, unless the event's times change.
    Alternatively request Observe on the mode page or use the administrator's
    `ha_spark.set_observe` service. These are requests for verified cleanup,
    not evidence that the inverter has already stopped. Observe also releases a
@@ -158,7 +158,7 @@ conflicts, a write fails, or export runs outside the paid window.
    starting schedule, and releases owned holds before committing Observe.
    A failed handover remains visible; committed Observe itself writes nothing.
    On a native site Observe still completes if that schedule is missing or
-   refused, so check the inverter's charging schedule afterwards.
+   refused. A notice gives the reason; check the inverter's charging schedule.
 
 An unreadable event source is not a trusted cancellation. Only a still-live,
 verified record with current supervision can be preserved; untrusted reads
@@ -177,7 +177,8 @@ manually replacing the resident window.
    resident discharge window is empty and the battery has stopped the
    scheduled export. Record the cleanup notice, but do not use it alone as
    proof. Solar can still export; the tripwire never curtails PV-only export.
-3. If clearing fails, the record remains outstanding and retries in non-Observe
+3. If clearing fails, Home Assistant shows the repair **Export window not
+   cleared**, and the record remains outstanding and retries in non-Observe
    modes, including fallback. Keep supervision of the installation until the
    device is safe. Observe does not perform cleanup writes after commitment.
 4. Request Observe, wait for a completed handover, then record final mode,
