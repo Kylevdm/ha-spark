@@ -1,10 +1,11 @@
 # ADR-0001: Derived base load by energy balance
 
-Status: Accepted (2026-07-12)
+Status: Accepted (2026-07-12). Implemented. Changed on 2026-12-22
+([#956](https://github.com/Kylevdm/ha-spark/issues/956)): derived history can be rebuilt, not only computed once.
 
 ## Context
 
-ha-spark's load forecast has always used a single user-supplied consumption
+ha-spark's load forecast used a single user-supplied consumption
 sensor. On the maintainer's site, and according to the Competitive MVP epic
 (#43) on most real installs, that sensor includes battery charging. The
 forecast therefore follows the charge ha-spark itself scheduled the night
@@ -29,7 +30,8 @@ This is a pure function over Home Assistant's long-term component energy
 statistics (grid import/export, solar production, battery charge/discharge,
 EV charge), not a live calculation. It:
 
-- writes the existing ha-spark house-load statistic, so the rest of the
+- writes the existing `ha_spark:house_load` statistic (which `backfill-load --from`
+  can still fill from a single sensor instead), so the rest of the
   forecast chain (ML, then slot profile, then daily median, then baseline) is
   unchanged and only its input data improves;
 - backfills history, so past load statistics are recomputed the same way and
@@ -61,5 +63,6 @@ EV charge), not a live calculation. It:
 - The forecast chain's model code is unaffected, since only its input series
   changes, so the ML/profile/median fallback chain and its tests carry over
   unchanged.
-- Backfill rewrites the historical load statistics. That is a one-time
-  recomputation you can audit, not a silent change in behaviour.
+- Derived history can be rebuilt. `backfill-load --derive --replace` rewrites the whole
+  series ([#956](https://github.com/Kylevdm/ha-spark/issues/956)), and the daemon
+  re-derives the last 48 hours after a plan run if grid import is configured. Both are recomputations you can audit.

@@ -205,6 +205,11 @@ one-supervised-event destination.
   and integration repairs are candidates for these, but none is proven for
   unattended use; the legacy overlay path has none of them.
   Trigger: unattended operation gets an owner.
+  **2026-12-22:** the native cutover finished on 2026-11-17
+  ([#663](https://github.com/Kylevdm/ha-spark/issues/663)), and the owner
+  allowed unattended native export under the durable opt-in, accepting (1) as a
+  stated risk (ADR-0013). What is left here is (1), a device-resident bound, and
+  the legacy path.
 
 ### Release and installation observability (2026-09-12)
 

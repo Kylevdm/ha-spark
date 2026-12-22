@@ -6,7 +6,7 @@ site's topology and limits, shows the plan as entities and, on native Solis site
 On any one site, only one of the two may write hardware.
 
 This page covers how the parts fit together. [`CONTEXT.md`](../CONTEXT.md) defines the terms, the
-[ADRs](adr/) record why it is built this way, and module docstrings hold the detail.
+[ADRs](adr/README.md) record why it is built this way, and module docstrings hold the detail.
 
 ## The parts
 
@@ -109,7 +109,7 @@ Two questions decide every hardware write.
 **Which program owns the site?** The inverter transports in the site topology decide. If every inverter
 is native, the integration owns it. Otherwise the add-on does. A change of owner takes effect only after
 a durable handshake between the two, and nothing writes while it is pending
-([ADR-0005](adr/0005-integration-authority-and-operating-modes.md)).
+([ADR-0008](adr/0008-operating-mode-and-authority-lifecycle.md#two-authority-owners)).
 
 **What does the operating mode allow?** Observe previews the plan and writes nothing. Protect stops the
 battery discharging into a car. Optimise runs the plan. The mode lives in the owning program's authority

@@ -1,6 +1,6 @@
 # Planner-mediated overrides
 
-Status: accepted (2026-10-12), confirmed by the owner in [Manual override: force charge or stop charging by hand](https://github.com/Kylevdm/ha-spark/issues/255). This is a v1 planning contract, not implemented behavior. It settles the individual override command that [ADR-0005](0005-integration-authority-and-operating-modes.md) left distinct from temporary manual control, within the lifecycle of [ADR-0008](0008-operating-mode-and-authority-lifecycle.md).
+Status: accepted (2026-10-12, [#255](https://github.com/Kylevdm/ha-spark/issues/255)). **Not built.** The owner deferred it to after 1.0 on 2026-12-22 ([#1031](https://github.com/Kylevdm/ha-spark/issues/1031)). It settles the individual override command that [ADR-0005](0005-integration-authority-and-operating-modes.md) left distinct from temporary manual control, within the lifecycle of [ADR-0008](0008-operating-mode-and-authority-lifecycle.md).
 
 ## Decision
 
@@ -21,7 +21,7 @@ The cost is that an override does nothing without the add-on. Fallback is the sa
 | Don't charge | end time | end time |
 | Keep battery (no discharge) | end time | end time |
 
-There is no rate parameter. Charge now charges as fast as the charging allocation and supply guard allow. End-time choices mirror manual control: one hour (default), until tomorrow at the household-clock time from ADR-0008 (default 07:00), or a custom time no later than that. There is no "until cancelled". The owner may cancel at any time, and every end triggers a fresh replan. Forced export is out of scope for v1, because ADR-0007 bars unattended export without a device-resident bound.
+There is no rate parameter. Charge now charges as fast as the charging allocation and supply guard allow. End-time choices mirror manual control: one hour (default), until tomorrow at the household-clock time from ADR-0008 (default 07:00), or a custom time no later than that. There is no "until cancelled". The owner may cancel at any time, and every end triggers a fresh replan. Forced export is out of scope: ADR-0007 bars unattended export without a device-resident bound. [ADR-0013](0013-durable-opt-in-is-owner-export-supervision.md) has since allowed it for flexibility events, so review this when building.
 
 There is one override at a time for the whole site, and a new one replaces the current one after confirmation. Per-bank overrides would reopen the per-bank control that ADR-0008 ruled out of v1.
 
