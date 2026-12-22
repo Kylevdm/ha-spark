@@ -148,7 +148,7 @@ decision. (Decision: Q11, 2026-07-12.)
 A named battery-energy target at a specific time, computed *backwards* from an
 obligation (a flexibility event, or reaching the next cheap slot), with a
 one-sentence reason. Reservations are how the merit-order planner looks ahead,
-and every plan line must trace to one.
+and every plan line must trace to one or to a price (ADR-0002).
 (Decision: Q8, 2026-07-12.)
 
 **Flexibility event**:
@@ -165,7 +165,8 @@ The owner's durable, site-wide opt-in for every export flexibility event to
 get an export supervision automatically, with the export ratings the owner
 stored once. The admin who turned it on confirms each of those supervisions.
 It is off by default and native-only. It adds no new way to export: each
-automatic supervision passes the same checks as a manual one.
+automatic supervision passes the same checks as a manual one. Nobody needs to
+be present while it is on.
 (Decision: #720, ADR-0013.)
 _Avoid_: auto-export, export automation
 
@@ -173,6 +174,7 @@ _Avoid_: auto-export, export automation
 The owner's site-wide switch for whether the planner turns import flexibility
 events, from any source, into charge windows. It is on by default. It is a
 planner gate only, so import adds no new write path or supervision.
+Not built yet (#726).
 (Decision: #720, ADR-0013.)
 
 **SoC freshness**:
@@ -585,6 +587,7 @@ handover. Every override ends by itself, there is one at a time for the whole
 site, and limits, the supply guard and an applicable hold all outrank it. While
 the battery level is untrusted or the fallback charging schedule is in force,
 it is suspended and its end time keeps running.
+Not built yet (#1031).
 (Decision: #255, 2026-10-12.)
 _Avoid_: hold, pause, force, boost; manual control (that is the whole-site
 handover)

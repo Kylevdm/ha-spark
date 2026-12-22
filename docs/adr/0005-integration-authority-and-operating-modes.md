@@ -9,8 +9,24 @@ channel, not sent as HA services ([ADR-0008, amended by #291](0008-operating-mod
 Amended on 2026-10-17 by
 [Integration architecture: a universal core with per-device modules](https://github.com/Kylevdm/ha-spark/issues/336):
 device modules are in-tree only, and an owner-built device may be entity-backed.
-Detailed lifecycle contracts remain follow-up decisions on the v1 map.
-This is a planning record, not implemented behavior.
+Also amended by [ADR-0012](0012-native-modbus-replaces-the-overlay-hub.md) (transport)
+and [ADR-0014](0014-manual-soc-trust-override.md) (owner charge edits
+while SoC is untrusted).
+
+**State (2026-12-22, 0.51.2): implemented for native Solis sites and Solcast.**
+The AlphaESS module ([#360](https://github.com/Kylevdm/ha-spark/issues/360)) and the
+entity-backed V2L module ([#49](https://github.com/Kylevdm/ha-spark/issues/49)) are not
+built. The follow-up decisions at the end are all settled, by ADR-0006, ADR-0007,
+ADR-0008 and [ADR-0009](0009-planner-mediated-overrides.md).
+
+Two points differ from the text below:
+
+- **Add-on-owned sites.** "The integration owns writes, protection and fallback"
+  is true only of an integration-owned site
+  ([ADR-0008, two authority owners](0008-operating-mode-and-authority-lifecycle.md#amendment-2026-12-22-two-authority-owners)).
+- **Moving to Observe.** If restoring the fallback schedule is refused, or no
+  valid schedule is saved, the move to Observe still completes, with no notice
+  about the schedule. A write that fails or can't be verified still blocks it.
 
 The companion integration owns device I/O, entities, command validation,
 device limits, write authority, and read-back verification. The add-on owns

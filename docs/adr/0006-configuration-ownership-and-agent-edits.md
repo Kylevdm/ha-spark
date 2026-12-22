@@ -4,7 +4,23 @@
 `/data/agent_token` and the `agent_exposure` ladder are retired in favour of
 per-client API credentials at the `read` level.
 
-Status: accepted (2026-10-10), confirmed by the owner in [Config store: what leaves the Supervisor options, where it lives, and who edits it](https://github.com/Kylevdm/ha-spark/issues/253). Amended on 2026-10-12 by [#278](https://github.com/Kylevdm/ha-spark/issues/278) (approval on ingress, owner = any HA admin), and on 2026-10-15 by [#325](https://github.com/Kylevdm/ha-spark/issues/325) (protection evidence entities are integration-owned) and by [#314](https://github.com/Kylevdm/ha-spark/issues/314) (API clients with their own credentials). This is a v1 planning contract, not implemented behavior.
+**State (2026-12-22, 0.51.2): implemented in part.** The settings document, secrets
+file, owner editing, integration options and per-client credentials are built.
+Agent proposals and their approval are not
+([#640](https://github.com/Kylevdm/ha-spark/issues/640), Post-1.0), and nor is ingress
+onboarding ([#385](https://github.com/Kylevdm/ha-spark/issues/385)). Three points
+differ from the text below:
+
+- **Freshness limits are the owner's to set.** Each protection source has its own
+  maximum age, 300 seconds by default and up to 24 hours
+  ([#419](https://github.com/Kylevdm/ha-spark/issues/419),
+  [#679](https://github.com/Kylevdm/ha-spark/issues/679)).
+- **Protect needs no fallback schedule.** Only Optimise does
+  ([ADR-0008](0008-operating-mode-and-authority-lifecycle.md)).
+- **Integration-owned fields are edited only in the integration's options in Home
+  Assistant.** Ingress points there; it has no command to change them.
+
+Status: accepted (2026-10-10), confirmed by the owner in [Config store: what leaves the Supervisor options, where it lives, and who edits it](https://github.com/Kylevdm/ha-spark/issues/253). Amended on 2026-10-12 by [#278](https://github.com/Kylevdm/ha-spark/issues/278) (approval on ingress, owner = any HA admin), and on 2026-10-15 by [#325](https://github.com/Kylevdm/ha-spark/issues/325) (protection evidence entities are integration-owned) and by [#314](https://github.com/Kylevdm/ha-spark/issues/314) (API clients with their own credentials). Implemented in part, see the state note above.
 
 The companion integration must execute protection and fallback while the add-on is unavailable. It therefore owns its device connections, validated device, bank, and site limits, fixed fallback charging schedule, and durable manual-control state. The add-on owns planning, tariff, UI, and agent settings. The ingress UI is the primary editor for both, but each field has one authoritative owner. This differs from a [Zigbee2MQTT-style add-on-owned device bridge](https://www.zigbee2mqtt.io/guide/usage/integrations/home_assistant.html) because the agreed fallback requirement survives an add-on outage.
 

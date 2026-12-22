@@ -436,9 +436,9 @@ state. Never edit authority files or restore a retired authority file, even duri
 
 **Before removing the integration**, call `ha_spark.set_observe` and wait for verified handover,
 or disable the integration and verify the handover. Removal itself cannot release a hold after
-Home Assistant unloads the integration. If you see **ha-spark handover incomplete** and a hold
-was left in place, check the inverter. Its power switch may remain Off until you turn it On
-using the inverter's own controls.
+Home Assistant unloads the integration, or clear an export window. If you see **ha-spark handover
+incomplete**, check the inverter. Its power switch may remain Off until you turn it On using the
+inverter's own controls, and a timed discharge window left set repeats every day until you clear it.
 
 #### Owner services and temporary manual control
 
@@ -603,8 +603,9 @@ are always persistent.
 
 ### Native supervised export
 
-**Be present throughout preparation, export and verified cleanup. Do not run unattended.**
-Follow the [supervised export runbook](../docs/runbooks/supervised-axle-export.md). Native export
+**When you supervise an export yourself, be present throughout preparation, export and verified
+cleanup.** Follow the [supervised export runbook](../docs/runbooks/supervised-axle-export.md). Only
+[Export during events](#export-during-events) may run unattended; read its risk first. Native export
 runs only in Optimise with live owner supervision for that event, never in Protect, Observe,
 fallback or manual control. [Export during events](#export-during-events) is another way for the
 owner to grant supervision, not another write path.
@@ -642,6 +643,13 @@ means cleanup is still owed.
 
 This site-wide opt-in is off by default. It grants the same supervision as the manual procedure
 for each export flexibility event. The [supervision checks](#native-supervised-export) still apply.
+Nobody needs to be present while it is on.
+
+**Risk: an export can repeat if Home Assistant stops.** The export window in the inverter has a time
+but no date. If Home Assistant or the integration stops while a window is set, that export runs to
+its end without the tripwire, then repeats at the same time every day. It stops when ha-spark runs
+again and clears the window, or when you clear the timed discharge window at the inverter. After an
+outage during an event, check that **Export record** shows it cleared.
 
 1. In native **Options → Flexibility events**, enter every inverter's rated output in watts.
    With the opt-in off, leave all fields empty to clear the ratings.
@@ -1473,7 +1481,8 @@ it restores only the charge window, leaves the switch Off, sends a notice and re
 hold on restart.
 On an integration-owned site the add-on does not write a safe state; the integration can keep
 protection while Home Assistant runs. A forced stop or outage isn't a verified handover.
-See the [legacy handover procedure](../docs/adr/0003-ha-spark-owns-the-solis-inverter.md).
+To hand a legacy inverter back to other automations, choose Observe and wait for the verified
+handover before you enable them. Observe doesn't erase the schedule stored in the inverter.
 
 ### Add-on commands
 

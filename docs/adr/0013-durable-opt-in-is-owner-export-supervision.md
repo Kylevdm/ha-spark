@@ -1,6 +1,7 @@
 # ADR-0013: The owner's durable opt-in counts as owner export supervision
 
-Status: Accepted (#720 / #722).
+Status: Accepted (#720 / #722). Amended on 2026-12-22 (unattended export; import
+switch not built).
 
 ## Context
 
@@ -34,6 +35,26 @@ only the ratings, and they can't be changed while the opt-in is on.
 **Import during events** is a planner gate only. Import writes keep today's
 gates: the operating mode, the charge boundary and the grid-charge permission.
 No supervision is added for import.
+
+## Amendment (2026-12-22): unattended export is allowed
+
+[ADR-0007](0007-protection-evidence-and-outage-boundary.md) bans unattended
+export where the inverter's window repeats daily and nothing in the device ends
+it. This ADR didn't mention that ban. The owner ruled on 2026-12-22 that the
+opt-in is a deliberate exception to it: with **Export during events** on, nobody
+needs to be present.
+
+**The remaining risk.** The export window in the inverter has a time of day and
+no date. If Home Assistant or the integration stops while a window is armed, that
+export runs to its end time without the tripwire. The window then repeats at the same time every day until ha-spark is running again
+and clears it, or the owner clears it at the inverter.
+
+The exception covers only native sites with the opt-in on. An export the owner
+supervises by hand, and any export on an add-on-owned site, still needs someone
+present.
+
+**Import during events is not built** ([#726](https://github.com/Kylevdm/ha-spark/issues/726),
+Post-1.0). The paragraph above describes the intended switch.
 
 ## Consequences
 

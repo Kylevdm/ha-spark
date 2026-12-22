@@ -1,6 +1,6 @@
 # Planner-mediated overrides
 
-Status: accepted (2026-10-12), confirmed by the owner in [Manual override: force charge or stop charging by hand](https://github.com/Kylevdm/ha-spark/issues/255). This is a v1 planning contract, not implemented behavior. It settles the individual override command that [ADR-0005](0005-integration-authority-and-operating-modes.md) left distinct from temporary manual control, within the lifecycle of [ADR-0008](0008-operating-mode-and-authority-lifecycle.md).
+Status: accepted (2026-10-12), confirmed by the owner in [Manual override: force charge or stop charging by hand](https://github.com/Kylevdm/ha-spark/issues/255). **Not built.** The owner deferred it to after 1.0 on 2026-12-22 ([#1031](https://github.com/Kylevdm/ha-spark/issues/1031)). Its reason for leaving out forced export has since weakened: [ADR-0013](0013-durable-opt-in-is-owner-export-supervision.md) allows unattended native export. It settles the individual override command that [ADR-0005](0005-integration-authority-and-operating-modes.md) left distinct from temporary manual control, within the lifecycle of [ADR-0008](0008-operating-mode-and-authority-lifecycle.md).
 
 ## Decision
 

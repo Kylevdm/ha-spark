@@ -1,6 +1,10 @@
 # ADR-0015: A dispatch hold may hand its switch to a dispatch purchase window
 
-Status: Accepted (#769, owner decisions 2026-11-23).
+Status: Accepted (#769, owner decisions 2026-11-23). Amends
+[ADR-0007](0007-protection-evidence-and-outage-boundary.md): the switch can be
+`On` while a dispatch hold stands. Amended by
+[ADR-0016](0016-corroborated-addon-dispatch-windows.md): a corroborated
+add-on window also counts as a live trusted dispatch.
 
 ## Context
 
@@ -80,4 +84,4 @@ api_version 6; the add-on reads it only from a v6 snapshot carrying `true`.
   A failed authority save likewise fences every write. Owner-accepted.
 - After a restart the "never again" latch and the repair are gone; the hold's
   own Off and notice remain.
-- The 2 % target edge is still untested live (#704).
+- The 2 % target edge is still untested live ([#705](https://github.com/Kylevdm/ha-spark/issues/705)).

@@ -1,6 +1,13 @@
 # ADR-0004: Read Weekend Happy Hours from the Octopus backend endpoint
 
-Status: Accepted (2026-10-07)
+Status: Accepted (2026-10-07). Amended on 2026-12-22:
+
+- The setting is a `Settings` field, not an entry in `config.yaml` or
+  `_OPTION_KEYS`; those no longer take new settings
+  ([ADR-0006](0006-configuration-ownership-and-agent-edits.md)).
+- A booked hour now fills the battery to 100 % and then holds it, rather than
+  charging to the cap
+  ([ADR-0017](0017-happy-hour-fills-to-full-and-holds.md)).
 
 ## Context
 

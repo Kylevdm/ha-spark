@@ -1,6 +1,9 @@
 # ADR-0014: The owner may override SoC trust for their own manual charge edits
 
-Status: Accepted (#766; review follow-ups 2026-11-23).
+Status: Accepted (#766; review follow-ups 2026-11-23). An exception to the
+invalid-SoC rule in
+[ADR-0007](0007-protection-evidence-and-outage-boundary.md) and
+[ADR-0008](0008-operating-mode-and-authority-lifecycle.md).
 
 ## Context
 

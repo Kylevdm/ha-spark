@@ -1,6 +1,10 @@
 # ADR-0012: Native Modbus replaces the Solis overlay hub
 
-Status: Accepted (#562 / #588, phase 8 of #563).
+Status: Accepted (#562 / #588, phase 8 of #563). The reference site's cutover
+finished on 2026-11-17 ([#663](https://github.com/Kylevdm/ha-spark/issues/663)). For native
+sites this replaces the whole of ADR-0003's cutover runbook, not only its
+overlay step. [ADR-0013](0013-durable-opt-in-is-owner-export-supervision.md)
+is the later decision on unattended export.
 
 ## Context
 

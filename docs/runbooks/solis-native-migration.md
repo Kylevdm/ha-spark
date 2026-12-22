@@ -270,9 +270,10 @@ Protect. Watch the first verified hold and release actions. After a successful
 24 hours, review readiness again before explicitly choosing Optimise, with a
 live add-on and trusted SoC; watch the first verified plan actions.
 
-Do not enable unattended export: Slot 1 repeats daily without a resident expiry;
-native export requires live owner supervision under
-[ADR-0007](../adr/0007-protection-evidence-and-outage-boundary.md). The live Axle
+Leave **Export during events** off during this migration, and supervise any export
+yourself. Slot 1 repeats daily without a resident expiry;
+[ADR-0013](../adr/0013-durable-opt-in-is-owner-export-supervision.md) states the
+risk of running it unattended later. The live Axle
 proof remains an RC-line item, not a prerequisite for this code release.
 
 - [ ] Notify target, native protection evidence, fallback schedule, SoC trust policy

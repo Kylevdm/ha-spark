@@ -1,6 +1,6 @@
 # In-app assistant and chat providers
 
-Status: accepted (2026-10-14), confirmed by the owner in [Chat UX: streaming, history, offline fallback, and pending proposals](https://github.com/Kylevdm/ha-spark/issues/310). This is a v1 planning contract, not implemented behavior. It amends the standing decision of a single remote Ollama tier.
+Status: accepted (2026-10-14), confirmed by the owner in [Chat UX: streaming, history, offline fallback, and pending proposals](https://github.com/Kylevdm/ha-spark/issues/310). Not built as of 0.51.2. Amended on 2026-12-03 and 2026-12-22, at the end. It amends the standing decision of a single remote Ollama tier.
 
 ## Decision
 
@@ -26,4 +26,8 @@ We rejected:
 - Each turn rebuilds a fresh grounding snapshot as the system prompt, so answers never rest on conversation history alone. The snapshot outranks the history. Only user text and final assistant text are stored, per HA user, for 30 days. Tool results are never replayed.
 - The Telegram phone surface stays on the one-shot router in v1.
 
+## Amendments
+
 Amended in part by [#621](https://github.com/Kylevdm/ha-spark/issues/621) (2026-12-03): 0.50.0 chat is Ollama plus the offline fallback, default `read`, no Telegram and no proposals; the OpenAI-compatible provider is Post-1.0 (#630).
+
+Amended on 2026-12-22: chat moved to 1.1.0; 0.50.0 shipped without it. Under #621 the conversation is kept in memory only and is lost on restart. Stored history is [#625](https://github.com/Kylevdm/ha-spark/issues/625), Post-1.0. An Anthropic Messages provider is no longer ruled out ([#631](https://github.com/Kylevdm/ha-spark/issues/631), Post-1.0).

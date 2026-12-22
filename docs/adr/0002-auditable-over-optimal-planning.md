@@ -1,6 +1,9 @@
 # ADR-0002: Auditable-over-optimal planning
 
-Status: Accepted (2026-07-12)
+Status: Accepted (2026-07-12). Amended on 2026-12-22: the planner does not
+dispatch car energy. Since [#776](https://github.com/Kylevdm/ha-spark/issues/776) ha-spark
+tallies what the car supplies and says when it is needed, so "car-refilled
+energy" and "V2L refill" below describe no current planner step.
 
 ## Context
 

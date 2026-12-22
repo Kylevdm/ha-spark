@@ -1,9 +1,14 @@
 # ADR-0003: ha-spark is the sole owner of the Solis inverter
 
-Status: Accepted (2026-09-06). The v1 integration ownership and temporary
-manual-handover architecture is amended by
-[ADR-0005](0005-integration-authority-and-operating-modes.md); this document
-retains the historical hardware evidence and cutover requirements.
+Status: Accepted (2026-09-06). Amended by [ADR-0005](0005-integration-authority-and-operating-modes.md),
+[ADR-0007](0007-protection-evidence-and-outage-boundary.md),
+[ADR-0008](0008-operating-mode-and-authority-lifecycle.md),
+[ADR-0012](0012-native-modbus-replaces-the-overlay-hub.md),
+[ADR-0013](0013-durable-opt-in-is-owner-export-supervision.md),
+[ADR-0015](0015-dispatch-hold-handover.md) and
+[ADR-0018](0018-pack-telemetry-as-a-soc-source.md). **Read
+[What still holds](#amendment-2026-12-22-what-still-holds) first:** much of the
+text below describes the first, add-on-owned driver or a finished cutover.
 
 Amended since:
 
@@ -11,11 +16,63 @@ Amended since:
   inverter-resident")
 - 2026-09-08: control surface corrected (see "The driven control surface is
   the timed-slot registers, not RC")
-- 2026-09-09: reconciled with the implemented driver (see the runbook)
+- 2026-09-09: reconciled with the implemented driver
 - 2026-09-15: power-switch lifecycle completed (see "The power-switch
   lifecycle is closed")
 - 2026-10-17: scope clarified as control only (see "Scope: control, not
   sensing")
+- 2026-12-22: checked against 0.51.2 (see "What still holds")
+
+## Amendment (2026-12-22): what still holds
+
+These decisions stand:
+
+- ha-spark is the only controller of the Solis inverter. Anything else that
+  writes it must be disabled before the site enters Protect or Optimise.
+- It drives the timed slots, not RC.
+- It owns both edges of the power switch. The clock and the hold evidence decide
+  them, not a change of plan.
+- The coarse hold covers a battery-only inverter and doesn't generalise
+  ([#142](https://github.com/Kylevdm/ha-spark/issues/142)).
+
+"Native" below means `modbus.write_register` through the overlay hub. In
+[ADR-0012](0012-native-modbus-replaces-the-overlay-hub.md) and later ADRs
+it means the integration's own Modbus connection.
+
+These statements below no longer hold:
+
+- **Gate.** `proactive_mode` and per-device `control` are retired. The operating
+  mode is the only write gate ([ADR-0008](0008-operating-mode-and-authority-lifecycle.md)).
+- **Who writes.** On an integration-owned site the integration makes every
+  write, through its own connection, and switches the inverter with register
+  43007. `reconcile_holds`, `write_safe_state` and the overlay path run only on
+  add-on-owned sites.
+- **Holds are remembered.** They are durable records that survive a restart
+  ([ADR-0007](0007-protection-evidence-and-outage-boundary.md)). An `Off` that
+  ha-spark has no record of belongs to the owner and is never turned `On`.
+- **Release depends on SoC in Optimise.** Only holding is exempt from the SoC
+  guard. `On` waits until this plan's schedule, or the fallback schedule, has
+  been applied and read back, so a dead SoC sensor keeps a held switch `Off`
+  ([#424](https://github.com/Kylevdm/ha-spark/issues/424)). After five refusals the
+  check runs at most every ten minutes
+  ([#448](https://github.com/Kylevdm/ha-spark/issues/448)).
+- **Clean shutdown can leave the switch `Off`.** It does so while an EV hold is
+  recorded or a known dispatch end is still ahead
+  ([#426](https://github.com/Kylevdm/ha-spark/issues/426)).
+- **The car does start a hold** (ledger row 3), since
+  [#170](https://github.com/Kylevdm/ha-spark/issues/170). Inside the overnight
+  window it holds too, unless the window is verified and fresh evidence shows
+  the battery isn't discharging.
+- **A dispatch hold can leave the switch `On`** during a live handover
+  ([ADR-0015](0015-dispatch-hold-handover.md)).
+- **Slot 1 is not the only slot used.** Native sites arm dated daytime charge
+  windows in the charge half of Slot 2
+  ([#687](https://github.com/Kylevdm/ha-spark/issues/687)).
+- **SoC source.** Native sites can use battery packs as the bank's SoC source
+  ([ADR-0018](0018-pack-telemetry-as-a-soc-source.md)).
+- **RC code `1`.** Calling it force discharge is disputed by the
+  [register map](../research/solis-modbus-register-map.md), section 2b. RC stays
+  unused.
 
 ## Context
 
@@ -133,7 +190,7 @@ incumbent's behaviour is split into rules, and each rule has a disposition:
 |---|---|---|
 | 1 | Fixed overnight grid charge, 23:30 to 05:30 at 60 A. **Inverter-resident, not automation-driven** (see above) | **Replace** with planner-chosen dynamic charging through the *same* timed-slot registers the incumbent schedule uses (#84's driver plus #46's replan cadence, writing only on change). The outcome is the same cheap grid charge, with the planner choosing amount and timing instead of a fixed window. **No separate disarm step**: cutover's first replan overwrites Slot 1 with ha-spark's own computed values ([#100](https://github.com/Kylevdm/ha-spark/issues/100)). Disabling the mirror automations alone would not have stopped the old schedule, but taking over the registers it lived in does. |
 | 2 | Discharge-off during Octopus dispatch slots | **Keep.** Implemented: the planner emits dispatch `holds`, and since #140 the per-minute `reconcile_holds` pass drives both edges of the switch instead of only ever writing `Off`. |
-| 3 | Discharge-off while the car charges | **Demoted on 2026-09-08 by the map owner: not a cutover precondition.** The owner's supplier already controls EV charge timing, so a ha-spark discharge-off floor would be redundant control, not a safety gap. What's wanted is *awareness* rather than a hold, most likely smart-charging visibility through the Octopus integration or API. That is unscoped and parked in map #78's fog rather than tracked on #84. Charging the battery based on what the car is doing, weighing grid carbon, remains a separate feature (#98). |
+| 3 | Discharge-off while the car charges | **Superseded by [#170](https://github.com/Kylevdm/ha-spark/issues/170) and [ADR-0007](0007-protection-evidence-and-outage-boundary.md): the car starts a hold.** Originally: **Demoted on 2026-09-08 by the map owner: not a cutover precondition.** The owner's supplier already controls EV charge timing, so a ha-spark discharge-off floor would be redundant control, not a safety gap. What's wanted is *awareness* rather than a hold, most likely smart-charging visibility through the Octopus integration or API. That is unscoped and parked in map #78's fog rather than tracked on #84. Charging the battery based on what the car is doing, weighing grid carbon, remains a separate feature (#98). |
 | 4 | 05:30 "if dispatch still active, stay Off" boundary | **Drop.** It is an artefact of the fixed-window design and has no purpose under dynamic planning plus rule 2. |
 
 The RC path (register 43135) is uncontested, since no incumbent writes it, but
@@ -152,6 +209,10 @@ SoC. This completed the charge control surface. Commanded export (#57) was
 decided separately and ships as the supervised Axle export prototype (#51).
 
 ### The power-switch lifecycle is closed
+
+Changed since: holds are durable, release is no longer exempt from the SoC guard
+in Optimise, and a clean shutdown can leave the switch `Off`. See
+[What still holds](#amendment-2026-12-22-what-still-holds).
 
 This section supersedes the ADR's earlier statement that the driver "writes
 `Off` for holds but not `On` back". Since
@@ -219,61 +280,19 @@ require a second independent source.
 
 ## Cutover runbook
 
-Amended by [ADR-0012](0012-native-modbus-replaces-the-overlay-hub.md): native Solis uses the integration connection, not the overlay-install step below.
+Removed on 2026-12-22. Its steps used the retired `proactive_mode` setting, and
+the reference site finished its cutover on 2026-11-17
+([#663](https://github.com/Kylevdm/ha-spark/issues/663)). The original is in this
+file's history at 0.51.2.
 
-A human carries this out in Home Assistant. ha-spark never enables or disables
-Home Assistant automations itself; that stays with the operator.
-
-1. Run ha-spark in `proactive_mode = simulate`. Compare its intended
-   power-switch and timed-slot actions with the live incumbent until the
-   behaviour ledger above checks out: rules 1 and 2 satisfied, rule 4
-   confirmed irrelevant. Rule 3 is demoted and not a validation gate. The
-   power-switch lifecycle is **no longer a blocker** here, because #140 closed
-   it (see above). What still stands between a supervised run and retiring the
-   incumbent for *unattended* operation is narrower. An inverter-resident
-   Slot 1 program outlives ha-spark, and nothing clears it if ha-spark never
-   comes back. [#110](https://github.com/Kylevdm/ha-spark/issues/110) settled
-   that a stale charge window is a harmless fallback. A resident *export*
-   window still matters, because the register holds a wall-clock time with no
-   date, so the window repeats daily; bounding it is a precondition for
-   unattended operation. Supervised commissioning is
-   [#131](https://github.com/Kylevdm/ha-spark/issues/131). It returns
-   `proactive_mode` to `simulate` and does not by itself establish unattended
-   readiness.
-2. Install the [native overlay](../solis-control-modbus-overlay.yaml) by hand
-   if it isn't already present. Confirm Modbus TCP (`type: tcp`), gateway
-   multi-host mode, storage-type caching OFF, and healthy overlay reads. The
-   driver checks grid-charge permission through the work-mode sensor (33132,
-   input) and never changes work mode. Record the rollback baseline: the
-   charge current, all three window blocks, work mode, power-switch state, and
-   the automation states. Do nothing else to Slot 1. It is superseded, not
-   cleared, and the timed-mode bit stays armed. ha-spark's first replan after
-   cutover overwrites Slot 1 with its own computed start, end, and current.
-   Writing the 8-register window block is itself the commit (#84), so there is
-   no separate commit step.
-3. **Make sure any automations that write this inverter are disabled** before
-   you change the gate. That is the operator's job, not ha-spark's: ha-spark
-   doesn't enable or disable HA automations, and which automations exist varies
-   by installation. In **one coordinated step**, *disable* (not delete) the
-   four incumbent automations **and** set `proactive_mode = on`. Disabling
-   rather than deleting keeps them available for an instant rollback if
-   ha-spark misbehaves live. Watch the first replan replace Slot 1 and verify
-   its current, its window, and the unused slots. A failed or blocked program
-   is not a successful handover. Confirm that charging starts and stops on
-   battery and grid telemetry as well as in the register reads.
-4. **Invariant:** ha-spark is never in `proactive_mode = on` while the
-   incumbent automations are enabled, or while anything other than ha-spark's
-   own replan loop drives the timed-slot registers. Only one controller drives
-   the battery at a time. Returning to `simulate` stops new writes but doesn't
-   erase the resident program. To roll back: stop ha-spark's writes, restore
-   and verify the recorded register and power-switch state through HA, then
-   re-enable the incumbent automations, with the operator watching the result.
-
-The four incumbent automations, for the rollback record:
-`Solis on - grid charge slot starts (23:30)`,
-`Solis - grid charge slot ends (05:30)`,
-`Solis off - dispatch slot or car charging starts (daytime)`,
-`Solis on - dispatch slot or car charging ends`.
+- **Native sites:** follow the
+  [native migration and rollback runbook](../runbooks/solis-native-migration.md)
+  ([ADR-0012](0012-native-modbus-replaces-the-overlay-hub.md)).
+- **Add-on-owned (legacy) sites:** follow "Before enabling control" in the
+  [add-on documentation](../../ha_spark_addon/DOCS.md#before-enabling-control).
+  To hand the inverter back, choose Observe and wait for the verified handover
+  before you enable anything else that writes it. Observe doesn't erase the
+  schedule stored in the inverter.
 
 ## Alternatives considered
 

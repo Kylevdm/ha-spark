@@ -122,8 +122,13 @@ Export runs only in Optimise. On native Solis sites you supervise each event, or
 turn on **Export during events** to supervise them all
 ([ADR-0013](docs/adr/0013-durable-opt-in-is-owner-export-supervision.md)). If the
 grid reading goes over the site's export limit, a tripwire stops the export
-([how it works](ha_spark_addon/DOCS.md#native-supervised-export)). Don't run it
-unattended: follow the [runbook](docs/runbooks/supervised-axle-export.md).
+([how it works](ha_spark_addon/DOCS.md#native-supervised-export)).
+
+With **Export during events** on, nobody needs to be present, but there is a
+risk: if Home Assistant stops while an export window is set, the inverter repeats
+that export every day until ha-spark runs again or you clear the window. If you
+supervise an export yourself, or on a legacy Solis site, stay with it and follow
+the [runbook](docs/runbooks/supervised-axle-export.md).
 
 ## Design rules
 

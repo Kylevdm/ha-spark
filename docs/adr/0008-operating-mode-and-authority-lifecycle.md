@@ -1,6 +1,45 @@
 # Operating-mode and authority lifecycle
 
-Status: accepted (2026-10-12), confirmed by the owner in [Operating modes and authority: transitions, persistence, and recovery](https://github.com/Kylevdm/ha-spark/issues/266). Amended on 2026-10-13 by [Authenticate add-on commands across the HA service boundary](https://github.com/Kylevdm/ha-spark/issues/291) (add-on commands are fetched by the integration, not sent as services). Amended on 2026-10-15 by [Integration owner services, notifications, and behaviour on skew or unknown authority](https://github.com/Kylevdm/ha-spark/issues/324) (exit-only owner services, inverter clock sync, notification channels, version skew, and writes under unknown authority). Amended on 2026-10-24 by [Integration plan sensors, safeguard entities, and how state crosses the boundary](https://github.com/Kylevdm/ha-spark/issues/322) (the heartbeat carries the site snapshot and the plan summary). This is a v1 planning contract, not implemented behavior. It completes the lifecycle left open by [ADR-0005](0005-integration-authority-and-operating-modes.md), amends ADR-0005 and [ADR-0007](0007-protection-evidence-and-outage-boundary.md) where noted, and uses the stores fixed by [ADR-0006](0006-configuration-ownership-and-agent-edits.md).
+Status: accepted (2026-10-12), confirmed by the owner in [Operating modes and authority: transitions, persistence, and recovery](https://github.com/Kylevdm/ha-spark/issues/266). Amended on 2026-10-13 by [Authenticate add-on commands across the HA service boundary](https://github.com/Kylevdm/ha-spark/issues/291) (add-on commands are fetched by the integration, not sent as services). Amended on 2026-10-15 by [Integration owner services, notifications, and behaviour on skew or unknown authority](https://github.com/Kylevdm/ha-spark/issues/324) (exit-only owner services, inverter clock sync, notification channels, version skew, and writes under unknown authority). Amended on 2026-10-24 by [Integration plan sensors, safeguard entities, and how state crosses the boundary](https://github.com/Kylevdm/ha-spark/issues/322) (the heartbeat carries the site snapshot and the plan summary). Implemented as of 0.51.2, except everything about overrides, which is not built ([ADR-0009](0009-planner-mediated-overrides.md)). Amended on 2026-12-22, see [two authority owners](#amendment-2026-12-22-two-authority-owners) and [other changes](#amendment-2026-12-22-other-changes). It completes the lifecycle left open by [ADR-0005](0005-integration-authority-and-operating-modes.md), amends ADR-0005 and [ADR-0007](0007-protection-evidence-and-outage-boundary.md) where noted, and uses the stores fixed by [ADR-0006](0006-configuration-ownership-and-agent-edits.md).
+
+## Amendment (2026-12-22): two authority owners
+
+This ADR was written for sites where the integration is the only writer. Since
+0.31.0 ([#563](https://github.com/Kylevdm/ha-spark/issues/563)) each site has exactly one
+**authority owner**, the add-on or the integration. The inverter transports in the
+site topology decide which: all `native` means the integration, and any `legacy`
+inverter, or none, means the add-on. A change of owner takes effect only after a
+durable handshake, and nothing writes while it is pending.
+
+On an **add-on-owned** site, read the rest of this ADR with these differences:
+
+- The add-on's own durable store holds the mode, holds and epoch. The add-on writes
+  the hardware and runs protection.
+- There is no temporary manual control, and stopping the add-on stops protection.
+- An active mode needs exactly one inverter.
+
+## Amendment (2026-12-22): other changes
+
+- **Owner services.** `set_export_during_events` is not a de-escalation: it lets an
+  admin turn on standing export supervision
+  ([ADR-0013](0013-durable-opt-in-is-owner-export-supervision.md)). No service can
+  still move the site to Protect or Optimise.
+- **Protect writes charge current for the supply guard.** The guard cuts and restores
+  it in Protect as well as in Optimise.
+- **Removing the integration writes nothing.** Home Assistant closes its connections
+  first, so an armed export window stays in the inverter and repeats daily, and a hold
+  stays `Off`. The owner is told that the handover is incomplete. Disabling the
+  integration does make the handover attempt described below. Choose Observe before
+  removing it.
+- **Discharge edits need a manual session.** Home Assistant callers can't change
+  discharge current or times in plain Observe or Protect.
+- **There are two notify targets:** the integration's, and the add-on's
+  `notify_service`.
+- **SoC.** [ADR-0014](0014-manual-soc-trust-override.md) is an exception to
+  "invalid SoC blocks any write". The recovery time is the owner's setting,
+  `soc_recovery_minutes`, and
+  [ADR-0018](0018-pack-telemetry-as-a-soc-source.md) changes how it is
+  counted when battery packs are mapped.
 
 ## Scope and source of truth
 

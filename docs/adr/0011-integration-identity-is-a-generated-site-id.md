@@ -1,6 +1,6 @@
 # The integration's identity is a generated site id, never the discovery uuid
 
-Status: accepted (2026-10-15), confirmed by the owner in [Integration devices, identity and config entries](https://github.com/Kylevdm/ha-spark/issues/321). This is a v1 planning contract, not implemented behavior.
+Status: accepted (2026-10-15), confirmed by the owner in [Integration devices, identity and config entries](https://github.com/Kylevdm/ha-spark/issues/321). Implemented in part as of 0.51.2, see [the 2026-12-22 amendment](#amendment-2026-12-22-what-is-built).
 
 The companion integration has exactly one config entry per site (`single_config_entry`). Its `unique_id` is a site uuid generated once when the entry is created, whatever the source (Supervisor discovery or standalone adoption). It is never the Supervisor discovery uuid. Every identity the integration cannot read from hardware (the site, each bus or gateway, each battery bank) is derived from that site uuid plus a generated, stored suffix. Inverters use their hardware serial.
 
@@ -13,6 +13,21 @@ One entry per site is enforced by the config flow, not the manifest's
 step runs, which would block the per-boot discovery refresh. The linked add-on's
 refresh updates connection data silently; other flows cannot create a second
 site. The generated site identity and the intent above are unchanged.
+
+## Amendment (2026-12-22): what is built
+
+- **The serial check is not built.** The integration reads the serial and discards it.
+  It identifies an inverter by model, inverter type and TOU version only, so a same-model
+  replacement at the same address keeps the old one's claim, limits and export ratings.
+  The owner ruled that the check should be built
+  ([#1030](https://github.com/Kylevdm/ha-spark/issues/1030)). Until then, choose Observe
+  before replacing an inverter, turn off **Export during events**, and check its limits
+  and ratings before leaving Observe.
+- **The shipped id formats differ** from those listed below. A gateway's id is derived
+  from the config entry, host and port. An inverter's is the gateway id plus its Modbus
+  unit id, and a bank's comes from the config entry and bank id. Changing a gateway's host
+  or port therefore creates new entities and leaves the old statistics behind.
+- **Standalone adoption is not built.** Setup needs the add-on.
 
 ## Consequences
 
