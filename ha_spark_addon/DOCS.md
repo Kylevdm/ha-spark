@@ -118,6 +118,11 @@ feed the car. Stop the car charging first, unless you need Observe to stop an ex
 integration-owned site, if that release fails, later attempts wait until the car or dispatch has
 finished.
 
+On an integration-owned site, a move from Optimise to Observe goes ahead even if the
+[fallback charging](#soc-integrity-and-fallback) schedule is missing or its write is refused. You
+get a notice with the reason. Check the inverter's own charging schedule then: ha-spark hasn't
+restored it.
+
 **Mode** shows the authority owner, mode, fallback, holds and their ends, planned export and any
 native supervision or manual session. **Details** shows the progress and failing steps of a mode
 change. Use [Native supervised export](#native-supervised-export) to arm or stop an export.
@@ -486,6 +491,18 @@ add-on refuses it.
 Starting manual control cancels native export. Resuming Optimise needs a fresh verified plan
 or fallback; resuming Protect leaves charging edits in place.
 
+**Returning to Optimise.** ha-spark checks the conditions when the session ends. If they aren't
+met, the site goes to Protect, your charge settings stay as they are, and one notice says what is
+missing. It stays in Protect until you choose Optimise again.
+
+- If you took control in Protect and chose to return to Optimise, everything a direct change to
+  Optimise needs is checked, both when you choose it and when the session ends. One failed inverter
+  reading at that moment, or restarting Home Assistant across the end time, leaves you in Protect.
+- If you took control in Optimise, it needs only protection evidence, confirmed inverter limits and
+  a valid fallback charging schedule. If the add-on is stopped or SoC is untrusted, the site still
+  returns to Optimise, which starts fallback charging as usual. If you switched the inverter's grid
+  charging off during the session, switch it back on: Optimise can't charge from the grid without it.
+
 **Manual override of SoC trust.** Start with `keep_protection: false` and
 `override_soc_trust: true` to make your own charge current and window edits when SoC is
 untrusted. BMS, device, site and bank limits, the supply guard and read-back still apply.
@@ -635,11 +652,10 @@ fallback or manual control.
    and choose **Arm supervised export**. Native device export bounds use those ratings, verified
    against device identity and the gateway ownership claim. The sum on each connection must fit
    the site export limit. An enabled inverter export limit doesn't count; ha-spark never writes it.
-2. Keep **End supervision** ready. To abort, turn **Export during events** off if it is on, select
-   **End supervision** and confirm, then check the battery stops exporting. Supervision also ends
-   at the event's end, on loss of the bound, when leaving Optimise or when entering fallback or
-   manual control. A planner `none` clears the inverter's export window but keeps your manual
-   supervision until the event ends or you end it.
+2. Keep **End supervision** ready. To abort, select **End supervision** and confirm, then check the
+   battery stops exporting. Supervision also ends at the event's end, on loss of the bound, when
+   leaving Optimise or when entering fallback or manual control. A planner `none` clears the
+   inverter's export window but keeps your manual supervision until the event ends or you end it.
    An untrusted event read preserves only a live verified export. After restart the export
    must be re-verified, not replayed. Slot 1 arming waits until the clock-only window would
    next fire inside the dated event.
@@ -681,11 +697,16 @@ clear fails, the window can still run and repeat without it.
 **If Home Assistant, the integration or the add-on stopped or restarted while a window was set**,
 check **Export record**. Its `window_start` attribute says which window it is about. Only **cleared**,
 with `cleanup_verified` true, means that window is gone. **Preserved** only means that the window
-matched when last checked. Home Assistant raises no repair for a window that isn't cleared
-([#1033](https://github.com/Kylevdm/ha-spark/issues/1033)), so check it yourself.
+matched when last checked.
+
+While a window should be gone but isn't confirmed clear, Home Assistant shows the repair **Export
+window not cleared**, with the inverter and the window's times. It also shows in Observe and while
+the inverter can't be reached. It closes once ha-spark has confirmed that the window is zero.
+In Observe ha-spark doesn't check, so the repair stays until you choose Protect or Optimise, even if
+you cleared the window yourself. While Home Assistant is down nothing can warn you.
 
 - **Until the event ends**, ha-spark can keep the window or set it again, even if you clear it at
-  the inverter. To stop the export, turn the opt-in off, then use **End supervision**.
+  the inverter. To stop the export, use **End supervision**.
 - **After the event ends**, ha-spark clears the window, but only outside Observe and once it can
   reach the inverter. A re-added integration doesn't know about the old window.
 - **If it still isn't cleared, you can't tell, or Home Assistant is down**, clear the timed
@@ -701,9 +722,15 @@ To turn it on:
    and must still be an administrator when it runs.
 
 Turn it off before changing ratings. Turning it off keeps the ratings, prevents new automatic
-supervisions and leaves a live export running until you use **End supervision**. Turn it off first,
-or the next plan can supervise the same event again
-([#1034](https://github.com/Kylevdm/ha-spark/issues/1034)).
+supervisions and leaves a live export running until you use **End supervision**.
+
+**End supervision** stops the export for that event, and you can leave the opt-in on. ha-spark
+doesn't supervise that event automatically again, even after a restart, but still supervises
+other events. If the event's times change, it counts as a new event, so automatic supervision
+can take it up again after you ended it. To export in the event after all, supervise it by
+hand and stay with it. That doesn't work if ha-spark ever sent **Axle export held: write not
+verified** for the event: it then refuses every pass.
+
 Refusals are retried on later plans until the event ends, with one notice per reason per event.
 Automatic acceptances and refusals appear in the export log. A moved or cancelled event needs
 zero-confirmed cleanup before the next is armed. A planner `none` ends automatic supervision for
@@ -1401,8 +1428,10 @@ from the integration's [Notify target](#native-notify-target).
 Expect one notice for event acceptance, verified start, verified cleanup or abort.
 Native notices can include transitions while the add-on was down. Arming alone sends none. A
 clock hold is retried until the event ends. **Axle export held: write not verified** is retried until
-the event starts, and an abort after that notice blocks the event on that inverter for good. **After
-any other abort, a later plan or supervision can still arm the event.** An abort notice or a missed
+the event starts. An event that starts while still held is always aborted. An abort after that notice
+blocks the event on that inverter for good, even if you supervise it again. You get one abort notice
+per event, so if one was already sent, none follows the held notice. **After any other abort, a later
+plan or supervision can still arm the event.** An abort notice or a missed
 start doesn't mean the export is over: end supervision and check the window. A trip reports
 **site export over limit**, not verified cleanup, and sets the
 [stop latch](#native-supervised-export). A notice is never proof of successful hardware writes.

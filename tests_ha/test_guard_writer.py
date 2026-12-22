@@ -364,9 +364,14 @@ async def test_manual_start_does_not_seed_a_cut_inverter(
             await evaluate_once(guarded, grid_w=1000)
         assert not guard.limiting and native_transport.holding[43141] == 120
     elif clear_by == "resume":
+        # Without these the session would end in Protect (#1041), not in Optimise with a cut.
+        conditions = guarded.control.preconditions
+        guarded.control.preconditions = lambda: replace(
+            conditions(), evidence_configured=True, fallback_valid=True)
         decision = await guarded.control.async_request(TransitionRequest(target="resume"),
             now=datetime.now(UTC), zone=ZoneInfo("Europe/London"))
         assert decision.refusal is None
+        assert decision.state is not None and decision.state.committed_mode == "optimise"
         await evaluate_once(guarded, grid_w=1000)
         assert guard.limiting
     elif clear_by == "stop":

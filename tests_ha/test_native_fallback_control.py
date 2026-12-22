@@ -107,7 +107,8 @@ async def test_valid_false_without_a_schedule(
         **c.entry.options, "fallback": {"window_start": "23:30"}})
     now = datetime.now(UTC)
     await connect_soc(c, now)
-    assert not c.fallback.valid(now)
+    assert not c.fallback.valid()
+    assert c.fallback.grid_charge_permitted(now)
 
 
 async def test_retrying_after_a_failed_exit_plan(

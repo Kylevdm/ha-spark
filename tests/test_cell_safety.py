@@ -837,7 +837,7 @@ def test_stop_over_provisional_end_longer_than_24_hours() -> None:
     assert cs.stop_over(stop, provisional) is True
 
 
-# --- watch_gap (D4: gap watch) -----------------------------------------------
+# --- watch_gap (D7: gap watch) -----------------------------------------------
 
 E1 = T0 + timedelta(hours=1)
 E2 = T0 + timedelta(hours=2)
@@ -1257,3 +1257,15 @@ def test_a_clock_stepped_back_takes_no_minutes_away() -> None:
         state = fold(state, bank(gap_pack(at=at), taken_at=at), window_end=E1)
     summary = cs.watch_gap(state, empty_bank(E1), E1)[1]
     assert summary is not None and summary.minutes == 3.0
+
+
+def test_highest_cell_keeps_earlier_looks_and_ignores_looks_where_nothing_counts() -> None:
+    state = cs.GapState()
+    looks = ((0, "3.449", "3.600"), (60, "3.449", "3.500"), (65, "3.480", "3.700"))
+    for n, p1_low, p2_cell in looks:
+        at = T0 + seconds(n)
+        packs = (gap_pack("p1", low=p1_low, at=at),
+                 gap_pack("p2", high=p2_cell, low=p2_cell, at=at))
+        state = fold(state, bank(*packs, taken_at=at), window_end=E1)
+    summary = cs.watch_gap(state, empty_bank(E1), E1)[1]
+    assert summary == cs.GapSummary("p1", 0.051, T0, 3.6, 1.0)

@@ -143,6 +143,10 @@ def test_statistics_exposes_accuracy_reconciliation_and_session(tmp_path, monkey
     instants = [start + index * half_hour for index in range(48)]
     rows = [priced_row(at, 2, "statistics_fill") for at in instants]
     rows[0] = rows[0].model_copy(update={"import_session": "free_electricity"})
+    # An inferred night zero is left out of the coverage total (#1022).
+    rows[1].components["solar_generation"] = ComponentFlow(
+        kwh=0, provenance="statistics_fill", reason="sun_down",
+    )
     monkeypatch.setattr(EnergyLedger, "slots", AsyncMock(return_value=rows))
     monkeypatch.setattr(EveningForecastStore, "slots", AsyncMock(return_value=[
         SolarForecastSlot(start=start, p10_kwh=0, p50_kwh=1, p90_kwh=2),
@@ -164,6 +168,7 @@ def test_statistics_exposes_accuracy_reconciliation_and_session(tmp_path, monkey
     solar = body["solar_accuracy"]
     assert solar["mae_kwh"] == solar["bias_kwh"] == 1
     assert solar["scored_slots"] == 1
+    assert solar["total"] == (47 if kind == "day" else 7 * 48 - 1)
     assert solar["coverage"] == 1 / solar["total"]
     assert solar["reason"] is None
     if kind == "day":

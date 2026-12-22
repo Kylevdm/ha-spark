@@ -243,8 +243,18 @@ class CommandResult(Record):
     epoch: int | None = Field(default=None, ge=1)
     reasons: list[Literal[
         "devices_validated", "evidence_configured", "limits_confirmed", "fallback_valid",
-        "live_session", "soc_trusted", "soc_recovered",
-    ]] = Field(default_factory=list, max_length=7)
+        "grid_charge_permitted", "live_session", "soc_trusted", "soc_recovered",
+    ]] = Field(default_factory=list, max_length=8)
+
+    def for_older_addon(self) -> "CommandResult":
+        """The same result in the reasons add-ons up to 0.51.2 know.
+
+        Such an add-on refuses a result with any other reason and keeps its command pending.
+        It knows the grid-charge permission only as part of ``fallback_valid`` (#1041).
+        """
+        return self.model_copy(update={"reasons": list(dict.fromkeys(
+            "fallback_valid" if reason == "grid_charge_permitted" else reason
+            for reason in self.reasons))})
 
 
 class FetchRequest(Record):

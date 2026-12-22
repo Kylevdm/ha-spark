@@ -77,10 +77,12 @@ class NativeFallback:
             effective_limits(topology),
         )
 
-    def valid(self, now: datetime) -> bool:
-        """Optimise needs a valid schedule and a fresh grid-charge permission read."""
-        if isinstance(self._schedule(), str):
-            return False
+    def valid(self) -> bool:
+        """The saved schedule against the limits in force; nothing is read from the inverter."""
+        return not isinstance(self._schedule(), str)
+
+    def grid_charge_permitted(self, now: datetime) -> bool:
+        """A fresh read of every inverter's permission; one failed poll is enough to lose it."""
         native = self._native()
         if not native:
             return False
@@ -151,6 +153,12 @@ class NativeFallback:
         self.notices["unverified"] = (previous[0] if previous else now, previous is not None)
         self._create("unverified",
                      f"Fallback charging is not verified: {reason}.")
+
+    def _skipped(self, reason: str) -> None:
+        """The move to Observe goes on without the fallback schedule (#1033)."""
+        self._create("skipped",
+                     f"The move to Observe did not write the fallback charging schedule: {reason}. "
+                     "Check the inverter's own charging schedule.")
 
     def _in_force_notice(self) -> None:
         if self.notices.pop("unverified", None) is not None:
@@ -329,12 +337,23 @@ class NativeFallback:
     async def _write_fallback(self, state: AuthorityState, now: datetime) -> bool:
         schedule = self._schedule()
         target = state.transition.target if state.transition is not None else None
+        # Observe is the owner's safe exit; a refused restore must not trap it.
         if isinstance(schedule, str):
-            # Observe is the owner's safe exit; a refused restore must not trap it.
-            return target == "observe"
-        results = [await self._apply_one(i, schedule, state.epoch) for i in self._native()]
-        if all(result.outcome in ("applied", "unchanged") for result in results):
+            if target != "observe":
+                return False
+            self._skipped(schedule)
             return True
-        return target == "observe" and all(
-            result.outcome in ("applied", "unchanged", "refused") for result in results)
+        native = self._native()
+        results = [await self._apply_one(i, schedule, state.epoch) for i in native]
+        if all(result.outcome in ("applied", "unchanged") for result in results):
+            self._dismiss("skipped")
+            return True
+        if target != "observe" or not all(
+                result.outcome in ("applied", "unchanged", "refused") for result in results):
+            return False
+        self._skipped(", ".join(
+            f"{inverter.id}: {result.reason or 'refused'}"
+            for inverter, result in zip(native, results, strict=True)
+            if result.outcome == "refused"))
+        return True
 

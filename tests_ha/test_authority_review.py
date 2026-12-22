@@ -132,6 +132,7 @@ async def test_expiry_waits_for_startup_and_grace_starts_after_slow_reads(
 
     writer = SlowWriter()
     control.writer = None if failed_stage == "absent" else writer
+    control.preconditions = lambda: Preconditions(True, True, True, True)
     with patch("custom_components.ha_spark.authority.authority_owner", return_value="integration"):
         await control.async_start(now=NOW, zone=ZONE)
         await control.async_expire(now=NOW + timedelta(minutes=4), zone=ZONE)
@@ -142,6 +143,7 @@ async def test_expiry_waits_for_startup_and_grace_starts_after_slow_reads(
             assert not control.ready
         else:
             assert state.manual_session is None and state.epoch == 2
+            assert state.committed_mode == "optimise"
             assert control.grace_until == NOW + timedelta(minutes=7)
             assert not control.permits_non_protection(NOW + timedelta(minutes=5, seconds=59))
             assert not any(effect in writer.effects for effect in (

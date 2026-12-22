@@ -13,9 +13,12 @@ from custom_components.ha_spark.authority_store import (
 from custom_components.ha_spark.native_export_log import (
     MAX_PER_INVERTER,
     MAX_TOTAL,
+    OWNER_ENDED,
     TransitionKind,
     held_aborted,
     held_at_start,
+    never_arms,
+    owner_ended,
     trim,
     visible,
     with_acks,
@@ -171,3 +174,111 @@ def test_trim_keeps_held_abort_evidence_until_the_event_ends(acked: bool) -> Non
     kept, _ = trim(rows, NOW, reserve=1, reserve_inverter="inv1")
     assert sum(r.inverter_id == "inv1" for r in kept) == MAX_PER_INVERTER - 1
     assert held_aborted(kept, "inv1", EVENT)
+
+
+def test_an_owner_end_covers_its_event_only_until_that_event_ends() -> None:
+    state = with_append(fresh(), inverter_id="inv1", event=EVENT, kind="refused",
+                        reason="mode", at=NOW)
+    assert not owner_ended(state.export_transitions, EVENT)
+    state = with_append(state, inverter_id="inv1", event=EVENT, kind="refused",
+                        reason=OWNER_ENDED, at=NOW)
+    other = EventIdentity(direction="export", start=EVENT.start + timedelta(days=1),
+                          end=EVENT.end + timedelta(days=1))
+    assert owner_ended(state.export_transitions, EVENT)
+    assert not owner_ended(state.export_transitions, other)
+    assert visible(state.export_transitions, "inv1") == ()
+    assert owner_ended(with_pruned(state, EVENT.end - timedelta(seconds=1)).export_transitions,
+                       EVENT)
+    assert not owner_ended(with_pruned(state, EVENT.end).export_transitions, EVENT)
+
+
+@pytest.mark.parametrize("acked", [True, False])
+def test_log_pressure_never_drops_a_live_owner_end(acked: bool) -> None:
+    """A full log still records the end, and later rows and refusals never evict it."""
+    filler = EventIdentity(direction="export", start=NOW - timedelta(hours=1),
+                           end=NOW + timedelta(hours=5))
+    state = fresh().model_copy(update={"export_transitions": tuple(
+        row("accepted", event=filler, acked=acked) for _ in range(MAX_PER_INVERTER))})
+    state = with_append(state, inverter_id="inv1", event=EVENT, kind="refused",
+                        reason=OWNER_ENDED, at=NOW)
+    assert owner_ended(state.export_transitions, EVENT)
+    for index in range(MAX_PER_INVERTER):
+        event = EventIdentity(direction="export", start=EVENT.start,
+                              end=EVENT.end + timedelta(minutes=index + 1))
+        state = with_append(state, inverter_id="inv1", event=event, kind="accepted", at=NOW)
+    assert len(state.export_transitions) == MAX_PER_INVERTER
+    assert owner_ended(state.export_transitions, EVENT)
+
+
+# --- a hold is settled only by what comes after it (#1039) -------------------
+
+def log_of(*kinds: TransitionKind) -> AuthorityState:
+    state = fresh()
+    for index, kind in enumerate(kinds):
+        state = with_append(state, inverter_id="inv1", event=EVENT, kind=kind,
+                            at=NOW + timedelta(seconds=index))
+    return state
+
+
+def kinds_of(state: AuthorityState) -> list[str]:
+    return [item.kind for item in state.export_transitions]
+
+
+@pytest.mark.parametrize("before", [(), ("aborted",), ("armed",), ("aborted", "armed")])
+def test_an_event_held_at_its_start_is_aborted_whatever_came_before(
+    before: tuple[TransitionKind, ...],
+) -> None:
+    state = log_of(*before, "unverified")
+    assert not never_arms(state, "inv1", EVENT, EVENT.start - timedelta(seconds=1))
+    assert held_at_start(state.export_transitions, EVENT.start) == (("inv1", EVENT),)
+    # Barred from the start itself, before any abort is logged.
+    assert never_arms(state, "inv1", EVENT, EVENT.start)
+    assert not never_arms(state, "inv2", EVENT, EVENT.start)
+    state = with_append(state, inverter_id="inv1", event=EVENT, kind="aborted", at=EVENT.start)
+    assert kinds_of(state) == [*before, "unverified", "aborted"]
+    assert held_aborted(state.export_transitions, "inv1", EVENT)
+    assert held_at_start(state.export_transitions, EVENT.start) == ()
+    # Settled once: nothing later adds a row or lifts the bar.
+    for kind in ("aborted", "unverified"):
+        assert with_append(state, inverter_id="inv1", event=EVENT, kind=kind,
+                           at=EVENT.start) is state
+
+
+def test_the_last_of_hold_and_arm_decides_and_each_keeps_one_row() -> None:
+    held = log_of("armed", "unverified")
+    [armed, hold] = held.export_transitions
+    held = with_acks(held, [str(armed.id), str(hold.id)], NOW)
+    rearmed = with_append(held, inverter_id="inv1", event=EVENT, kind="armed", at=NOW)
+    assert kinds_of(rearmed) == ["unverified", "armed"]
+    assert held_at_start(rearmed.export_transitions, EVENT.start) == ()
+    assert not never_arms(rearmed, "inv1", EVENT, EVENT.start)
+    again = with_append(rearmed, inverter_id="inv1", event=EVENT, kind="unverified", at=NOW)
+    assert kinds_of(again) == ["armed", "unverified"]
+    assert held_at_start(again.export_transitions, EVENT.start) == (("inv1", EVENT),)
+    # The same rows, still acknowledged: flapping sends no second notice.
+    assert {item.id for item in again.export_transitions} == {armed.id, hold.id}
+    assert visible(again.export_transitions, "inv1") == ()
+    # Repeating the last one changes nothing.
+    assert with_append(again, inverter_id="inv1", event=EVENT, kind="unverified",
+                       at=NOW) is again
+
+
+def test_an_abort_with_no_hold_before_it_is_logged_once_and_bars_nothing() -> None:
+    state = log_of("aborted")
+    assert with_append(state, inverter_id="inv1", event=EVENT, kind="aborted", at=NOW) is state
+    assert not never_arms(state, "inv1", EVENT, EVENT.start)
+
+
+def test_an_abort_after_a_verified_arm_adds_no_second_row() -> None:
+    state = log_of("aborted", "unverified", "armed")
+    assert with_append(state, inverter_id="inv1", event=EVENT, kind="aborted", at=NOW) is state
+
+
+@pytest.mark.parametrize("acked", [True, False])
+def test_log_pressure_never_drops_an_open_hold(acked: bool) -> None:
+    filler = EventIdentity(direction="export", start=NOW - timedelta(hours=1),
+                           end=NOW + timedelta(hours=5))
+    rows = (row("unverified", acked=acked),) + tuple(
+        row("accepted", event=filler, acked=acked) for _ in range(MAX_PER_INVERTER - 1))
+    kept, _ = trim(rows, NOW, reserve=1, reserve_inverter="inv1")
+    assert held_at_start(kept, EVENT.start) == (("inv1", EVENT),)

@@ -138,8 +138,8 @@ class CommandResult(Record):
     epoch: int | None = Field(default=None, ge=1)
     reasons: list[Literal[
         "devices_validated", "evidence_configured", "limits_confirmed", "fallback_valid",
-        "live_session", "soc_trusted", "soc_recovered",
-    ]] = Field(default_factory=list, max_length=7)
+        "grid_charge_permitted", "live_session", "soc_trusted", "soc_recovered",
+    ]] = Field(default_factory=list, max_length=8)
 
 
 class FetchRequest(Record):
