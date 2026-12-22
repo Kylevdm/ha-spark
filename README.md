@@ -143,7 +143,8 @@ exactly one of the two allowed to write hardware.
   battery setpoint and can't issue a hardware command. It runs on your own Ollama
   server, and a deterministic parser answers when that is unreachable.
 - **A pure planner.** `compute_plan` takes inputs and config, returns a plan, and
-  does no I/O. Every plan line comes from a reservation or a price, so a test can
+  does no I/O. Every plan line comes from a reservation, a price or a named owner
+  setting, so a test can
   replay any decision ([why not an LP solver](docs/adr/0002-auditable-over-optimal-planning.md)).
 - **Gated writes.** The operating mode decides what may be written. ha-spark checks
   it again immediately before each write, then reads the value back.

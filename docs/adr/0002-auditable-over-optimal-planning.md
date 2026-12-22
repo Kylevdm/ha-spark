@@ -5,6 +5,13 @@ dispatch car energy. Since [#776](https://github.com/Kylevdm/ha-spark/issues/776
 tallies what the car supplies and says when it is needed, so "car-refilled
 energy" and "V2L refill" below describe no current planner step.
 
+Also amended on 2026-12-22, by the owner: every plan line traces to a
+reservation, a price **or a named owner setting**. Two features charge because
+of a setting: the balancing charge
+([#905](https://github.com/Kylevdm/ha-spark/issues/905)) and the `fill` charge
+strategy. Each still names its reason in the plan, and the rest of the decision
+stands.
+
 ## Context
 
 The Competitive MVP (epic #43) adds two things the existing single-window

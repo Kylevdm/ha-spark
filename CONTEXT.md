@@ -148,7 +148,8 @@ decision. (Decision: Q11, 2026-07-12.)
 A named battery-energy target at a specific time, computed *backwards* from an
 obligation (a flexibility event, or reaching the next cheap slot), with a
 one-sentence reason. Reservations are how the merit-order planner looks ahead,
-and every plan line must trace to one or to a price (ADR-0002).
+and every plan line must trace to one, to a price or to a named owner setting
+(ADR-0002).
 (Decision: Q8, 2026-07-12.)
 
 **Flexibility event**:

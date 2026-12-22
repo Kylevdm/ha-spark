@@ -665,7 +665,7 @@ This site-wide opt-in is off by default. It grants the same supervision as the m
 for each export flexibility event. The [supervision checks](#native-supervised-export) still apply.
 Nobody needs to be present for an export it supervises. Stay with any export that you or another
 administrator armed by hand, even while the opt-in is on. ha-spark doesn't show which kind a
-supervision is, so stay if you can't tell.
+supervision is ([#1040](https://github.com/Kylevdm/ha-spark/issues/1040)), so stay if you can't tell.
 
 **Risk: an export can repeat every day.** The export window in the inverter has a time but no date.
 ha-spark can set it up to a day before the event and clears it afterwards. If Home Assistant or the
@@ -1043,7 +1043,8 @@ The inverter clock must be fresh and within tolerance; see [Solis control](#soli
 at `none` unless you can be there. Before you leave, set it back to `none` and check that Slot 1's
 discharge window reads `00:00` to `00:00`. If it doesn't, or you can't read it, stay and move to
 Observe, which clears it. If that fails, clear it at the inverter. Setting `none` doesn't clear a
-window while SoC is untrusted or fallback is active, and stopping the add-on keeps a verified window
+window while SoC is untrusted or fallback is active
+([#1038](https://github.com/Kylevdm/ha-spark/issues/1038)), and stopping the add-on keeps a verified window
 for an event that hasn't ended. Follow the
 [supervised export runbook](../docs/runbooks/supervised-axle-export.md) for every live test.
 
@@ -1243,7 +1244,8 @@ ha-spark reads V2L but never switches it or assumes you will plug in. On a nativ
 needs exactly one V2L charger in topology with a power sensor, not `v2l_power_entity`.
 
 **Leave room for V2L in the battery bank's charge limit.** ha-spark doesn't subtract V2L current when
-it sets the inverter's charge current. If both can run at once, set the bank limit so that the two
+it sets the inverter's charge current
+([#1037](https://github.com/Kylevdm/ha-spark/issues/1037)). If both can run at once, set the bank limit so that the two
 together stay within what the battery allows.
 
 | Setting | What it must be |
