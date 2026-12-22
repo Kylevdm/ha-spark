@@ -284,7 +284,8 @@ def _instant(day: date, wall: time, zone: tzinfo, fold: int) -> datetime:
             after = middle
         else:
             before = middle
-    return after
+    # The bisection stops within a second above the skip, which falls on a whole second.
+    return after.replace(microsecond=0)
 
 
 def running_end(faces: Iterable[Face], at: datetime, zone: tzinfo) -> datetime | None:
@@ -405,8 +406,9 @@ def watch_gap(
 
     ``window_end`` is ``running_end`` for this sample on polled faces, or None
     when no window runs, so the watch adds no bus reads of its own. Samples
-    count only inside a window. One summary per window: sent on the first call
-    at or after the end being watched, whatever that sample's readings say,
+    count only while ``window_end`` says a window runs. One summary per window:
+    sent on the first call at or after the end being watched, whatever that
+    sample's readings say,
     then the state is empty for the next window. A sample counts only when both
     cells are fresh, reported within 30 s of each other, the highest is not
     below the lowest, it is at or above NEAR_FULL_V and the gap is above
@@ -441,9 +443,12 @@ def watch_gap(
         end = window_end
 
     counting: dict[str, tuple[float, float]] = {}
+    seen: list[float] = []
     for pack in sample.packs:
         highest = cell_volts(pack.highest, taken_at, pack.max_age)
-        if pack.lowest is None:
+        if highest is not None:
+            seen.append(highest)
+        if window_end is None or pack.lowest is None:
             continue
         lowest = cell_volts(pack.lowest, taken_at, pack.max_age)
         if highest is None or lowest is None:
@@ -464,7 +469,8 @@ def watch_gap(
     # An interval counts once when a pack counted at the previous sample and
     # counts again now; that is the union of the packs' unbroken stretches.
     if state.last_at is not None and any(pack_id in state.runs for pack_id in counting):
-        minutes_s += (taken_at - state.last_at).total_seconds()
+        # A clock stepped back must not take minutes away.
+        minutes_s += max(0.0, (taken_at - state.last_at).total_seconds())
     runs = {
         pack_id: run for pack_id, run in state.runs.items() if pack_id in counting
     }
@@ -477,11 +483,11 @@ def watch_gap(
 
     best_pack, best_gap_v, best_at = state.best_pack, state.best_gap_v, state.best_at
     highest_v = state.highest_v
-    for pack_id, (highest, gap) in counting.items():
+    if counting:
+        highest_v = max(seen if highest_v is None else [*seen, highest_v])
+    for pack_id, (_, gap) in counting.items():
         if best_gap_v is None or gap > best_gap_v:
             best_pack, best_gap_v, best_at = pack_id, gap, taken_at
-        if highest_v is None or highest > highest_v:
-            highest_v = highest
 
     return (
         GapState(

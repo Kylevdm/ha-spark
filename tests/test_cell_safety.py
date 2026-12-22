@@ -1110,14 +1110,14 @@ def test_the_end_is_kept_when_later_calls_pass_none() -> None:
     second_at = T0 + seconds(60)
     second = bank(gap_pack(high="3.500", low="3.449", at=second_at), taken_at=second_at)
     state = fold(state, second, window_end=E1)
-    # The window is over (the caller passes None) but the watch keeps the end
-    # it was given until a call reaches it.
+    # The window was cleared (the caller passes None): that sample doesn't count, but
+    # the watch keeps the end it was given until a call reaches it.
     third_at = T0 + seconds(70)
     third = bank(gap_pack(high="3.500", low="3.449", at=third_at), taken_at=third_at)
     state, summary = cs.watch_gap(state, third, None)
     assert summary is None
     _, summary = cs.watch_gap(state, empty_bank(E1), None)
-    assert summary == cs.GapSummary("p1", 0.051, T0, 3.5, 70.0 / 60.0)
+    assert summary == cs.GapSummary("p1", 0.051, T0, 3.5, 1.0)
 
 
 def test_an_earlier_end_is_not_followed() -> None:
@@ -1156,3 +1156,104 @@ def test_largest_gap_and_highest_cell_across_packs() -> None:
     # p1's 60 mV beats p2's 51 mV at the first sample; p2's 80 mV at the second
     # wins with its own pack and time, and 3.6 is the highest cell seen.
     assert summary == cs.GapSummary("p2", 0.08, at2, 3.6, 1.0)
+
+
+def test_memory_follows_a_climbing_cell() -> None:
+    mem = memory({"p1": 3.30})
+    mem, _ = cs.judge(mem, bank(pack_sample(value="3.500")))
+    lost = cs.judge(mem, bank(pack_sample(value="unavailable")))
+    assert lost[1] == cs.Trigger("pack_lost", T0, "p1", 3.5)
+
+
+@pytest.mark.parametrize("link_ok,bus", [(False, False), (True, True)])
+@pytest.mark.parametrize("value,stops", [("3.450", True), ("3.449", False)])
+def test_near_full_bound_by_link_and_bus(link_ok: bool, bus: bool, value: str, stops: bool) -> None:
+    _, trigger = cs.judge(memory(), bank(pack_sample(value=value, link_ok=link_ok), bus=bus))
+    assert trigger == (cs.Trigger("pack_lost", T0, "p1", 3.45) if stops else None)
+
+
+@pytest.mark.parametrize("index,word", [(4, 24), (5, 60), (14, 24), (15, 60), (24, 24), (25, 60)])
+def test_impossible_end_time_is_unreadable(index: int, word: int) -> None:
+    words = block((1, 0, 2, 0), (0, 30, 5, 30), (6, 0, 7, 0))
+    words[index] = word
+    assert cs.charge_faces(words) is None
+
+
+def test_no_window_whose_ends_are_both_skipped_ever_runs() -> None:
+    skip = datetime(2027, 3, 28, 1, 0, tzinfo=UTC)
+    running = [
+        (a, b) for a in range(60) for b in range(a + 1, 60)
+        if cs.running_end((cs.Face(time(1, a), time(1, b)),), skip, LONDON) is not None
+    ]
+    assert running == []
+
+
+def test_skipped_end_is_exact_for_every_minute() -> None:
+    at = datetime(2027, 3, 28, 0, 30, tzinfo=UTC)
+    ends = {cs.running_end((cs.Face(time(23, 0), time(1, m)),), at, LONDON) for m in range(60)}
+    assert ends == {datetime(2027, 3, 28, 1, 5, tzinfo=UTC)}
+
+
+def test_known_end_is_not_moved_by_a_replan() -> None:
+    stop = cs.Stop(TRIGGER, datetime(2026, 11, 10, 5, 35, tzinfo=UTC), True)
+    assert cs.update_end(stop, [block((0, 30, 7, 30))], UTC_ZONE) == stop
+    assert cs.update_end(stop, [block((6, 0, 7, 0))], UTC_ZONE) == stop
+
+
+def test_provisional_end_never_moves_earlier_while_still_unreadable() -> None:
+    stop = cs.Stop(TRIGGER, datetime(2026, 11, 10, 5, 35, tzinfo=UTC), False)
+    assert cs.update_end(stop, [block((0, 30, 3, 0)), None], UTC_ZONE) == stop
+
+
+@pytest.mark.parametrize("high,low", [("3.500", "3.450"), ("3.500", "3.560")])
+def test_50mv_and_an_inverted_pair_held_two_minutes_give_nothing(high: str, low: str) -> None:
+    state = cs.GapState()
+    for n in (0, 60, 120):
+        at = T0 + seconds(n)
+        state = fold(state, bank(gap_pack(high=high, low=low, at=at), taken_at=at), window_end=E1)
+    assert cs.watch_gap(state, empty_bank(E1), E1)[1] is None
+
+
+def test_the_minute_must_be_on_one_pack() -> None:
+    state = cs.GapState()
+    for n, who in ((0, "a"), (40, "ab"), (80, "b")):
+        at = T0 + seconds(n)
+        state = fold(state, bank(*[gap_pack(i, at=at) for i in who], taken_at=at), window_end=E1)
+    assert cs.watch_gap(state, empty_bank(E1), E1)[1] is None
+
+
+def test_a_handover_between_packs_adds_no_minutes() -> None:
+    state = cs.GapState()
+    for n, who in ((0, "a"), (60, "a"), (90, "b"), (100, "b")):
+        at = T0 + seconds(n)
+        state = fold(state, bank(*[gap_pack(i, at=at) for i in who], taken_at=at), window_end=E1)
+    summary = cs.watch_gap(state, empty_bank(E1), E1)[1]
+    assert summary == cs.GapSummary("a", 0.051, T0, 3.5, 70.0 / 60.0)
+
+
+def test_highest_cell_is_the_highest_on_any_pack() -> None:
+    state = cs.GapState()
+    for n in (0, 60):
+        at = T0 + seconds(n)
+        packs = (gap_pack("p1", at=at), gap_pack("p2", high="3.600", low="3.580", at=at))
+        state = fold(state, bank(*packs, taken_at=at), window_end=E1)
+    summary = cs.watch_gap(state, empty_bank(E1), E1)[1]
+    assert summary == cs.GapSummary("p1", 0.051, T0, 3.6, 1.0)
+
+
+def test_a_sample_with_no_window_running_does_not_count() -> None:
+    first = bank(gap_pack(at=T0), taken_at=T0)
+    state = fold(cs.GapState(), first, window_end=E1)
+    for n in (60, 120):
+        at = T0 + seconds(n)
+        state = fold(state, bank(gap_pack(at=at), taken_at=at), window_end=None)
+    assert cs.watch_gap(state, empty_bank(E1), None)[1] is None
+
+
+def test_a_clock_stepped_back_takes_no_minutes_away() -> None:
+    state = cs.GapState()
+    for n in (0, 60, 120, -3480, -3420):
+        at = T0 + seconds(n)
+        state = fold(state, bank(gap_pack(at=at), taken_at=at), window_end=E1)
+    summary = cs.watch_gap(state, empty_bank(E1), E1)[1]
+    assert summary is not None and summary.minutes == 3.0
