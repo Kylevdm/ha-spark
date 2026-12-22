@@ -255,9 +255,9 @@ async def test_manual_then_automatic_acceptance_records_both_sources(
 ) -> None:
     await writer._async_dispatch_command(command(writer))
     assert writer.authority.state is not None
-    [row] = writer.authority.state.export_supervisions
-    await writer._async_dispatch_command(command(writer, kind="end_supervision",
-                                                 supervision_id=str(row.id)))
+    # Not ended by the owner, whose end would keep the opt-in off this event (#1034).
+    assert await writer.authority.async_save(
+        writer.authority.state.model_copy(update={"export_supervisions": ()}))
     await enable(writer)
     await writer._async_dispatch_command(apply_command(writer, [window_intent()]))
     accepted = [r for r in writer.authority.state.export_transitions if r.kind == "accepted"]

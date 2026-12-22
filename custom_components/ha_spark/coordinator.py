@@ -27,6 +27,7 @@ from homeassistant.util import dt as dt_util
 from . import flexibility_events, native_handover, wire
 from .authority import AuthorityStore
 from .authority_control import AuthorityControl
+from .authority_store import EventIdentity
 from .channel import Outcome, PollResult, async_poll
 from .command_dispatch import CommandConsumer, CommandDispatch
 from .const import DOMAIN
@@ -83,6 +84,9 @@ class SparkCoordinator(CommandDispatch, ExportSupervisor, DataUpdateCoordinator[
         self.entry = entry
         # Transition ids offered in the last snapshot built; only these may be acked.
         self.emitted_transitions: frozenset[str] = frozenset()
+        # Events whose supervision the owner ended this session (#1034); the durable
+        # mark is in the export log, and this one also covers a save that failed.
+        self.owner_ended_events: set[EventIdentity] = set()
         self.authority = AuthorityStore(hass, entry.entry_id, self.async_update_listeners)
         self.control = AuthorityControl(entry, self.authority)
         self.ownership = OwnershipStore(

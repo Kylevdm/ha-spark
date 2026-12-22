@@ -24,6 +24,10 @@ TransitionKind = Literal[
     "accepted", "armed", "started", "cleanup_verified", "aborted", "clock_hold", "tripped",
     "unverified", "refused",
 ]
+# The ``refused`` reason that marks an event whose supervision the owner ended (#1034).
+# A kind and a reason text every release since 0.33 can load, so a downgrade keeps the
+# store readable; it only forgets the mark.
+OWNER_ENDED = "owner_ended"
 
 
 def same_event(first: EventIdentity, second: EventIdentity) -> bool:
@@ -77,8 +81,18 @@ def held_aborted(
     return False
 
 
+def owner_ended(rows: Sequence[ExportTransition], event: EventIdentity) -> bool:
+    """The owner ended this event's supervision, so the opt-in never takes it up again.
+
+    Not a trip: it refuses automatic supervision only. The owner may still supervise
+    the event by hand, which leaves this mark in place until the event ends.
+    """
+    return any(row.kind == "refused" and row.reason == OWNER_ENDED
+               and same_event(row.event, event) for row in rows)
+
+
 def _latch_evidence(rows: Sequence[ExportTransition], now: datetime) -> set[UUID]:
-    """Row ids of held-abort latches whose event has not ended; trim keeps them."""
+    """Row ids of held-abort latches and owner ends whose event has not ended; trim keeps them."""
     held: dict[tuple[str, datetime, datetime, str], UUID] = {}
     pinned: set[UUID] = set()
     for row in rows:
@@ -89,6 +103,8 @@ def _latch_evidence(rows: Sequence[ExportTransition], now: datetime) -> set[UUID
             held.setdefault(key, row.id)
         elif row.kind == "aborted" and key in held:
             pinned.update((held[key], row.id))
+        elif row.kind == "refused" and row.reason == OWNER_ENDED:
+            pinned.add(row.id)
     return pinned
 
 
@@ -124,9 +140,9 @@ def trim(
     """
     kept = [row for row in rows
             if not ((row.acked or row.kind == "refused") and row.event.end <= now)]
-    # A held-abort latch (review M2) is safety evidence until its event ends:
-    # evict it only when nothing else is left to drop (two rows per live held
-    # event; the per-inverter cap would need 32 such events at once).
+    # A held-abort latch (review M2) and an owner end are safety evidence until their
+    # event ends: evict them only when nothing else is left to drop (at most three
+    # rows per live event; the per-inverter cap would need 21 such events at once).
     pinned = _latch_evidence(kept, now)
     dropped_unacked = 0
     while True:
@@ -134,7 +150,7 @@ def trim(
         if within:
             break
         index = next((i for i, row in enumerate(kept)
-                      if row.kind == "refused"
+                      if row.kind == "refused" and row.id not in pinned
                       and (over is None or row.inverter_id == over)), None)
         if index is None:
             index = next((i for i, row in enumerate(kept)
@@ -167,7 +183,7 @@ def with_append(
         return state
     rows, dropped = trim(state.export_transitions, at, reserve=1,
                          reserve_inverter=inverter_id)
-    if kind == "refused":
+    if kind == "refused" and reason != OWNER_ENDED:
         kept_ids = {row.id for row in rows}
         if any(row.kind != "refused" and row.id not in kept_ids
                for row in with_pruned(state, at).export_transitions):

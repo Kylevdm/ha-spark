@@ -142,9 +142,9 @@ Abort if the event changes unexpectedly, evidence becomes untrustworthy, a
 hold applies, telemetry cannot confirm safe direction and limits, a writer
 conflicts, a write fails, or export runs outside the paid window.
 
-1. Turn **Export during events** off if it is on; otherwise the next plan can supervise
-   the same event again. Then choose **End supervision** beside the active supervision on
-   the Mode screen, and confirm, to end export early.
+1. Choose **End supervision** beside the active supervision on the Mode screen, and
+   confirm, to end export early. **Export during events** can stay on: it doesn't
+   supervise that event again, unless the event's times change.
    Alternatively request Observe on the mode page or use the administrator's
    `ha_spark.set_observe` service. These are requests for verified cleanup,
    not evidence that the inverter has already stopped. Observe also releases a

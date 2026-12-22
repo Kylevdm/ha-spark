@@ -635,11 +635,10 @@ fallback or manual control.
    and choose **Arm supervised export**. Native device export bounds use those ratings, verified
    against device identity and the gateway ownership claim. The sum on each connection must fit
    the site export limit. An enabled inverter export limit doesn't count; ha-spark never writes it.
-2. Keep **End supervision** ready. To abort, turn **Export during events** off if it is on, select
-   **End supervision** and confirm, then check the battery stops exporting. Supervision also ends
-   at the event's end, on loss of the bound, when leaving Optimise or when entering fallback or
-   manual control. A planner `none` clears the inverter's export window but keeps your manual
-   supervision until the event ends or you end it.
+2. Keep **End supervision** ready. To abort, select **End supervision** and confirm, then check the
+   battery stops exporting. Supervision also ends at the event's end, on loss of the bound, when
+   leaving Optimise or when entering fallback or manual control. A planner `none` clears the
+   inverter's export window but keeps your manual supervision until the event ends or you end it.
    An untrusted event read preserves only a live verified export. After restart the export
    must be re-verified, not replayed. Slot 1 arming waits until the clock-only window would
    next fire inside the dated event.
@@ -685,7 +684,7 @@ matched when last checked. Home Assistant raises no repair for a window that isn
 ([#1033](https://github.com/Kylevdm/ha-spark/issues/1033)), so check it yourself.
 
 - **Until the event ends**, ha-spark can keep the window or set it again, even if you clear it at
-  the inverter. To stop the export, turn the opt-in off, then use **End supervision**.
+  the inverter. To stop the export, use **End supervision**.
 - **After the event ends**, ha-spark clears the window, but only outside Observe and once it can
   reach the inverter. A re-added integration doesn't know about the old window.
 - **If it still isn't cleared, you can't tell, or Home Assistant is down**, clear the timed
@@ -701,9 +700,13 @@ To turn it on:
    and must still be an administrator when it runs.
 
 Turn it off before changing ratings. Turning it off keeps the ratings, prevents new automatic
-supervisions and leaves a live export running until you use **End supervision**. Turn it off first,
-or the next plan can supervise the same event again
-([#1034](https://github.com/Kylevdm/ha-spark/issues/1034)).
+supervisions and leaves a live export running until you use **End supervision**.
+
+**End supervision** stops the export for that event, and you can leave the opt-in on. ha-spark
+doesn't supervise that event automatically again, even after a restart, but still supervises
+other events. If the event's times change, it counts as a new event. To export in the event after
+all, supervise it by hand and stay with it.
+
 Refusals are retried on later plans until the event ends, with one notice per reason per event.
 Automatic acceptances and refusals appear in the export log. A moved or cancelled event needs
 zero-confirmed cleanup before the next is armed. A planner `none` ends automatic supervision for

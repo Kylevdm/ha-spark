@@ -13,9 +13,11 @@ from custom_components.ha_spark.authority_store import (
 from custom_components.ha_spark.native_export_log import (
     MAX_PER_INVERTER,
     MAX_TOTAL,
+    OWNER_ENDED,
     TransitionKind,
     held_aborted,
     held_at_start,
+    owner_ended,
     trim,
     visible,
     with_acks,
@@ -171,3 +173,37 @@ def test_trim_keeps_held_abort_evidence_until_the_event_ends(acked: bool) -> Non
     kept, _ = trim(rows, NOW, reserve=1, reserve_inverter="inv1")
     assert sum(r.inverter_id == "inv1" for r in kept) == MAX_PER_INVERTER - 1
     assert held_aborted(kept, "inv1", EVENT)
+
+
+def test_an_owner_end_covers_its_event_only_until_that_event_ends() -> None:
+    state = with_append(fresh(), inverter_id="inv1", event=EVENT, kind="refused",
+                        reason="mode", at=NOW)
+    assert not owner_ended(state.export_transitions, EVENT)
+    state = with_append(state, inverter_id="inv1", event=EVENT, kind="refused",
+                        reason=OWNER_ENDED, at=NOW)
+    other = EventIdentity(direction="export", start=EVENT.start + timedelta(days=1),
+                          end=EVENT.end + timedelta(days=1))
+    assert owner_ended(state.export_transitions, EVENT)
+    assert not owner_ended(state.export_transitions, other)
+    assert visible(state.export_transitions, "inv1") == ()
+    assert owner_ended(with_pruned(state, EVENT.end - timedelta(seconds=1)).export_transitions,
+                       EVENT)
+    assert not owner_ended(with_pruned(state, EVENT.end).export_transitions, EVENT)
+
+
+@pytest.mark.parametrize("acked", [True, False])
+def test_log_pressure_never_drops_a_live_owner_end(acked: bool) -> None:
+    """A full log still records the end, and later rows and refusals never evict it."""
+    filler = EventIdentity(direction="export", start=NOW - timedelta(hours=1),
+                           end=NOW + timedelta(hours=5))
+    state = fresh().model_copy(update={"export_transitions": tuple(
+        row("accepted", event=filler, acked=acked) for _ in range(MAX_PER_INVERTER))})
+    state = with_append(state, inverter_id="inv1", event=EVENT, kind="refused",
+                        reason=OWNER_ENDED, at=NOW)
+    assert owner_ended(state.export_transitions, EVENT)
+    for index in range(MAX_PER_INVERTER):
+        event = EventIdentity(direction="export", start=EVENT.start,
+                              end=EVENT.end + timedelta(minutes=index + 1))
+        state = with_append(state, inverter_id="inv1", event=event, kind="accepted", at=NOW)
+    assert len(state.export_transitions) == MAX_PER_INVERTER
+    assert owner_ended(state.export_transitions, EVENT)
