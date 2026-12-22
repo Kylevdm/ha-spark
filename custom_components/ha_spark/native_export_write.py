@@ -2,7 +2,9 @@
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Literal, cast
+from uuid import NAMESPACE_URL, uuid5
 
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.util import dt as dt_util
 
 from . import native_export_log, native_write
@@ -18,6 +20,7 @@ from .commands import (
     IntentResult,
     WriteReason,
 )
+from .const import DOMAIN
 from .native_export import (
     EXPORT_CURRENT_A,
     DeviceExportFact,
@@ -337,6 +340,43 @@ class NativeExportWrites:
         record = latest_record(state.export_records, inverter_id)
         return None if record is None or record.state == "cleared" else record.event
 
+    def _export_issue_id(self, inverter_id: str) -> str:
+        key = uuid5(NAMESPACE_URL, f"{self.coordinator.entry.entry_id}:{inverter_id}")
+        return f"export_not_cleared_{key}"
+
+    async def async_check_export_repairs(self, now: datetime) -> None:
+        """One repair per inverter while its export window is still owed a clear (#1033).
+
+        The native tick calls it after the retry, so a routine cleanup raises nothing.
+        It reads the durable record only, never the device: it also works in Observe
+        and while the inverter is unreachable. With no record (a reset authority store)
+        a standing repair waits for the zero confirmation in ``_retire_after_zero``.
+        """
+        c = self.coordinator
+        async with c.control.lock:  # never judges a record half way through an arm or clear
+            state = c.authority.state
+            if state is None:
+                return
+            zone = c.control.household_zone() or UTC
+            for inverter_id in dict.fromkeys(row.inverter_id for row in state.export_records):
+                record = latest_record(state.export_records, inverter_id)
+                assert record is not None
+                if record.state == "cleared" or record_is_live(
+                        record, now=now, epoch=state.epoch, store_id=state.store_id,
+                        supervisions=state.export_supervisions,
+                        stop_latches=state.stop_latches,
+                        fallback_active=state.fallback.active):
+                    ir.async_delete_issue(c.hass, DOMAIN, self._export_issue_id(inverter_id))
+                    continue
+                start, end = (moment.astimezone(zone) for moment in (
+                    record.window.start, record.window.end))
+                ir.async_create_issue(
+                    c.hass, DOMAIN, self._export_issue_id(inverter_id), is_fixable=False,
+                    severity=ir.IssueSeverity.WARNING, translation_key="export_not_cleared",
+                    translation_placeholders={
+                        "inverter": inverter_id, "start": f"{start:%H:%M}",
+                        "end": f"{end:%H:%M}", "date": start.date().isoformat()})
+
     async def _mark_cleared(self, inverter_id: str, now: datetime) -> bool:
         """A verified clear is the only thing that retires a record."""
         state = self.coordinator.authority.state
@@ -563,6 +603,7 @@ class NativeExportWrites:
             return IntentResult(outcome="unverified")
         if not await self._mark_cleared(inverter.id, now):
             return IntentResult(outcome="unverified")
+        ir.async_delete_issue(self.coordinator.hass, DOMAIN, self._export_issue_id(inverter.id))
         return result or IntentResult(outcome="unchanged")
 
     async def _drop_automatic_supervisions(self, inverter_id: str, now: datetime) -> bool:

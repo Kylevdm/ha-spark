@@ -118,6 +118,11 @@ feed the car. Stop the car charging first, unless you need Observe to stop an ex
 integration-owned site, if that release fails, later attempts wait until the car or dispatch has
 finished.
 
+On an integration-owned site, a move from Optimise to Observe goes ahead even if the
+[fallback charging](#soc-integrity-and-fallback) schedule is missing or its write is refused. You
+get a notice with the reason. Check the inverter's own charging schedule then: ha-spark hasn't
+restored it.
+
 **Mode** shows the authority owner, mode, fallback, holds and their ends, planned export and any
 native supervision or manual session. **Details** shows the progress and failing steps of a mode
 change. Use [Native supervised export](#native-supervised-export) to arm or stop an export.
@@ -680,8 +685,13 @@ clear fails, the window can still run and repeat without it.
 **If Home Assistant, the integration or the add-on stopped or restarted while a window was set**,
 check **Export record**. Its `window_start` attribute says which window it is about. Only **cleared**,
 with `cleanup_verified` true, means that window is gone. **Preserved** only means that the window
-matched when last checked. Home Assistant raises no repair for a window that isn't cleared
-([#1033](https://github.com/Kylevdm/ha-spark/issues/1033)), so check it yourself.
+matched when last checked.
+
+While a window should be gone but isn't confirmed clear, Home Assistant shows the repair **Export
+window not cleared**, with the inverter and the window's times. It also shows in Observe and while
+the inverter can't be reached. It closes once ha-spark has confirmed that the window is zero.
+In Observe ha-spark doesn't check, so the repair stays until you choose Protect or Optimise, even if
+you cleared the window yourself. While Home Assistant is down nothing can warn you.
 
 - **Until the event ends**, ha-spark can keep the window or set it again, even if you clear it at
   the inverter. To stop the export, use **End supervision**.

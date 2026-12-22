@@ -5,7 +5,8 @@ built ([#726](https://github.com/Kylevdm/ha-spark/issues/726), Post-1.0). Change
 2026-12-22 by the owner ([#1032](https://github.com/Kylevdm/ha-spark/issues/1032)):
 unattended export is allowed. Changed on 2026-12-22: the opt-in stays off an event whose
 supervision the owner ended, because the next plan used to start it again
-([#1034](https://github.com/Kylevdm/ha-spark/issues/1034)).
+([#1034](https://github.com/Kylevdm/ha-spark/issues/1034)), and an uncleared export window
+raises a repair ([#1033](https://github.com/Kylevdm/ha-spark/issues/1033)).
 
 ## Context
 
@@ -64,9 +65,11 @@ Assistant or the integration stops in between, the export still runs at its set 
 without the tripwire, and repeats at that time every day until the window is cleared. If
 only the add-on stops, fallback ends supervision and cancels the export; the tripwire
 stops watching at that point, so a cancel that fails leaves the same risk.
-An uncleared window raises no repair yet
-([#1033](https://github.com/Kylevdm/ha-spark/issues/1033)). The **Export record** sensor
-shows it, and a clear that was tried and failed sends an abort notice.
+Once Home Assistant runs again, a window still owed a clear raises a repair, one per
+inverter ([#1033](https://github.com/Kylevdm/ha-spark/issues/1033)). It follows the saved
+export record, so it shows in Observe and while the inverter is unreachable, and it writes
+nothing. Only a zero-confirmed clear closes it, or a new export window verified in its place.
+In Observe ha-spark never retries the clear, so there the repair stays.
 [Export during events](../../ha_spark_addon/DOCS.md#export-during-events) says what
 clears a leftover window and what to check after an outage.
 

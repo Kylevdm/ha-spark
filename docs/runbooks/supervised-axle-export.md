@@ -158,7 +158,7 @@ conflicts, a write fails, or export runs outside the paid window.
    starting schedule, and releases owned holds before committing Observe.
    A failed handover remains visible; committed Observe itself writes nothing.
    On a native site Observe still completes if that schedule is missing or
-   refused, so check the inverter's charging schedule afterwards.
+   refused. A notice gives the reason; check the inverter's charging schedule.
 
 An unreadable event source is not a trusted cancellation. Only a still-live,
 verified record with current supervision can be preserved; untrusted reads
@@ -177,7 +177,8 @@ manually replacing the resident window.
    resident discharge window is empty and the battery has stopped the
    scheduled export. Record the cleanup notice, but do not use it alone as
    proof. Solar can still export; the tripwire never curtails PV-only export.
-3. If clearing fails, the record remains outstanding and retries in non-Observe
+3. If clearing fails, Home Assistant shows the repair **Export window not
+   cleared**, and the record remains outstanding and retries in non-Observe
    modes, including fallback. Keep supervision of the installation until the
    device is safe. Observe does not perform cleanup writes after commitment.
 4. Request Observe, wait for a completed handover, then record final mode,
