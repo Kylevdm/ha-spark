@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import shutil
 import subprocess
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -20,18 +21,19 @@ _STATUS = re.compile(r"^Status:", re.MULTILINE)
 _INDEX_ROW = re.compile(r"^\s*\|\s*\[[^\]]+\]\(([^)]+)\)")
 _EXTERNAL = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:|^//")
 
+
 def _adr_files() -> list[Path]:
     return sorted(p for p in ADR_DIR.glob("*.md") if p.name != "README.md")
 
 
 def _tracked_files(root: Path) -> list[Path]:
     """Files git tracks, so untracked notes, logs and worktrees are not checked."""
-    try:
-        out = subprocess.run(
-            ["git", "ls-files", "-z"], cwd=root, check=True, capture_output=True
-        ).stdout
-    except (OSError, subprocess.CalledProcessError):
-        pytest.skip("git is not available here, so the tracked files cannot be listed")
+    if shutil.which("git") is None or not (root / ".git").exists():
+        pytest.skip("not a git checkout, so the tracked files cannot be listed")
+    # In a checkout a failing git must fail the test, never skip it quietly.
+    out = subprocess.run(
+        ["git", "ls-files", "-z"], cwd=root, check=True, capture_output=True
+    ).stdout
     paths = (root / name for name in out.decode("utf-8").split("\0") if name)
     return sorted(p for p in paths if p.is_file())
 
