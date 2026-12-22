@@ -1,10 +1,8 @@
 # ADR-0016: The integration may use the add-on's Kraken dispatch window, corroborated
 
-Status: Accepted (#800, owner decisions 2026-11-28). Amends
+Status: Accepted (#800, owner decisions 2026-11-28). Implemented. Amends
 [ADR-0007](0007-protection-evidence-and-outage-boundary.md) and
-[ADR-0015](0015-dispatch-hold-handover.md). A window that starts inside the
-overnight charge window is ignored for its whole length, as the entity's own are
-([#1029](https://github.com/Kylevdm/ha-spark/issues/1029)).
+[ADR-0015](0015-dispatch-hold-handover.md).
 
 ## Context
 
@@ -34,8 +32,8 @@ when its own evidence corroborates it.
   read sends `null` (unknown), never an empty list.
 - **Validation.** Aware timestamps, `end > start`, at most 12 h long,
   `fetched_at` no more than 60 s in the future (clock skew) and no older
-  than the add-on's `octopus_dispatch_max_age_seconds` default (45 min), on a counted, current
-  heartbeat. Anything else is ignored.
+  than a fixed 45 minutes, on a counted, current heartbeat. The add-on's
+  `octopus_dispatch_max_age_seconds` can be longer; it doesn't move this limit. Anything else is ignored.
 - **Corroboration.** A window counts only while it is active and the
   integration's own fresh evidence positively shows the car: EV status
   drawing (`charging`, `boosting`, `delivering`), EV power at least 1.4 kW,
@@ -44,6 +42,10 @@ when its own evidence corroborates it.
   admit an add-on window.
 - **Add only.** A corroborated add-on window can start or extend a dispatch
   hold, and counts as the live trusted dispatch for the handover (ADR-0015).
+  **Known gap:** one that starts inside the overnight charge window does neither,
+  for its whole length, as the entity's own dispatches don't
+  ([ADR-0007](0007-protection-evidence-and-outage-boundary.md),
+  [#1029](https://github.com/Kylevdm/ha-spark/issues/1029)).
   It never ends one: an absent, stale or empty add-on list never clears,
   shortens or releases a dispatch hold. Release keeps using only the
   integration's own trusted dispatch entity or the last trusted end.
@@ -65,4 +67,4 @@ when its own evidence corroborates it.
   protective direction, and an EV hold would usually be in force anyway.
 - An add-on outage only removes windows; holds already formed run to their
   last trusted end as before.
-- Both components must move to api_version 7 together (shared with #803).
+- Both components need api_version 7 or later (shared with #803).

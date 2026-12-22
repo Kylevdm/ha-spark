@@ -1,10 +1,10 @@
 # Configuration ownership and agent edits
 
-Status: accepted (2026-10-10, [#253](https://github.com/Kylevdm/ha-spark/issues/253)). Implemented as of 0.51.2, except agent proposals and their approval ([#640](https://github.com/Kylevdm/ha-spark/issues/640), Post-1.0) and ingress onboarding ([#385](https://github.com/Kylevdm/ha-spark/issues/385)). Changed by [#278](https://github.com/Kylevdm/ha-spark/issues/278) (approval on ingress, owner = any HA admin), [#325](https://github.com/Kylevdm/ha-spark/issues/325) (the integration owns the protection evidence entities), [#314](https://github.com/Kylevdm/ha-spark/issues/314) (API clients with their own credentials), [#456](https://github.com/Kylevdm/ha-spark/issues/456) (cutover, secrets and activation), [#635](https://github.com/Kylevdm/ha-spark/issues/635) (0.47.0: the shared agent token and `agent_exposure` are retired) and an audit against 0.51.2 (2026-12-22, [#1032](https://github.com/Kylevdm/ha-spark/issues/1032)).
+Status: accepted (2026-10-10, [#253](https://github.com/Kylevdm/ha-spark/issues/253)). Implemented as of 0.51.2, except the API-client levels above `read` ([#839](https://github.com/Kylevdm/ha-spark/issues/839) is the first), agent proposals and their approval ([#640](https://github.com/Kylevdm/ha-spark/issues/640), Post-1.0), the in-app chat assistant ([ADR-0010](0010-in-app-assistant-and-chat-providers.md)) and ingress onboarding ([#385](https://github.com/Kylevdm/ha-spark/issues/385)). Changed by [#278](https://github.com/Kylevdm/ha-spark/issues/278) (2026-10-12: approval on ingress, owner = any HA admin), [#325](https://github.com/Kylevdm/ha-spark/issues/325) (the integration owns the protection evidence entities), [#314](https://github.com/Kylevdm/ha-spark/issues/314) (2026-10-15: API clients with their own credentials), [#456](https://github.com/Kylevdm/ha-spark/issues/456) (2026-10-22: cutover, secrets and activation), [#635](https://github.com/Kylevdm/ha-spark/issues/635) (0.47.0: the shared agent token and `agent_exposure` are retired) and an audit against 0.51.2 (2026-12-22, [#1032](https://github.com/Kylevdm/ha-spark/issues/1032)).
 
 The companion integration must execute protection and fallback while the add-on is unavailable. It therefore owns its device connections, validated device, bank, and site limits, fixed fallback charging schedule, and durable manual-control state. The add-on owns planning, tariff, UI, and agent settings. The ingress UI is the primary editor for the add-on's settings, and the integration's options in Home Assistant for its own. Each field has one authoritative owner. This differs from a [Zigbee2MQTT-style add-on-owned device bridge](https://www.zigbee2mqtt.io/guide/usage/integrations/home_assistant.html) because the agreed fallback requirement survives an add-on outage.
 
-## Cutover, secrets and activation (#456, 2026-10-22)
+## Cutover, secrets and activation
 
 - **Cutover.** On first start only, seed the settings document
   and secrets file from legacy `options.json`, or from the Supervisor's stored
@@ -20,8 +20,9 @@ The companion integration must execute protection and fallback while the add-on 
   fields. All CLI writes use the daemon socket and the single settings service.
 - **Activation.** Device/driver addressing changes require restart, including
   `inverter`, explicit `devices`, `solis_control_hub`, `solis_modbus_slave` and
-  `alphaess_serial`; fenced entity-ID remaps remain live. Listener, agent-token
-  and other startup-bound client changes also require restart. A candidate with
+  `alphaess_serial`; fenced entity-ID remaps remain live. The API listener settings
+  `agent_surface` and `agent_expose_port` also require restart; issuing or revoking an
+  API client's credential is live. A candidate with
   any restart-field difference is committed as `pending_restart` as a whole;
   no live subset runs ahead of it. Later saves remain pending while those
   differences remain. Saves never change the operating mode or authority.
@@ -34,11 +35,12 @@ The companion integration must execute protection and fallback while the add-on 
 
 | Data | Authority | Editors |
 | --- | --- | --- |
-| Device connection credentials and endpoints | Integration config entry data | HA config/reconfigure flow |
-| Device, bank, and site limits and owner-configured fallback schedule | Integration config entry options | HA options flow; ingress only points there |
+| Add-on connection and Solcast key | Integration config entry data | Supervisor discovery for the connection; HA reconfigure flow for the key |
+| Inverter gateway host, port and unit id; device, bank, and site limits; owner-configured fallback schedule | Integration config entry options | HA options flow; ingress only points there |
 | Manual-control ownership and deadline | Integration durable runtime store | Integration authority commands only; not generic config |
-| Protection evidence sources: EV, Octopus dispatch, and battery-direction entity ids (**#325**) | Integration config entry options | HA options flow; the add-on reads them over the authenticated channel. The owner sets each source's maximum age, up to 24 hours: 300 seconds by default for entity sources, 45 minutes for the add-on's Octopus dispatch fetch ([#419](https://github.com/Kylevdm/ha-spark/issues/419), [#679](https://github.com/Kylevdm/ha-spark/issues/679)) |
-| Planning, tariffs, UI, and agent settings | Versioned `/data/ha_spark_config.json` | Ingress, CLI, and approved agent changes through one validation/mutation service |
+| Protection evidence sources: EV, Octopus dispatch, and battery-direction entity ids and their maximum ages (**#325**) | Integration config entry options | HA options flow; the add-on reads them over the authenticated channel. The owner sets each age, 300 seconds by default and at most 24 hours ([#419](https://github.com/Kylevdm/ha-spark/issues/419), [#679](https://github.com/Kylevdm/ha-spark/issues/679)) |
+| Maximum age of the add-on's own Octopus dispatch fetch | Add-on setting `octopus_dispatch_max_age_seconds` | Ingress and CLI; 45 minutes by default, at most 24 hours. It doesn't move the integration's fixed 45-minute limit on an add-on dispatch window ([ADR-0016](0016-corroborated-addon-dispatch-windows.md)) |
+| Planning, tariffs, UI, and agent settings | Versioned `/data/ha_spark_config.json` | Ingress and CLI through one validation/mutation service; approved agent changes would use it too (not built) |
 | Add-on credentials | Separate `/data/ha_spark_secrets.json`, mode `0600` | Ingress secret controls and `ha-spark config set-secret` |
 | Add-on startup diagnostics | Supervisor `log_level` option | Supervisor UI |
 
@@ -50,7 +52,7 @@ The add-on settings file has a schema version and is validated as a whole with P
 
 ## Activation and failure behavior
 
-Home Assistant's flows validate integration-owned fields. Ingress, CLI, and the agent path call the same add-on validation/mutation service for add-on-owned fields. A writer supplies the expected revision; concurrent edits cannot silently overwrite each other. Unknown or retired keys fail with a field error rather than being ignored. A failed validation or persistence leaves the previous active configuration in force and reports the failure without echoing secrets.
+Home Assistant's flows validate integration-owned fields. Ingress and the CLI call the same add-on validation/mutation service for add-on-owned fields, and the agent path must too when it is built. Config HTTP routes exist only on ingress, never on the published port or the standalone listener, so that an API client's token can't reach an owner write. A writer supplies the expected revision; concurrent edits cannot silently overwrite each other. Unknown or retired keys fail with a field error rather than being ignored. A failed validation or persistence leaves the previous active configuration in force and reports the failure without echoing secrets.
 
 A new site remains in Observe until the owner explicitly enters Protect or Optimise. Both need device read-back capability, and Optimise also needs a validated fallback schedule ([ADR-0008](0008-operating-mode-and-authority-lifecycle.md)). Ingress onboarding, when built ([#385](https://github.com/Kylevdm/ha-spark/issues/385)), validates both components, persists the integration's connection and fallback first, then the add-on's planning settings, and shows a partial-setup repair state if the second step fails. A config save never constitutes an operating-mode or authority transition; [Operating modes and authority: transitions, persistence, and recovery](https://github.com/Kylevdm/ha-spark/issues/266) owns that lifecycle.
 
@@ -66,13 +68,13 @@ Agents **propose**; owners **approve on ingress**. A `set_config` call validates
 
 This amends the v1 map's former exclusion of all LLM-proposed or LLM-applied configuration changes. An owner-approved, allowlisted configuration edit is in scope; direct LLM device writes and LLM-controlled operating-mode transitions remain out of scope.
 
-## API clients (amended by #314, 2026-10-15)
+## API clients
 
 Other programs, whether AI agents or automations, reach ha-spark as **API clients** on the existing agent surface: the published port's `/agent/*` routes and `/mcp`, sharing one operation table and the `read` < `read_act` < `read_propose` ladder. Only `read` is built. There is no second app API and no Home Assistant service for app requests. The surface stays off by default and has no clients until an owner creates one.
 
 - **Credentials.** An owner creates one named credential per client on ingress. It is shown once, stored only as a hash, carries its own ladder level (default `read`), and is revoked on its own. The shared `agent_api_token` option and `/data/agent_token` are retired without migration. These credentials are unrelated to the add-on's per-boot discovery token, and the integration never accepts them.
-- **Operations.** `read`: plan, state, forecast, predictions, context, statistics. `read_act`: `add_context` and a replan request. `read_propose`: `set_config`, which creates a config proposal approved by an owner on ingress as above. Never, at any level: overrides, operating-mode or authority transitions, approving proposals, device writes, credentials, or any client's permissions.
-- **Gating.** Each client is its own agent principal: one pending proposal, and replan requests at least 5 minutes apart (close requests still combine). Act and propose calls are audited under the client's name. The port backs off after failed authentication; there is no general request-rate limit.
-- **The ingress chat assistant** is an in-process principal, not an API client: it holds no credential and never uses the published port, but uses the same operation table and ladder.
+- **Operations.** `read`: plan, state, forecast, predictions, context, statistics. `read_act` (not built): `add_context` and a replan request. `read_propose` (not built): `set_config`, which creates a config proposal approved by an owner on ingress. Never, at any level: overrides, operating-mode or authority transitions, approving proposals, device writes, credentials, or any client's permissions.
+- **Gating.** Each client is its own agent principal. When act and propose are built, a client gets one pending proposal, and replan requests at least 5 minutes apart (close requests still combine), all audited under its name. The port backs off after failed authentication; there is no general request-rate limit.
+- **The ingress chat assistant** (not built) is an in-process principal, not an API client: it holds no credential and never uses the published port, but uses the same operation table and ladder.
 
 One surface was chosen over a separate app API so the permission table is written once (the drift #93 fixed), and per-client credentials are what make per-principal limits, proposals, audit and revocation real.

@@ -1,6 +1,6 @@
 # ADR-0015: A dispatch hold may hand its switch to a dispatch purchase window
 
-Status: Accepted (#769, owner decisions 2026-11-23). Amends
+Status: Accepted (#769, owner decisions 2026-11-23). Implemented. Amends
 [ADR-0007](0007-protection-evidence-and-outage-boundary.md): the switch can be
 `On` while a dispatch hold stands. Amended by
 [ADR-0016](0016-corroborated-addon-dispatch-windows.md): a corroborated
@@ -29,7 +29,7 @@ that replaced it.
 
 An owner opt-in, `dispatch_handover` in the integration's options, off by
 default. The integration sends it to the add-on in the site snapshot from
-api_version 6; the add-on reads it only from a v6 snapshot carrying `true`.
+api_version 6; the add-on reads it only from a snapshot at version 6 or later that carries `true`.
 
 - **Planner.** With the opt-in, a started dispatch purchase on a coarse-hold
   inverter is admitted as on a no-hold driver. Every other purchase inside a
@@ -42,7 +42,7 @@ api_version 6; the add-on reads it only from a v6 snapshot carrying `true`.
   memory, then writes On under a fresh write-time recheck. The conditions,
   checked at the start and on every hold tick: a window of at most half an hour
   (one Slot 2 occurrence); the opt-in; a counted heartbeat
-  at api_version 6; Optimise with no manual session, fallback or transition; a
+  at api_version 6 or later; Optimise with no manual session, fallback or transition; a
   live trusted dispatch; a charge current verified above zero on this connection
   and not since polled at zero; a fresh inverter clock within 60 s of the
   household clock, sampled at the same UTC offset; the window active on the
@@ -75,7 +75,7 @@ api_version 6; the add-on reads it only from a v6 snapshot carrying `true`.
 
 - The CLAUDE.md native daytime window invariant ("no hold on that inverter")
   gains one exception, named there.
-- Both components must move to api_version 6 together.
+- Both components need api_version 6 or later.
 - A long dispatch turns the switch Off for a few minutes around each half-hour
   boundary: the take-back two minutes before the end, until the next plan arms
   the next half-hour. Owner-accepted cost of the simpler design.

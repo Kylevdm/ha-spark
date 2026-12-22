@@ -92,8 +92,7 @@ inverter.
 
 **Resolution ([#100](https://github.com/Kylevdm/ha-spark/issues/100)):
 ha-spark drives the battery through the timed-slot registers, not RC.** The
-overnight charge uses Slot 1. Native sites also arm dated daytime charge windows
-in the charge half of Slot 2 ([#687](https://github.com/Kylevdm/ha-spark/issues/687)). RC (43135/43136/43282) is demoted to a backlog
+overnight charge uses Slot 1. RC (43135/43136/43282) is demoted to a backlog
 investigation, not a shipped fallback, until its force-charge command code is
 found. This also answered [#82](https://github.com/Kylevdm/ha-spark/issues/82)'s
 control-surface question, and #82 closed pointing here.
@@ -123,7 +122,7 @@ incumbent's behaviour is split into rules, and each rule has a disposition:
 | # | Incumbent rule | Disposition |
 |---|---|---|
 | 1 | Fixed overnight grid charge, 23:30 to 05:30 at 60 A. **Inverter-resident, not automation-driven** (see above) | **Replace** with planner-chosen dynamic charging through the *same* timed-slot registers the incumbent schedule uses (#84's driver plus #46's replan cadence, writing only on change). The outcome is the same cheap grid charge, with the planner choosing amount and timing instead of a fixed window. **No separate disarm step**: cutover's first replan overwrites Slot 1 with ha-spark's own computed values ([#100](https://github.com/Kylevdm/ha-spark/issues/100)). Disabling the mirror automations alone would not have stopped the old schedule, but taking over the registers it lived in does. |
-| 2 | Discharge-off during Octopus dispatch slots | **Keep.** Implemented: the planner emits dispatch `holds`, and since #140 the per-minute `reconcile_holds` pass drives both edges of the switch instead of only ever writing `Off`. |
+| 2 | Discharge-off during Octopus dispatch slots | **Keep.** Implemented: the planner emits dispatch `holds`, and since #140 the per-minute `reconcile_holds` pass drives both edges of the switch instead of only ever writing `Off`. **Known gap:** a dispatch that starts inside the overnight window gets no dispatch hold ([ADR-0007](0007-protection-evidence-and-outage-boundary.md), [#1029](https://github.com/Kylevdm/ha-spark/issues/1029)). |
 | 3 | Discharge-off while the car charges | **Keep.** Demoted on 2026-09-08 as redundant with the supplier's control, then reinstated by [#170](https://github.com/Kylevdm/ha-spark/issues/170) after a boost with no dispatch drained the battery into the car at about 3.2 kW. [ADR-0007](0007-protection-evidence-and-outage-boundary.md) holds the rule, including the overnight exception. |
 | 4 | 05:30 "if dispatch still active, stay Off" boundary | **Drop.** It is an artefact of the fixed-window design and has no purpose under dynamic planning plus rule 2. |
 
@@ -131,31 +130,37 @@ The RC path (register 43135) is uncontested, since no incumbent writes it, but
 live-fire found it the weaker option (see above). It is not the driven path
 and stays a backlog investigation, outside cutover.
 
-The implemented charge path (#84, merged as PR #105) writes the charge current
-at 43141 and the eight-register Slot 1 window block at 43143 through HA's
-`modbus.write_register`, and reads both back through the overlay's own
-sensors. It writes zeros to slots 2 and 3 so a stale manual window can't run
-behind the plan, and keeps Slot 1's discharge half empty unless an export
-window is in use. It writes only when values differ and isolates failures per
-action. Slot 1 is activated only after the current is confirmed. Charge
-writes need Optimise and a valid SoC; the fixed fallback schedule needs no SoC
-([ADR-0008](0008-operating-mode-and-authority-lifecycle.md)). This completed the charge control surface. Commanded export (#57) was
-decided separately (#51); [ADR-0013](0013-durable-opt-in-is-owner-export-supervision.md) covers native export.
+The implemented charge path (#84, merged as PR #105) writes the charge current at 43141
+and the eight-register Slot 1 window block at 43143 through HA's
+`modbus.write_register`, and reads both back through the overlay's own sensors. It
+writes zeros to slots 2 and 3 so a stale manual window can't run behind the plan. That
+zeroing is the add-on's driver. On a native site the charge half of Slot 2 carries dated
+daytime charge windows ([#687](https://github.com/Kylevdm/ha-spark/issues/687)), so a
+native plan that carries a dated charge intent leaves Slot 2 to it and zeroes only Slot 3. The add-on keeps Slot 1's
+discharge half empty unless an export window is in use. It writes only when values
+differ and isolates failures per action. Slot 1 is activated only after the current is
+confirmed. Charge writes need Optimise and a valid SoC; the fixed fallback schedule
+needs no SoC ([ADR-0008](0008-operating-mode-and-authority-lifecycle.md)). This
+completed the charge control surface. Commanded export (#57) was decided separately
+(#51); [ADR-0013](0013-durable-opt-in-is-owner-export-supervision.md) covers native
+export.
 
 ### ha-spark owns both edges of the power switch
 
 Decided in [#143](https://github.com/Kylevdm/ha-spark/issues/143), built in
 [#140](https://github.com/Kylevdm/ha-spark/issues/140). The add-on reconciles the
 switch every minute in `reconcile_holds`, apart from `apply`, because a hold boundary
-follows the clock and can't wait for a plan field to change. The integration has its
-own reconcile for native sites.
+follows the clock and can't wait for a plan field to change. The rules below are the
+add-on's. The integration has its own reconcile for native sites, and
+[ADR-0007](0007-protection-evidence-and-outage-boundary.md) has the rules for starting
+and ending a hold on both.
 
 - **Holds are durable records.** They survive a restart. A hold release never turns
   `On` an `Off` that ha-spark has no record of, because that `Off` is the owner's.
 - **Untrusted hold data is ignored, not believed.** The clock is then judged against the
   last trusted hold set. If the switch itself can't be read, `Off` may still be written
   but `On` never is.
-- **Holding needs no SoC; an ordinary release in Optimise does.** `On` waits until the
+- **Holding needs no SoC; an ordinary add-on release in Optimise does.** `On` waits until the
   plan's schedule, or the active fallback schedule, has been applied and read back
   ([#424](https://github.com/Kylevdm/ha-spark/issues/424)), so that a release never
   lands on a schedule nobody verified. A dead SoC sensor therefore keeps a held switch
@@ -164,12 +169,15 @@ own reconcile for native sites.
   ([#448](https://github.com/Kylevdm/ha-spark/issues/448)).
 - **The safe state leaves the inverter managing itself.** `write_safe_state` turns the
   switch `On`, sets Slot 1 to charge across the configured cheap window, and zeroes the
-  discharge half unless a verified export's event hasn't ended. It runs at a clean
-  shutdown in Optimise, or when hold data stays untrusted past every known hold end. It
-  leaves the switch as it is while an EV hold is recorded or a dispatch end is ahead
-  ([#426](https://github.com/Kylevdm/ha-spark/issues/426)). It needs no SoC, and it does
-  turn `On` an `Off` with no recorded hold
-  ([#1035](https://github.com/Kylevdm/ha-spark/issues/1035)).
+  discharge half unless a verified export's event hasn't ended. It needs no SoC, and it
+  does turn `On` an `Off` with no recorded hold
+  ([#1035](https://github.com/Kylevdm/ha-spark/issues/1035)). It runs in two cases:
+  - *A clean shutdown in Optimise after a plan has run.* While an EV hold is recorded or
+    a dispatch end is ahead, the shutdown restores the charge window only and leaves the
+    switch as it is ([#426](https://github.com/Kylevdm/ha-spark/issues/426)).
+  - *Dispatch data that stays untrusted past the last known dispatch end*, in Protect or
+    Optimise. It doesn't run while an EV hold is active, or while a configured EV status
+    can't be read, because unknown evidence is no reason to release the switch.
 
 ### Scope: control, not sensing (2026-10-17)
 

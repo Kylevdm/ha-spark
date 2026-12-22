@@ -1,6 +1,7 @@
 # ADR-0018: Use trusted pack telemetry for bank SoC after a continuous wait
 
-Status: Accepted (#968, owner decisions 2026-12-13).
+Status: Accepted (#968, owner decisions 2026-12-13). Implemented, except the calibration
+trust gate (D11).
 
 ## Context
 

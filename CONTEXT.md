@@ -324,6 +324,7 @@ topology the live writer cannot follow, so it is displayed but drives no
 hardware).
 (Decision: #533, 2026-10-29.)
 
+<a name="device-export-bound"></a>
 **Device export bound**:
 An export ceiling held and enforced by the inverter itself, covering its solar
 and battery output together. It is either an export limit the owner or
@@ -488,7 +489,8 @@ handover to end. A dispatch hold ends on fresh evidence that no dispatch is
 running (unless an add-on window still backs it, ADR-0016), at its last trusted
 end time, or on explicit handover.
 A verified charge window with fresh battery-direction evidence showing no
-discharge can prevent a new hold, but cannot clear a confirmed EV hold. A hold
+discharge can prevent a new EV hold, but cannot clear a confirmed one. A dispatch
+that starts inside that window starts no hold yet (#1029, a known gap). A hold
 outranks fallback charging and a flexibility-event export.
 (Decisions: #170, 2026-10-04; #267, 2026-10-12.)
 _Avoid_: dispatch hold (when meaning either cause), pause, block
@@ -497,8 +499,9 @@ _Avoid_: dispatch hold (when meaning either cause), pause, block
 An EV, dispatch, or battery-direction observation whose source has reported
 within its validated age limit. An unchanged cached Home Assistant state alone
 does not establish freshness. An EV or dispatch report up to 12 hours old also
-counts while a second entity the owner named for that source keeps reporting, but
-it never counts towards ending an EV hold.
+counts while a second entity the owner named for that source keeps reporting. On an
+integration-owned site it never counts towards ending an EV hold; on an add-on-owned
+site it does (ADR-0007).
 (Decision: #267, 2026-10-12.)
 
 **Operating mode**:
@@ -510,7 +513,8 @@ continue in all three modes and during manual control.
 
 **Observe**:
 An operating mode that gathers data, learns from eligible history, and previews
-plans without writing to hardware.
+plans. ha-spark writes nothing by itself; on an integration-owned site, edits to the
+native entities and a clock sync the owner asks for still reach the inverter.
 
 **Protect**:
 An operating mode that prevents the house battery feeding the car while

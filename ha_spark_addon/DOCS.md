@@ -114,7 +114,9 @@ reloads status but never retries your change. Refresh before retrying a queued r
 that the handover completes; acceptance is not confirmation that the hardware changed.
 
 **Moving to Observe releases a hold even if the car is still charging**, and the battery can then
-feed the car. Stop the car charging first, unless you need Observe to stop an export.
+feed the car. Stop the car charging first, unless you need Observe to stop an export. On an
+integration-owned site, if that release fails, later attempts wait until the car or dispatch has
+finished.
 
 **Mode** shows the authority owner, mode, fallback, holds and their ends, planned export and any
 native supervision or manual session. **Details** shows the progress and failing steps of a mode
@@ -679,7 +681,8 @@ clear fails, the window can still run and repeat without it.
 **If Home Assistant, the integration or the add-on stopped or restarted while a window was set**,
 check **Export record**. Its `window_start` attribute says which window it is about. Only **cleared**,
 with `cleanup_verified` true, means that window is gone. **Preserved** only means that the window
-matched when last checked.
+matched when last checked. Home Assistant raises no repair for a window that isn't cleared
+([#1033](https://github.com/Kylevdm/ha-spark/issues/1033)), so check it yourself.
 
 - **Until the event ends**, ha-spark can keep the window or set it again, even if you clear it at
   the inverter. To stop the export, turn the opt-in off, then use **End supervision**.
@@ -1476,8 +1479,10 @@ even for the part after the window ends
 and it needs a fresh EV charging status.
 
 An EV hold survives stale evidence and restart. It needs five distinct, strictly advancing fresh
-**own** reports of not charging to clear, or an explicit owner handover. Stale or backwards
-reports reset clearance; equal times or sibling liveness cannot advance it. A dispatch hold
+reports of not charging to clear, or an explicit owner handover. Stale or backwards reports reset
+clearance, and equal times cannot advance it. On integration-owned sites only the EV source's
+**own** reports count. On add-on-owned sites the reports of its liveness sibling count too, so a
+status that stays at not charging can clear the hold. A dispatch hold
 can end on fresh trusted clear evidence, at its last trusted end or on explicit owner handover.
 During an outage it retains its last trusted end. An unreadable schedule is not an empty one.
 Native Kraken evidence has [additional requirements](#native-protection-evidence).

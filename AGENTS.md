@@ -11,6 +11,8 @@ keep unrelated work out of its commits.
 - Document intent, constraints and decisions, not what the code already shows.
 - Check every claim against the code. Never describe unbuilt work as existing.
 - One home per fact: update or link to the existing doc, and cut redundant text.
+- Agents read ADRs, `AGENTS.md` and `CLAUDE.md`, often a few lines at a time. If available, load
+  `writing-for-agents` before you edit one.
 - An ADR states the decision that holds now, and why. When the decision changes, edit the text in place, cut
   what it replaces, and add the date, the reason and the issue to the status line. Git keeps the old text.
 - Keep [the ADR index](docs/adr/README.md) in step: one row per ADR, saying when to read it.

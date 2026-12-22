@@ -119,7 +119,7 @@ settlement figure.
 ### Supervised export
 
 Export runs only in Optimise. On native Solis sites you supervise each event, or
-turn on **Export during events** to supervise them all
+turn on **Export during events** to supervise them automatically
 ([ADR-0013](docs/adr/0013-durable-opt-in-is-owner-export-supervision.md)). On native
 sites a tripwire stops the export after two grid readings in a row more than 200 W
 over the site's export limit ([how it works](ha_spark_addon/DOCS.md#native-supervised-export)).
