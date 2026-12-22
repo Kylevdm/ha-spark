@@ -402,7 +402,7 @@ def stop_over(stop: Stop, now: datetime) -> bool:
 def watch_gap(
     state: GapState, sample: BankSample, window_end: datetime | None
 ) -> tuple[GapState, GapSummary | None]:
-    """Fold one look into the gap watch (D4: gap watch).
+    """Fold one look into the gap watch (D7).
 
     ``window_end`` is ``running_end`` for this sample on polled faces, or None
     when no window runs, so the watch adds no bus reads of its own. Samples
