@@ -144,8 +144,8 @@ exactly one of the two allowed to write hardware.
   server, and a deterministic parser answers when that is unreachable.
 - **A pure planner.** `compute_plan` takes inputs and config, returns a plan, and
   does no I/O. Every plan line comes from a reservation, a price or a named owner
-  setting, so a test can
-  replay any decision ([why not an LP solver](docs/adr/0002-auditable-over-optimal-planning.md)).
+  setting, so a test can replay any decision
+  ([why not an LP solver](docs/adr/0002-auditable-over-optimal-planning.md)).
 - **Gated writes.** The operating mode decides what may be written. ha-spark checks
   it again immediately before each write, then reads the value back.
 - **Untrusted inputs.** Home Assistant states, supplier data and model replies are
@@ -153,7 +153,7 @@ exactly one of the two allowed to write hardware.
 - **Tests.** Ruff, strict mypy and over 6,000 tests must pass before every merge.
   The integration has its own suite against a real Home Assistant, plus hassfest
   and HACS validation.
-- **Written decisions.** Each architecture decision has an [ADR](docs/adr/), and
+- **Written decisions.** Each architecture decision has an [ADR](docs/adr/README.md), and
   [`CONTEXT.md`](CONTEXT.md) defines the domain terms.
 
 ### What it connects to

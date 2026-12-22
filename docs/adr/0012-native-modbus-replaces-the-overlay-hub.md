@@ -1,10 +1,8 @@
 # ADR-0012: Native Modbus replaces the Solis overlay hub
 
-Status: Accepted (#562 / #588, phase 8 of #563). The reference site's cutover
-finished on 2026-11-17 ([#663](https://github.com/Kylevdm/ha-spark/issues/663)). For native
-sites this replaces the whole of ADR-0003's cutover runbook, not only its
-overlay step. [ADR-0013](0013-durable-opt-in-is-owner-export-supervision.md)
-is the later decision on unattended export.
+Status: Accepted (#562 / #588, phase 8 of #563). Implemented; the reference site's
+cutover finished on 2026-11-17 ([#663](https://github.com/Kylevdm/ha-spark/issues/663)).
+Changed by an audit against 0.51.2 (2026-12-22, [#1032](https://github.com/Kylevdm/ha-spark/issues/1032)).
 
 ## Context
 
@@ -21,10 +19,7 @@ Gateway multi-client support is not permission to share control.
 
 The native Solis module's own Modbus connection replaces the overlay hub as
 the Solis control path: one pymodbus TCP client per gateway, shared by reads,
-writes and read-back. This supersedes #90's overlay for native devices and
-amends the overlay-install step in
-[ADR-0003's cutover runbook](0003-ha-spark-owns-the-solis-inverter.md#cutover-runbook).
-Use the [native migration and rollback runbook](../runbooks/solis-native-migration.md)
+writes and read-back. This supersedes #90's overlay for native devices. Use the [native migration and rollback runbook](../runbooks/solis-native-migration.md)
 instead of installing an overlay for a native device.
 
 This is a transport replacement, not a new grant of authority. Ownership,
@@ -41,9 +36,8 @@ another client has disconnected. The operator must stop those clients.
 
 ## Consequences
 
-- The overlay remains supported for legacy sites until an explicit migration;
-  this release does not cut over the reference household. Household cutover
-  and live hardware proof remain phase 9 work.
+- The overlay remains supported for legacy sites until an explicit migration, or
+  until Home Assistant removes YAML Modbus hubs.
 - No concurrent overlay/native control is supported. `health` reports a native
   transport with an overlay still configured as `inconsistent`.
 - `health` stays read-only: native validation comes from the daemon's accepted
@@ -52,5 +46,5 @@ another client has disconnected. The operator must stop those clients.
   YAML or changing a transport setting alone cannot transfer authority.
 - Historical register semantics and hardware evidence in ADR-0003 remain
   relevant; neither a new transport nor a clean health row establishes
-  unattended export safety (see
-  [ADR-0007](0007-protection-evidence-and-outage-boundary.md)).
+  unattended export safety (see [ADR-0007](0007-protection-evidence-and-outage-boundary.md)
+  and [ADR-0013](0013-durable-opt-in-is-owner-export-supervision.md)).

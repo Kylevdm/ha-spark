@@ -1,33 +1,9 @@
 # Integration authority and operating modes
 
-Status: accepted (2026-10-10), confirmed by the owner during the live discussion of
-[ADR: the integration/add-on split and the reversal of the HA-as-transport decision](https://github.com/Kylevdm/ha-spark/issues/248).
-Amended by [ADR-0008](0008-operating-mode-and-authority-lifecycle.md): fallback
-applies only in Optimise, and Protect does not depend on the add-on. Add-on
-commands are fetched by the integration over the authenticated discovery
-channel, not sent as HA services ([ADR-0008, amended by #291](0008-operating-mode-and-authority-lifecycle.md)).
-Amended on 2026-10-17 by
-[Integration architecture: a universal core with per-device modules](https://github.com/Kylevdm/ha-spark/issues/336):
-device modules are in-tree only, and an owner-built device may be entity-backed.
-Also amended by [ADR-0012](0012-native-modbus-replaces-the-overlay-hub.md) (transport)
-and [ADR-0014](0014-manual-soc-trust-override.md) (owner charge edits
-while SoC is untrusted).
+Status: accepted (2026-10-10, [#248](https://github.com/Kylevdm/ha-spark/issues/248)). Implemented as of 0.51.2 for native Solis sites and Solcast; the AlphaESS module ([#360](https://github.com/Kylevdm/ha-spark/issues/360)) and the entity-backed V2L module ([#49](https://github.com/Kylevdm/ha-spark/issues/49)) are not built. [ADR-0008](0008-operating-mode-and-authority-lifecycle.md) settles the lifecycle in detail and takes precedence. Changed by [#336](https://github.com/Kylevdm/ha-spark/issues/336) (device modules), [ADR-0012](0012-native-modbus-replaces-the-overlay-hub.md) (transport), [ADR-0014](0014-manual-soc-trust-override.md) (owner charge edits while SoC is untrusted) and an audit against 0.51.2 (2026-12-22, [#1032](https://github.com/Kylevdm/ha-spark/issues/1032)).
 
-**State (2026-12-22, 0.51.2): implemented for native Solis sites and Solcast.**
-The AlphaESS module ([#360](https://github.com/Kylevdm/ha-spark/issues/360)) and the
-entity-backed V2L module ([#49](https://github.com/Kylevdm/ha-spark/issues/49)) are not
-built. The follow-up decisions at the end are all settled, by ADR-0006, ADR-0007,
-ADR-0008 and [ADR-0009](0009-planner-mediated-overrides.md).
-
-Two points differ from the text below:
-
-- **Add-on-owned sites.** "The integration owns writes, protection and fallback"
-  is true only of an integration-owned site
-  ([ADR-0008, two authority owners](0008-operating-mode-and-authority-lifecycle.md#amendment-2026-12-22-two-authority-owners)).
-- **Moving to Observe.** On an integration-owned site, if restoring the fallback
-  schedule is refused, or no valid schedule is saved, the move to Observe still
-  completes, with no notice about the schedule. A write that fails or can't be
-  verified still blocks it. On an add-on-owned site all of these block it.
+This ADR describes an **integration-owned** site. On an add-on-owned site the add-on
+writes and protects ([ADR-0008, two authority owners](0008-operating-mode-and-authority-lifecycle.md#two-authority-owners)).
 
 The companion integration owns device I/O, entities, command validation,
 device limits, write authority, and read-back verification. The add-on owns
@@ -47,9 +23,6 @@ an availability warning.
 - Optimise continues learning and executes the full automatic energy plan.
 
 Learning remains subject to existing evidence and calibration trust gates.
-These are proposed product modes; their mapping to existing proactive-mode
-and device-authority gates remains to be specified, without silently enabling
-writes for existing observe or simulate configurations.
 
 ## Manual control
 
@@ -68,8 +41,8 @@ manual session. Limits, command validation, and read-back still apply.
 ## Fallback during add-on unavailability
 
 The integration persists the manual-control deadline. When it expires while
-the add-on is unavailable and the previous mode was Protect or Optimise, the
-integration applies and verifies an owner-configured fallback charging schedule:
+the add-on is unavailable and the previous mode was Optimise, the integration
+applies and verifies an owner-configured fallback charging schedule:
 conservative charging limits, known charging times, and scheduled battery
 export disabled. Setup must establish those values; there is no universal
 charging time or limit. Show fallback active and notify through HA. Returning
@@ -87,20 +60,21 @@ can only rely on device-resident behavior, which needs separate specification.
 
 ## Liveness and recovery
 
-During ordinary Protect or Optimise operation, two minutes without an add-on
-heartbeat triggers fallback. An active manual session keeps its agreed deadline,
+In Optimise, two minutes without an add-on heartbeat triggers fallback. In
+Protect it is only a warning, because protection doesn't need the add-on. An active manual session keeps its agreed deadline,
 including an explicit-until-resumed session. Observe never starts writing because
 a heartbeat is missing. Recovery requires fresh inputs and verified application
 before fallback active clears.
 
-A validated fallback schedule is required before enabling Protect or Optimise.
+A validated fallback schedule is required before enabling Optimise.
 Onboarding establishes charging times, device/bank limits, and read-back support.
 Observe remains available immediately.
 
 Switching from active control to Observe first performs a verified handover:
-cancel automatic export, release protection holds, and restore the configured
-fallback charging schedule. Show switching to Observe until this succeeds;
-failures remain visible rather than claiming completion. Once in Observe,
+cancel automatic export, restore the configured fallback charging schedule, and
+release protection holds. Show switching to Observe until this succeeds;
+failures remain visible rather than claiming completion. A missing or refused
+fallback schedule doesn't block the move: Observe is the owner's safe exit. Once in Observe,
 ha-spark makes no writes; the inverter may run its resident charging schedule.
 This is an explicitly authorised transition, not a write exception inside Observe.
 
@@ -126,7 +100,8 @@ verify loop); a module decides *how* (transport, register or entity map, intent
 translation, read-back comparison).
 
 A module normally owns its bus, as above. The exception is an **entity-backed**
-module for a device whose firmware the owner maintains, first the V2L charger:
+module for a device whose firmware the owner maintains, first the V2L charger
+([#49](https://github.com/Kylevdm/ha-spark/issues/49), not built):
 the module reads and writes that device's own HA entities instead of owning a
 bus. The HA-as-transport reversal was about third-party integration defects,
 which do not apply to owner-built firmware. Because the integration cannot
@@ -162,25 +137,4 @@ isn't grid import.
   schedule editing and protection can coexist only with explicit control ownership.
 - The LLM never commands hardware. SoC integrity, site/bank/device limits, secret
   handling, failure isolation, and write-if-changed requirements remain. Standalone
-  manual writes require explicit authority and validation. Detailed gate mapping
-  remains to be specified; this planning decision changes no runtime gates.
-
-## Follow-up decisions
-
-The following questions remain required for the complete build-ready spec:
-
-- **Operating-mode and authority lifecycle:** transition table, restart order,
-  persistent deadlines/ownership, authenticated and fresh heartbeats, concurrent
-  commands, partial apply failures, exact until-tomorrow time, and mapping from
-  existing proactive-mode/authority settings. Include fallback validation and
-  shared site/bank limits. The agreed modes and two-minute timeout are inputs.
-- **Protection evidence and whole-HA outage behavior:** fresh/stale EV and
-  dispatch evidence, hold entry/release and overnight exceptions, hybrid-inverter
-  side effects, fallback and invalid-SoC interactions, and device-resident
-  guarantees when HA cannot run. Hardware claims require validation.
-- [Manual override: force charge or stop charging by hand](https://github.com/Kylevdm/ha-spark/issues/255)
-  retains command parameters and precedence, using this authority/expiry
-  contract. Temporary manual ownership differs from an individual override command.
-- [Config store: what leaves the Supervisor options, where it lives, and who edits it](https://github.com/Kylevdm/ha-spark/issues/253)
-  must cover authoritative fallback settings, the integration's durable offline
-  copy, and deadline persistence. It owns storage/synchronisation details.
+  manual writes require explicit authority and validation.

@@ -61,11 +61,6 @@ EV charge), not a live calculation. It:
 - The forecast chain's model code is unaffected, since only its input series
   changes, so the ML/profile/median fallback chain and its tests carry over
   unchanged.
-- Backfill rewrites the historical load statistics. That is a one-time
-  recomputation you can audit, not a silent change in behaviour.
-
-## Amendment (2026-12-22): rebuilds
-
-The recomputation is no longer one-time. The daemon re-derives the last 48 hours
-after a plan run, and `backfill-load --derive --replace` rebuilds the whole
-series ([#956](https://github.com/Kylevdm/ha-spark/issues/956)).
+- Derived history can be rebuilt. `backfill-load --derive --replace` rewrites the whole
+  series ([#956](https://github.com/Kylevdm/ha-spark/issues/956)), and the daemon
+  re-derives the last 48 hours after a plan run. Both are recomputations you can audit.

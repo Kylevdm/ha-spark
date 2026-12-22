@@ -1,10 +1,7 @@
 # ADR-0017: A booked Happy Hour fills the battery to 100 % and then holds it
 
-Status: Accepted (#809 item 4, owner decisions 2026-11-29). Corrected on
-2026-12-22: native holds also start from EV charging, not only dispatches, and a
-hold stops solar only where the inverter's switch also cuts its solar, as on a
-hybrid ([ADR-0003](0003-ha-spark-owns-the-solis-inverter.md)). Neither gives the owner
-a hold to use for a Happy Hour, so the decision is unchanged.
+Status: Accepted (#809 item 4, owner decisions 2026-11-29). Implemented. Changed by
+an audit against 0.51.2 (2026-12-22, [#1032](https://github.com/Kylevdm/ha-spark/issues/1032)).
 
 ## Context
 
@@ -21,8 +18,9 @@ Two facts about this firmware make a fix possible without a new device intent:
 - Once SoC is at or above what the window can add, the battery holds inside the
   window rather than discharging (owner, 2026-11-29).
 
-The other control available, a hold (power switch Off), would also stop solar
-for the hour and is limited to dispatches on a native site (ADR-0016).
+The other control available, a hold (power switch Off), starts only from EV or
+dispatch evidence, and also stops solar where the switch gates it, as on a hybrid
+inverter ([#142](https://github.com/Kylevdm/ha-spark/issues/142)).
 
 ## Decision
 

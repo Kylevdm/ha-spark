@@ -1,16 +1,9 @@
 # ADR-0002: Auditable-over-optimal planning
 
-Status: Accepted (2026-07-12). Amended on 2026-12-22: the planner does not
-dispatch car energy. Since [#776](https://github.com/Kylevdm/ha-spark/issues/776) ha-spark
-tallies what the car supplies and says when it is needed, so "car-refilled
-energy" and "V2L refill" below describe no current planner step.
-
-Also amended on 2026-12-22, by the owner: every plan line traces to a
-reservation, a price **or a named owner setting**. Two features charge because
-of a setting: the balancing charge
-([#905](https://github.com/Kylevdm/ha-spark/issues/905)) and the `fill` charge
-strategy. Each still names its reason in the plan, and the rest of the decision
-stands.
+Status: Accepted (2026-07-12). Changed on 2026-12-22 by the owner
+([#1032](https://github.com/Kylevdm/ha-spark/issues/1032)): a plan line may also trace to
+a named owner setting, and the planner no longer dispatches car energy
+([#776](https://github.com/Kylevdm/ha-spark/issues/776)).
 
 ## Context
 
@@ -30,8 +23,7 @@ Keep the planner as **merit-order dispatch plus named, backward-computed
 reservations**:
 
 - In each slot, forecast load is met from the cheapest available source in
-  order (solar, then house battery, then car-refilled energy, then grid),
-  subject to floors and limits.
+  order (solar, then house battery, then grid), subject to floors and limits.
 - All lookahead goes through **reservations**: named battery-energy targets at
   specific times, computed backwards from a concrete obligation (a flexibility
   event, or reaching the next cheap slot). Each reservation carries a
@@ -40,8 +32,10 @@ reservations**:
   slot").
 - There is no general-purpose optimizer behind this: no LP solver and no DP
   value function. The accepted product principle is **suboptimal in corner
-  cases, auditable everywhere**. Every plan line traces to a reservation or a
-  price, and the copilot and simulate-mode logs show that trace.
+  cases, auditable everywhere**. Every plan line traces to a reservation, a price
+  or a named owner setting, and the copilot and simulate-mode logs show that trace.
+  Two features charge because of a setting: the balancing charge
+  ([#905](https://github.com/Kylevdm/ha-spark/issues/905)) and the `fill` charge strategy.
 
 ## Alternatives considered
 
@@ -61,7 +55,7 @@ reservations**:
 - The planner can be suboptimal in corner cases an LP or DP approach would
   catch (e.g. a marginal reallocation across two events that neither
   reservation alone would find). That is the accepted cost of auditability.
-- Every new lookahead feature (flexibility events, V2L refill) has to be
+- Every new lookahead feature, such as flexibility events, has to be
   expressible as a reservation with a backward computation and a one-sentence
   reason. That constrains future planner design, but it keeps the existing
   pure-function test seam (inputs and config in, plan out, no mocks)

@@ -1,11 +1,9 @@
 # ADR-0014: The owner may override SoC trust for their own manual charge edits
 
-Status: Accepted (#766; review follow-ups 2026-11-23). An exception to the
-invalid-SoC rule in
-[ADR-0007](0007-protection-evidence-and-outage-boundary.md) and
-[ADR-0008](0008-operating-mode-and-authority-lifecycle.md). Corrected on 2026-12-22:
-fallback doesn't "still refuse on untrusted SoC", as the Decision says. It never runs
-in a manual session, and in Optimise its fixed schedule doesn't depend on SoC (ADR-0008).
+Status: Accepted (#766; review follow-ups 2026-11-23). Implemented. An exception to the
+invalid-SoC rule in [ADR-0007](0007-protection-evidence-and-outage-boundary.md) and
+[ADR-0008](0008-operating-mode-and-authority-lifecycle.md). Changed by
+an audit against 0.51.2 (2026-12-22, [#1032](https://github.com/Kylevdm/ha-spark/issues/1032)).
 
 ## Context
 
@@ -44,8 +42,8 @@ them.
 
 Everything else still applies: the session's mode gate, authority and epoch
 rechecks, the device, bank and site limits, the guard clamp, grid-charge
-permission and exact read-back. The planner, fallback and dated windows still
-refuse on untrusted SoC.
+permission and exact read-back. The planner and dated windows still
+refuse on untrusted SoC. Fallback never runs in a manual session.
 
 ## Consequences
 
