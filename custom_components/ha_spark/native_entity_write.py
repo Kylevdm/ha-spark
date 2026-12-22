@@ -146,6 +146,8 @@ async def words(boundary: "NativeChargeBoundary", inverter: Inverter, epoch: int
         if (control == "charge" and not boundary.coordinator.soc.increases_allowed(inverter.bank_id)
                 and not boundary.owner_soc_override(inverter.id)):
             return "untrusted_soc"
+        if control == "charge" and any(target[:4]) and target[:4] != resident[:4]:
+            return boundary.start_refusal(inverter)
         return None
 
     verified = await async_verified_write_locked(

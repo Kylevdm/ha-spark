@@ -171,6 +171,7 @@ class NativeDatedChargeWrites(NativeExportWrites):
             now = dt_util.utcnow()
             return (self._dated_write_reason(inverter, epoch, handover=True)
                     or c.holds.handover_refusal(inverter, state)
+                    or self.start_refusal(inverter)
                     or (None if native_handover.live(c, inverter, handover, now,
                                                      c.holds.evidence.read(now))
                         else "hold_active"))
@@ -340,6 +341,9 @@ class NativeDatedChargeWrites(NativeExportWrites):
         if resident is None or state is None:
             return IntentResult(outcome="failed")
         target = clock_face(request.start, request.end, zone) + resident[4:]
+        if target[:4] != resident[:4] and (stopped := self.start_refusal(inverter)) is not None:
+            # Before the record is replaced: a refused arm leaves the old one to its clear.
+            return IntentResult(outcome="refused", reason=stopped)
         record = self._dated_record(inverter.id)
         # A record from another epoch or store is replaced, never re-armed as is:
         # the tick would clear it again and the next apply would re-arm it.
