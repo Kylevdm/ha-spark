@@ -8,7 +8,7 @@ A hold handed over to a purchase window (#769) leaves its switch On only while
 that window is live (``native_handover``), and takes it back before any Slot 2
 change; a failed take-back retries every tick behind a repair and a notice.
 
-A needed charge always runs from the overnight window start (#1006, ADR-0019):
+A needed charge always runs from the overnight window start (#1006, ADR-0020):
 inside a fresh resident Slot 1 window holding this epoch's verified positive-current
 plan, with no battery seen discharging, no EV or dispatch hold is wanted, so the
 ordinary release runs. Discharge seen there after such a release lets the normal

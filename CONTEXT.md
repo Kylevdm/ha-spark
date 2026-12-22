@@ -124,10 +124,10 @@ whether the car is used stays the owner's decision.
 
 **V2L charger**:
 The rectifier that carries the car's V2L energy into the house battery bank on
-its DC side. It is the device ha-spark can switch on and off and set the rate
-of. Its current counts against the battery-bank current limit alongside the
-inverters' charging, and its output voltage is an owner-set ceiling that the
-plan never changes.
+its DC side. ha-spark reads its power today; switching it and setting its rate
+are not built yet (#49). Its current shares the battery-bank current limit with
+the inverters' charging, but ha-spark doesn't subtract it yet. Its output voltage
+is an owner-set ceiling that the plan never changes.
 (Decision: #336, 2026-10-17.)
 _Avoid_: PSU, rectifier (when meaning the role)
 
@@ -148,7 +148,8 @@ decision. (Decision: Q11, 2026-07-12.)
 A named battery-energy target at a specific time, computed *backwards* from an
 obligation (a flexibility event, or reaching the next cheap slot), with a
 one-sentence reason. Reservations are how the merit-order planner looks ahead,
-and every plan line must trace to one.
+and every plan line must trace to one, to a price or to a named owner setting
+(ADR-0002).
 (Decision: Q8, 2026-07-12.)
 
 **Flexibility event**:
@@ -165,7 +166,8 @@ The owner's durable, site-wide opt-in for every export flexibility event to
 get an export supervision automatically, with the export ratings the owner
 stored once. The admin who turned it on confirms each of those supervisions.
 It is off by default and native-only. It adds no new way to export: each
-automatic supervision passes the same checks as a manual one.
+automatic supervision passes the same checks as a manual one. Nobody needs to
+be present for an export it supervises.
 (Decision: #720, ADR-0013.)
 _Avoid_: auto-export, export automation
 
@@ -173,6 +175,7 @@ _Avoid_: auto-export, export automation
 The owner's site-wide switch for whether the planner turns import flexibility
 events, from any source, into charge windows. It is on by default. It is a
 planner gate only, so import adds no new write path or supervision.
+Not built yet (#726).
 (Decision: #720, ADR-0013.)
 
 **SoC freshness**:
@@ -321,6 +324,7 @@ topology the live writer cannot follow, so it is displayed but drives no
 hardware).
 (Decision: #533, 2026-10-29.)
 
+<a name="device-export-bound"></a>
 **Device export bound**:
 An export ceiling held and enforced by the inverter itself, covering its solar
 and battery output together. It is either an export limit the owner or
@@ -341,7 +345,8 @@ An owner's arming of one planned flexibility-event export on a natively
 connected inverter, with each inverter's rated output confirmed. It is sent by
 hand (`supervise_export`) or made automatically under **Export during events**. It covers that
 event only and ends at the event's end, on a cancel, when the site leaves
-Optimise, or when the owner ends it. Without a live supervision a native
+Optimise or enters fallback or temporary manual control, on a trip or a lost device
+export bound, or when the owner ends it. Without a live supervision a native
 export is refused, and it never runs outside Optimise. It is not a hold, an
 override or manual control.
 (Decision: #563, 2026-10-29.)
@@ -418,8 +423,9 @@ served.
 
 **Export priority**:
 During a paid flexibility event, export revenue ranks above discretionary
-battery charging. It does not rank above house supply or the reservation that
-protects the household after the event.
+battery charging. It does not rank above house supply before or during the event.
+It may spend the reservation that protects the household afterwards only when the
+event pays more than buying that energy back.
 
 **Household clock**:
 The one wall-clock time zone that every local time in ha-spark refers to:
@@ -479,20 +485,26 @@ hold is caused by an Octopus dispatch, or by the car actively charging
 (charging, boosting or delivering; *not* eco+ solar diversion) whether or not
 a dispatch explains it. Unknown evidence cannot start a hold; a confirmed EV
 hold needs five distinct, advancing fresh not-charging reports or explicit
-handover to end, while a dispatch hold ends at its last trusted end time.
+handover to end. A dispatch hold ends on fresh evidence that no dispatch is
+running (unless an add-on window still backs it, ADR-0016), at its last trusted
+end time, or on explicit handover.
 A verified charge window with fresh battery-direction evidence showing no
-discharge can prevent a new hold, but cannot clear a confirmed EV hold. A hold
-outranks fallback charging and a flexibility-event export. On an
+discharge can prevent a new EV hold, but cannot clear a confirmed one. A dispatch
+that starts inside that window starts no hold yet (#1029, a known gap). On an
 integration-owned site in Optimise, the **window-start release** also ends an EV
 or dispatch hold once the resident charge window opens and the plan needs a
-charge in it (ADR-0019).
+charge in it (ADR-0020). A hold
+outranks fallback charging and a flexibility-event export.
 (Decisions: #170, 2026-10-04; #267, 2026-10-12; #1006, 2026-12-21.)
 _Avoid_: dispatch hold (when meaning either cause), pause, block
 
 **Fresh protection evidence**:
 An EV, dispatch, or battery-direction observation whose source has reported
 within its validated age limit. An unchanged cached Home Assistant state alone
-does not establish freshness.
+does not establish freshness. An EV or dispatch report up to 12 hours old also
+counts while a second entity the owner named for that source keeps reporting. On an
+integration-owned site it never counts towards ending an EV hold; on an add-on-owned
+site it does (ADR-0007).
 (Decision: #267, 2026-10-12.)
 
 **Operating mode**:
@@ -504,14 +516,16 @@ continue in all three modes and during manual control.
 
 **Observe**:
 An operating mode that gathers data, learns from eligible history, and previews
-plans without writing to hardware.
+plans. ha-spark writes nothing by itself; on an integration-owned site, edits to the
+native entities and a clock sync the owner asks for still reach the inverter.
 
 **Protect**:
 An operating mode that prevents the house battery feeding the car while
 ordinary charging schedules remain under manual control. It owns the controls
 needed to apply and release that protection, with optional clock-change sync.
-It never uses the fallback charging schedule. The site's authority owner
-provides it: the add-on daemon on an add-on-owned site, the integration on an
+It never starts fallback charging; the move from Optimise to Protect writes the
+fallback charging schedule once, as the owner's starting schedule. The site's
+authority owner provides it: the add-on daemon on an add-on-owned site, the integration on an
 integration-owned site, where protection no longer depends on the add-on
 running.
 
@@ -588,6 +602,7 @@ handover. Every override ends by itself, there is one at a time for the whole
 site, and limits, the supply guard and an applicable hold all outrank it. While
 the battery level is untrusted or the fallback charging schedule is in force,
 it is suspended and its end time keeps running.
+Not built yet (#1031).
 (Decision: #255, 2026-10-12.)
 _Avoid_: hold, pause, force, boost; manual control (that is the whole-site
 handover)

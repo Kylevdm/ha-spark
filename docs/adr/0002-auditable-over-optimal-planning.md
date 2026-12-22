@@ -1,6 +1,10 @@
 # ADR-0002: Auditable-over-optimal planning
 
-Status: Accepted (2026-07-12)
+Status: Accepted (2026-07-12). Implemented. Changed by the owner on 2026-11-24
+([#776](https://github.com/Kylevdm/ha-spark/issues/776)): the planner no longer
+dispatches car energy; and on 2026-12-22
+([#1032](https://github.com/Kylevdm/ha-spark/issues/1032)): a plan line may also
+trace to a named owner setting.
 
 ## Context
 
@@ -20,8 +24,8 @@ Keep the planner as **merit-order dispatch plus named, backward-computed
 reservations**:
 
 - In each slot, forecast load is met from the cheapest available source in
-  order (solar, then house battery, then car-refilled energy, then grid),
-  subject to floors and limits.
+  order (solar, then house battery, then grid), subject to floors and limits. In a
+  cheap slot, overnight or a dispatch, the grid serves the house before the battery.
 - All lookahead goes through **reservations**: named battery-energy targets at
   specific times, computed backwards from a concrete obligation (a flexibility
   event, or reaching the next cheap slot). Each reservation carries a
@@ -30,8 +34,10 @@ reservations**:
   slot").
 - There is no general-purpose optimizer behind this: no LP solver and no DP
   value function. The accepted product principle is **suboptimal in corner
-  cases, auditable everywhere**. Every plan line traces to a reservation or a
-  price, and the copilot and simulate-mode logs show that trace.
+  cases, auditable everywhere**. Every plan line traces to a reservation, a price
+  or a named owner setting, and the copilot and simulate-mode logs show that trace.
+  Two features charge because of a setting: the balancing charge
+  ([#905](https://github.com/Kylevdm/ha-spark/issues/905)) and the `fill` charge strategy.
 
 ## Alternatives considered
 
@@ -51,11 +57,11 @@ reservations**:
 - The planner can be suboptimal in corner cases an LP or DP approach would
   catch (e.g. a marginal reallocation across two events that neither
   reservation alone would find). That is the accepted cost of auditability.
-- Every new lookahead feature (flexibility events, V2L refill) has to be
+- Every new lookahead feature, such as flexibility events, has to be
   expressible as a reservation with a backward computation and a one-sentence
   reason. That constrains future planner design, but it keeps the existing
   pure-function test seam (inputs and config in, plan out, no mocks)
   unchanged.
 - The copilot and simulate-mode logs can always base an answer on a specific
-  reservation or price rather than an opaque score, which matches the
+  reservation, price or named owner setting rather than an opaque score, which matches the
   "explains itself" positioning (then in ROADMAP.md, now the README).

@@ -1,15 +1,20 @@
-# ADR-0019: A needed overnight charge releases an EV or dispatch hold at the window start
+# ADR-0020: A needed overnight charge releases an EV or dispatch hold at the window start
 
-Status: Proposed (#1006, owner rule 2026-12-21; awaiting the owner's review and a live
-overnight check).
+Status: Proposed ([#1006](https://github.com/Kylevdm/ha-spark/issues/1006), owner rule
+2026-12-21). Built on this branch; it waits for the owner's live overnight check. Changes
+how a hold starts and ends in
+[ADR-0007](0007-protection-evidence-and-outage-boundary.md) and how long a backed hold
+lasts in [ADR-0016](0016-corroborated-addon-dispatch-windows.md).
 
 ## Context
 
 A hold turns the Solis power switch Off so the house battery never feeds the car.
-Until now a hold ended only on fresh clear evidence, a dispatch's last trusted end or
-an explicit owner handover. The overnight exclusion stopped a hold *starting* inside
-the resident Slot 1 charge window while the battery wasn't discharging, but a hold
-that started before the window stayed in force through it.
+Without this decision a hold ends only on fresh clear evidence, a dispatch's last trusted
+end or an explicit owner handover. The overnight exception stops an EV hold *starting*
+inside the resident Slot 1 charge window while the battery isn't discharging, and a
+dispatch that starts there starts no hold at all
+([#1029](https://github.com/Kylevdm/ha-spark/issues/1029)). A hold that started
+before the window stays in force through it.
 
 On 2026-12-20/21 an EV hold began at 22:30 with the car charging. The overnight
 window opened at 23:30 and the plan asked for a charge, but the switch stayed Off
@@ -23,8 +28,7 @@ not block it.
 
 ## Decision
 
-On an integration-owned native site the hold loop gains a fourth way a hold ends:
-the **window-start release**.
+On an integration-owned site a hold can also end by the **window-start release**.
 
 - **When.** On a hold tick in plain Optimise (no manual session, fallback or
   transition), in the expected authority, with a writable gateway and no recorded
@@ -62,21 +66,23 @@ the **window-start release**.
   the right fold in a repeated hour), so a restart forgets it. A new epoch needs
   its own plan before the release runs again.
 
-## Relation to ADR-0015 and ADR-0016
+## Relation to other decisions
 
 - ADR-0015: a recorded handover (live, or with a take-back owed) is left alone. The
   window release doesn't run on that inverter.
-- ADR-0016: the add-on window rules are unchanged. Add-on windows can still only start
-  or extend a dispatch hold, the backing stays in memory, and an add-on list never
-  ends a hold on the add-on's account. The window release is a separate owner rule
-  that doesn't read the add-on list. Inside the window it also ends a backed dispatch
-  hold, and for the rest of that occurrence a corroborated window doesn't start a new
-  one. Outside the window a backed hold behaves as before.
+- ADR-0016: this changes it. Inside the window the release also ends a dispatch hold
+  that an add-on window backs, before that window's end, and for the rest of that
+  occurrence a corroborated window doesn't start a new one. It never reads the add-on
+  list, so the add-on still can't end a hold. Outside the window a backed hold behaves
+  as ADR-0016 says.
+- Cell safety check ([#959](https://github.com/Kylevdm/ha-spark/issues/959),
+  [#997](https://github.com/Kylevdm/ha-spark/issues/997), not built): it is
+  meant to refuse turning the switch `On` while a cell limit applies. It must cover
+  this release's `On` too, so the hold then stays.
 
 ## Consequences
 
-- CLAUDE.md's hold-end sentence needs a fourth case (proposed wording in the #1006 PR
-  for the owner).
+- `CLAUDE.md`'s sentence on how a hold ends must name this release.
 - Known limits: a released dispatch hold that lived only on its stored trusted end,
   with stale entity evidence, isn't recreated by a later failed re-read. EV evidence,
   live entity dispatches and corroborated windows still start a hold. An owner's own

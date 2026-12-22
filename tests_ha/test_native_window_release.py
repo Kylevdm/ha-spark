@@ -1,4 +1,4 @@
-"""A needed charge runs from the overnight window start, even under a hold (#1006, ADR-0019)."""
+"""A needed charge runs from the overnight window start, even under a hold (#1006, ADR-0020)."""
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace

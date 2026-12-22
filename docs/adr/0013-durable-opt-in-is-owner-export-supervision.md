@@ -1,6 +1,9 @@
 # ADR-0013: The owner's durable opt-in counts as owner export supervision
 
-Status: Accepted (#720 / #722).
+Status: Accepted (#720 / #722). The export half is implemented; the import switch is not
+built ([#726](https://github.com/Kylevdm/ha-spark/issues/726), Post-1.0). Changed on
+2026-12-22 by the owner ([#1032](https://github.com/Kylevdm/ha-spark/issues/1032)):
+unattended export is allowed.
 
 ## Context
 
@@ -16,13 +19,15 @@ flow's source, and any code can start an options flow with no user at all.
 ## Decision
 
 **Export during events** is a durable, site-wide owner opt-in. While it is on,
-the integration supervises each export flexibility event itself, through the
+the integration supervises each trusted export flexibility event itself, unless a
+supervision made by hand is still active, for that event or another. It uses the
 same checks as a manual `supervise_export`: Optimise only, no manual session,
 no fallback, authority known and current, limits and guard open, bounds
 verified, and not tripped. It uses the per-inverter export ratings the owner
 stored once; the confirmed rating is the device's export bound. The admin who
-turned the opt-in on is the confirming user of every automatic supervision,
-and each row records that its provenance is automatic.
+turned the opt-in on is the confirming user of every automatic supervision and
+must still be an admin when it is made. Each row records that its provenance is
+automatic.
 
 The opt-in is turned on only by the owner service `set_export_during_events`.
 Home Assistant stamps that call with the caller's user id, and the call must
@@ -31,19 +36,39 @@ user, such as automations and scripts, are refused. Turning it on re-checks the
 stored ratings against the manual supervision checks. The options step holds
 only the ratings, and they can't be changed while the opt-in is on.
 
-**Import during events** is a planner gate only. Import writes keep today's
+**Import during events** (not built) is a planner gate only. Import writes keep today's
 gates: the operating mode, the charge boundary and the grid-charge permission.
 No supervision is added for import.
+
+**Unattended export is allowed** for exports that the opt-in supervises. This is a
+deliberate exception to [ADR-0007](0007-protection-evidence-and-outage-boundary.md), which
+bans it where the inverter's window repeats daily and nothing in the device ends it.
+An export the owner supervises by hand, even with the opt-in on, and any export on an
+add-on-owned site still need someone present.
+
+**The risk the owner accepted.** The export window in the inverter has a time of day and
+no date. It can be set up to a day before the event, and is cleared afterwards. If Home
+Assistant or the integration stops in between, the export still runs at its set time
+without the tripwire, and repeats at that time every day until the window is cleared. If
+only the add-on stops, fallback ends supervision and cancels the export; the tripwire
+stops watching at that point, so a cancel that fails leaves the same risk.
+An uncleared window raises no repair yet
+([#1033](https://github.com/Kylevdm/ha-spark/issues/1033)). The **Export record** sensor
+shows it, and a clear that was tried and failed sends an abort notice.
+[Export during events](../../ha_spark_addon/DOCS.md#export-during-events) says what
+clears a leftover window and what to check after an outage.
 
 ## Consequences
 
 - The "Native export is supervised only" rule now reads "a live owner
   supervision, sent by the owner or by the owner's durable export opt-in".
   Every other export safeguard is unchanged: the tripwire, the stop latch, the
-  zero-confirmed clears, and never exporting in Observe, Protect, manual
-  control or fallback.
+  zero-confirmed clears, and no authority to export in Observe, Protect, manual
+  control or fallback, although a window whose clear failed can still run there.
 - Turning the opt-in off stops further automatic supervisions. It does not
-  end one that is already running.
+  end one that is already running. Ending a supervision while the opt-in is on
+  doesn't stop the export for good either: the next plan supervises the event again
+  ([#1034](https://github.com/Kylevdm/ha-spark/issues/1034)).
 - Alternatives rejected: an owner automation that sends `supervise_export`
   for each event (consent would live outside the authority owner, and a
   missed send is a silent missed event, as on 2026-11-17); the switch in the

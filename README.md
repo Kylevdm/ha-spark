@@ -25,7 +25,7 @@ shows the plan and writes nothing to your hardware.
 - **Shows its reasons.** The web app's Home, Plan and Activity screens say what it
   is doing, why, and what the battery saved. `ha-spark ask` answers in plain language.
 - **Keeps the battery out of the car.** It holds the battery while an EV charges
-  or during an Octopus dispatch.
+  or during an Octopus dispatch ([limits](ha_spark_addon/DOCS.md#hold-evidence)).
 - **Buys cheap and free daytime energy** on native Solis sites: booked Octopus
   Happy Hours, Free Electricity Sessions and low dynamic prices
   ([details](ha_spark_addon/DOCS.md#daytime-cheap-and-free-charging)).
@@ -119,11 +119,19 @@ settlement figure.
 ### Supervised export
 
 Export runs only in Optimise. On native Solis sites you supervise each event, or
-turn on **Export during events** to supervise them all
-([ADR-0013](docs/adr/0013-durable-opt-in-is-owner-export-supervision.md)). If the
-grid reading goes over the site's export limit, a tripwire stops the export
-([how it works](ha_spark_addon/DOCS.md#native-supervised-export)). Don't run it
-unattended: follow the [runbook](docs/runbooks/supervised-axle-export.md).
+turn on **Export during events** to supervise them automatically
+([ADR-0013](docs/adr/0013-durable-opt-in-is-owner-export-supervision.md)). On native
+sites a tripwire stops the export after two grid readings in a row more than 200 W
+over the site's export limit ([how it works](ha_spark_addon/DOCS.md#native-supervised-export)).
+
+Nobody needs to be present for an export that **Export during events** supervises, but
+if Home Assistant or the integration stops while an export window is set, the inverter
+repeats that export every day until the window is cleared.
+[Read what to check](ha_spark_addon/DOCS.md#export-during-events) before you turn it on.
+Stay with every other export and follow the [runbook](docs/runbooks/supervised-axle-export.md).
+That includes a legacy Solis site, which
+[doesn't ask before each event](ha_spark_addon/DOCS.md#paid-export-on-legacy-solis) once you
+set it to export Axle events.
 
 ## Design rules
 
@@ -135,8 +143,9 @@ exactly one of the two allowed to write hardware.
   battery setpoint and can't issue a hardware command. It runs on your own Ollama
   server, and a deterministic parser answers when that is unreachable.
 - **A pure planner.** `compute_plan` takes inputs and config, returns a plan, and
-  does no I/O. Every plan line comes from a reservation or a price, so a test can
-  replay any decision ([why not an LP solver](docs/adr/0002-auditable-over-optimal-planning.md)).
+  does no I/O. Every plan line comes from a reservation, a price or a named owner
+  setting, so a test can replay any decision
+  ([why not an LP solver](docs/adr/0002-auditable-over-optimal-planning.md)).
 - **Gated writes.** The operating mode decides what may be written. ha-spark checks
   it again immediately before each write, then reads the value back.
 - **Untrusted inputs.** Home Assistant states, supplier data and model replies are
@@ -144,7 +153,7 @@ exactly one of the two allowed to write hardware.
 - **Tests.** Ruff, strict mypy and over 6,000 tests must pass before every merge.
   The integration has its own suite against a real Home Assistant, plus hassfest
   and HACS validation.
-- **Written decisions.** Each architecture decision has an [ADR](docs/adr/), and
+- **Written decisions.** Each architecture decision has an [ADR](docs/adr/README.md), and
   [`CONTEXT.md`](CONTEXT.md) defines the domain terms.
 
 ### What it connects to
@@ -195,9 +204,8 @@ leave Observe, turn off any automation that writes the same inverter controls.
 
 ## Road to v1.0.0
 
-Three releases remain before the first release candidate: actuation hardening
-(0.50.0), pack telemetry (0.51.0) and a weekly balancing charge (0.52.0). Chat
-follows 1.0, in 1.1.0. 1.0.0 ships once the
+One release remains before the first release candidate: a weekly balancing charge
+(0.52.0). Chat follows 1.0, in 1.1.0. 1.0.0 ships once the
 [release gate](docs/releasing.md#v100-release-gate) is confirmed on real hardware.
 Open work is in the [milestones](https://github.com/Kylevdm/ha-spark/milestones).
 

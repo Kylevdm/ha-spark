@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.51.2
+
+- **A successful overnight re-read now counts as fresh (#1024).** Since 0.51.1 the integration re-reads the inverter's charge window and battery power before each protection-hold decision when they are stale (#981), but it judged that fresh read against the time the check started, so it always looked out of date and the overnight exclusion still failed closed after a gateway reconnect. The decision now uses the time after the re-read.
+
 ## 0.51.1
 
 - **A gateway reconnect no longer cuts the overnight charge (#981).** On integration-owned Solis sites, if the gateway reconnected during an Octopus dispatch inside the overnight charge window, the next protection check couldn't see the window yet. It started a dispatch and EV hold and switched the inverter Off until the dispatch ended, which stopped the overnight charge. The check now reads the charge window and battery power from the inverter first. If that read fails, the hold still starts as before.

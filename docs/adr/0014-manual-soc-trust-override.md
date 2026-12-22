@@ -1,6 +1,8 @@
 # ADR-0014: The owner may override SoC trust for their own manual charge edits
 
-Status: Accepted (#766; review follow-ups 2026-11-23).
+Status: Accepted (#766; review follow-ups 2026-11-23). Implemented. An exception to the
+invalid-SoC rule in [ADR-0007](0007-protection-evidence-and-outage-boundary.md). Changed by
+an audit against 0.51.2 (2026-12-22, [#1032](https://github.com/Kylevdm/ha-spark/issues/1032)).
 
 ## Context
 
@@ -23,7 +25,9 @@ in per session. It is native only; the add-on has no manual control.
 
 While the session lasts, untrusted SoC does not block, on that inverter:
 
-- the owner's own charge-current and charge-window edits; and
+- charge-current and charge-window edits to the native entities. This ADR calls
+  them the owner's edits, but any Home Assistant caller can make one, automations
+  included: the check is the session, the inverter and the epoch, not who called; and
 - a write of a charge current no higher than the owner's own current edit of
   that inverter in this epoch. This is how the supply guard restores the
   owner's current after a cut.
@@ -39,8 +43,8 @@ them.
 
 Everything else still applies: the session's mode gate, authority and epoch
 rechecks, the device, bank and site limits, the guard clamp, grid-charge
-permission and exact read-back. The planner, fallback and dated windows still
-refuse on untrusted SoC.
+permission and exact read-back. The planner and dated windows still
+refuse on untrusted SoC. Fallback never runs in a manual session.
 
 ## Consequences
 

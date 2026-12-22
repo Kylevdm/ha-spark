@@ -61,7 +61,7 @@ after the [authority switch](#native-solis-setup-and-authority-switch) is verifi
 | Mode | What it authorises |
 |---|---|
 | **Observe** | Every install starts here. ha-spark collects data, learns and previews plans, and its automatic control writes nothing to hardware. On integration-owned sites you can still act yourself; see [Your own changes in Observe](#your-own-changes-in-observe). |
-| **Protect** | On add-on-owned sites, only protection holds and enabled clock sync. On integration-owned sites, also supply-guard cuts and restores. When leaving Optimise for Protect or Observe on an integration-owned site, the handover attempts verified export cleanup and writes the configured fallback as your starting schedule before committing the destination mode. Protect does not start automatic fallback or apply the plan. |
+| **Protect** | On add-on-owned sites, only protection holds and enabled clock sync. On integration-owned sites, also supply-guard cuts and restores. Protect does not start automatic fallback or apply the plan. Leaving Optimise for Protect or Observe clears the export window and writes your fallback schedule to the inverter before the mode changes; it doesn't restore an earlier schedule. On an integration-owned site a move to Observe still completes, with no notice, if the fallback schedule is missing or refused. |
 | **Optimise** | Runs the plan within the confirmed limits and write checks. Holds and the supply guard outrank the plan. Neither an invalid SoC nor the loss of the planner grants permission to export. See [fallback charging](#soc-integrity-and-fallback) and [native supervised export](#native-supervised-export). |
 
 An invalid SoC blocks every SoC-derived write, not holds, authorised clock sync or eligible
@@ -86,7 +86,7 @@ In Protect you can still edit the charge current and schedule, but not the power
 
 ### Before enabling control
 
-**Disable competing Home Assistant automations and manual schedules first.** Keep them disabled
+**Disable competing Home Assistant automations and other apps' schedules first.** Keep them disabled
 while ha-spark owns those controls. Check `ha-spark health`, accepted limits, device validation
 and protection evidence. Both active modes need confirmed inverter limits and usable topology.
 On add-on-owned sites, they need exactly one supported inverter with validated protection,
@@ -99,12 +99,24 @@ protection evidence. Optimise also needs valid fallback and trusted SoC with no 
 progress. On native sites that means a live add-on session and one native SoC source per bank.
 A bank shared by multiple native inverters cannot supply trusted SoC for Optimise.
 
+**On a legacy Solis, write down the inverter's settings first:** the timed charge and discharge
+currents, all three timed slots, work mode, power switch, and which automations were on. Optimise
+overwrites the slots and currents, and ha-spark never restores your old values. Leave the inverter's
+own timed charging on: it does the charging until Optimise replaces it. Compare the plan with what
+your automations do while still in Observe. Then stay with the first Optimise plan: check that the
+charge current and Slot 1 read back, and that charging starts and stops on your meter.
+
 ### Change or check the mode
 
 **Mode → Change operating mode** lists unmet conditions. Protect and Optimise require
 confirmation. With unknown authority use **Confirm Observe**; it writes no hardware. A conflict
 reloads status but never retries your change. Refresh before retrying a queued request. Check
 that the handover completes; acceptance is not confirmation that the hardware changed.
+
+**Moving to Observe releases a hold even if the car is still charging**, and the battery can then
+feed the car. Stop the car charging first, unless you need Observe to stop an export. On an
+integration-owned site, if that release fails, later attempts wait until the car or dispatch has
+finished.
 
 **Mode** shows the authority owner, mode, fallback, holds and their ends, planned export and any
 native supervision or manual session. **Details** shows the progress and failing steps of a mode
@@ -434,11 +446,21 @@ state. Never edit authority files or restore a retired authority file, even duri
    [fallback schedule](#native-fallback-schedule) and the native SoC trust
    policy. Check health, limits and repairs in Observe before requesting an active mode.
 
-**Before removing the integration**, call `ha_spark.set_observe` and wait for verified handover,
-or disable the integration and verify the handover. Removal itself cannot release a hold after
-Home Assistant unloads the integration. If you see **ha-spark handover incomplete** and a hold
-was left in place, check the inverter. Its power switch may remain Off until you turn it On
-using the inverter's own controls.
+**Before removing the integration**, while the car isn't charging:
+
+1. Call `ha_spark.set_observe` and check that the **Mode** screen shows Observe with nothing pending.
+   Disabling the integration tries the same handover only once, and leaves a hold in place unless
+   the car or dispatch has clearly finished.
+2. Check the power switch and every timed window at the inverter. Observe keeps a discharge window
+   that you set during manual control.
+
+Removal itself can't write to the inverter, so whatever is set stays. A hold can leave the power
+switch Off, and the inverter then stays idle until you turn it On. A
+[dispatch purchase handover](#daytime-cheap-and-free-charging) can leave it On, and the battery can
+then feed the car. A timed charge or discharge window repeats every day until you clear it. After any
+export the timed discharge current stays at 62.5 A, so check it before you set a discharge window. If you
+see **ha-spark handover incomplete**, put these right with the inverter's own controls. Seeing no
+notice doesn't prove that the handover worked.
 
 #### Owner services and temporary manual control
 
@@ -603,20 +625,21 @@ are always persistent.
 
 ### Native supervised export
 
-**Be present throughout preparation, export and verified cleanup. Do not run unattended.**
-Follow the [supervised export runbook](../docs/runbooks/supervised-axle-export.md). Native export
+**When you supervise an export yourself, be present throughout preparation, export and verified
+cleanup.** Follow the [supervised export runbook](../docs/runbooks/supervised-axle-export.md). Only
+[Export during events](#export-during-events) may run unattended; read its risk first. Native export
 runs only in Optimise with live owner supervision for that event, never in Protect, Observe,
-fallback or manual control. [Export during events](#export-during-events) is another way for the
-owner to grant supervision, not another write path.
+fallback or manual control.
 
 1. In **Mode → Supervise this export**, confirm the rated AC output in watts for each inverter
    and choose **Arm supervised export**. Native device export bounds use those ratings, verified
    against device identity and the gateway ownership claim. The sum on each connection must fit
    the site export limit. An enabled inverter export limit doesn't count; ha-spark never writes it.
-2. Keep **End supervision** ready. To abort, select it and confirm, then check the battery stops
-   exporting. Supervision also ends at the event's end, on loss of the bound, when leaving
-   Optimise or when entering fallback or manual control. A planner `none` clears the inverter's
-   export window but keeps your manual supervision until the event ends or you end it.
+2. Keep **End supervision** ready. To abort, turn **Export during events** off if it is on, select
+   **End supervision** and confirm, then check the battery stops exporting. Supervision also ends
+   at the event's end, on loss of the bound, when leaving Optimise or when entering fallback or
+   manual control. A planner `none` clears the inverter's export window but keeps your manual
+   supervision until the event ends or you end it.
    An untrusted event read preserves only a live verified export. After restart the export
    must be re-verified, not replayed. Slot 1 arming waits until the clock-only window would
    next fire inside the dated event.
@@ -642,6 +665,34 @@ means cleanup is still owed.
 
 This site-wide opt-in is off by default. It grants the same supervision as the manual procedure
 for each export flexibility event. The [supervision checks](#native-supervised-export) still apply.
+Nobody needs to be present for an export it supervises. Stay with any export that you or another
+administrator armed by hand, even while the opt-in is on. ha-spark doesn't show which kind a
+supervision is ([#1040](https://github.com/Kylevdm/ha-spark/issues/1040)), so stay if you can't tell.
+
+**Risk: an export can repeat every day.** The export window in the inverter has a time but no date.
+ha-spark can set it up to a day before the event and clears it afterwards. If Home Assistant or the
+integration stops in between, the export still runs at its set time, without the tripwire, and
+repeats at that time every day until the window is cleared.
+
+If only the add-on stops, the integration normally starts fallback within three minutes, ends
+supervision and clears the window. The tripwire stops watching when supervision ends, so if that
+clear fails, the window can still run and repeat without it.
+
+**If Home Assistant, the integration or the add-on stopped or restarted while a window was set**,
+check **Export record**. Its `window_start` attribute says which window it is about. Only **cleared**,
+with `cleanup_verified` true, means that window is gone. **Preserved** only means that the window
+matched when last checked. Home Assistant raises no repair for a window that isn't cleared
+([#1033](https://github.com/Kylevdm/ha-spark/issues/1033)), so check it yourself.
+
+- **Until the event ends**, ha-spark can keep the window or set it again, even if you clear it at
+  the inverter. To stop the export, turn the opt-in off, then use **End supervision**.
+- **After the event ends**, ha-spark clears the window, but only outside Observe and once it can
+  reach the inverter. A re-added integration doesn't know about the old window.
+- **If it still isn't cleared, you can't tell, or Home Assistant is down**, clear the timed
+  discharge window at the inverter and check that it reads `00:00` to `00:00`. If you can't, stay
+  and follow the [abort steps](../docs/runbooks/supervised-axle-export.md#abort).
+
+To turn it on:
 
 1. In native **Options → Flexibility events**, enter every inverter's rated output in watts.
    With the opt-in off, leave all fields empty to clear the ratings.
@@ -650,7 +701,9 @@ for each export flexibility event. The [supervision checks](#native-supervised-e
    and must still be an administrator when it runs.
 
 Turn it off before changing ratings. Turning it off keeps the ratings, prevents new automatic
-supervisions and leaves a live export running. Use **End supervision** to stop that one.
+supervisions and leaves a live export running until you use **End supervision**. Turn it off first,
+or the next plan can supervise the same event again
+([#1034](https://github.com/Kylevdm/ha-spark/issues/1034)).
 Refusals are retried on later plans until the event ends, with one notice per reason per event.
 Automatic acceptances and refusals appear in the export log. A moved or cancelled event needs
 zero-confirmed cleanup before the next is armed. A planner `none` ends automatic supervision for
@@ -658,10 +711,13 @@ that inverter, never a manual one. The opt-in creates no automatic supervisions 
 supervision remains.
 After a stop latch expires, a busy log can eventually drop the `tripped` entry.
 
-A detected identity or gateway claim change turns the opt-in off and sends a notice. An inverter
-swapped while Home Assistant is down might not be detected if there is no stored supervision.
-**Turn it off before replacing an inverter.** Check ratings before enabling again. Health and
-diagnostics show the state, date and ratings, not the confirming user's ID.
+A detected identity or gateway claim change turns the opt-in off and sends a notice, but ha-spark
+can miss a replacement inverter ([#1030](https://github.com/Kylevdm/ha-spark/issues/1030)). **Before
+replacing an inverter**, turn the opt-in off, move to Observe while the car isn't charging, and wait
+for the handover to finish. Stop automations that edit the inverter's entities and don't sync its
+clock, because both still write in Observe. Before leaving Observe, call `ha_spark.reprobe`, then
+check repairs and the new inverter's limits, ratings and timed windows.
+Health and diagnostics show the state, date and ratings, not the confirming user's ID.
 
 ### Re-pairing after re-adding the integration
 
@@ -985,7 +1041,14 @@ it if it exceeds the effective inverter or bank discharge ceiling. The flat lega
 not resize that command. The battery discharge ceiling and the grid export limit are separate;
 check both and the inverter's device export bound before testing. A running hold outranks export.
 The inverter clock must be fresh and within tolerance; see [Solis control](#solis-control).
-**Do not leave export unattended.** Follow the
+**Do not leave export unattended.** A legacy site has no approval for each event: with
+`export_event_provider` set to `axle`, Optimise exports every event that passes its checks. Keep it
+at `none` unless you can be there. Before you leave, set it back to `none` and check that Slot 1's
+discharge window reads `00:00` to `00:00`. If it doesn't, or you can't read it, stay and move to
+Observe, which clears it. If that fails, clear it at the inverter. Setting `none` doesn't clear a
+window while SoC is untrusted or fallback is active
+([#1038](https://github.com/Kylevdm/ha-spark/issues/1038)), and stopping the add-on keeps a verified window
+for an event that hasn't ended. Follow the
 [supervised export runbook](../docs/runbooks/supervised-axle-export.md) for every live test.
 
 #### Daytime cheap and free charging
@@ -1183,6 +1246,11 @@ advisory predictions. `get_predictions` reads those predictions; there is no pre
 ha-spark reads V2L but never switches it or assumes you will plug in. On a native site the tally
 needs exactly one V2L charger in topology with a power sensor, not `v2l_power_entity`.
 
+**Leave room for V2L in the battery bank's charge limit.** ha-spark doesn't subtract V2L current when
+it sets the inverter's charge current
+([#1037](https://github.com/Kylevdm/ha-spark/issues/1037)). If both can run at once, set the bank limit so that the two
+together stay within what the battery allows.
+
 | Setting | What it must be |
 |---|---|
 | `v2l_power_entity` | V2L discharge-power sensor (W). Empty (the default) disables the feature. |
@@ -1330,12 +1398,14 @@ For add-on notices configure `notify_service`; legacy V2L can fall back to `v2l_
 Native export lifecycle notices from the add-on use `notify_service` only. Keep this separate
 from the integration's [Notify target](#native-notify-target).
 
-Expect one notice for event acceptance, verified start, verified cleanup or terminal abort.
+Expect one notice for event acceptance, verified start, verified cleanup or abort.
 Native notices can include transitions while the add-on was down. Arming alone sends none. A
-clock hold or **Axle export held: write not verified** is retried before the start. If it starts
-without verified arming or cleanup fails, it aborts and a later plan, restart or new supervision
-cannot re-arm it. `not_supervised` is a terminal abort. A trip reports **site export over limit**,
-not verified cleanup. A notice is never proof of successful hardware writes.
+clock hold is retried until the event ends. **Axle export held: write not verified** is retried until
+the event starts, and an abort after that notice blocks the event on that inverter for good. **After
+any other abort, a later plan or supervision can still arm the event.** An abort notice or a missed
+start doesn't mean the export is over: end supervision and check the window. A trip reports
+**site export over limit**, not verified cleanup, and sets the
+[stop latch](#native-supervised-export). A notice is never proof of successful hardware writes.
 
 ### Supply guard
 
@@ -1403,18 +1473,24 @@ an EV hold even without a dispatch; eco+ Diverting does not. A verified charge w
 battery evidence showing no discharge can prevent a new EV hold, but cannot clear a confirmed
 one. A hold outranks fallback and export.
 
-On an integration-owned site in Optimise, a needed overnight charge always runs from the start of
-the window. Inside the inverter's resident charge window, while no battery is seen discharging and
-the plan's latest verified window for that inverter asks for a charge (an apply in the last 40
-minutes), an EV or dispatch hold that started earlier is released through the ordinary release,
-and the integration sends **ha-spark protection** once. For the rest of that window no new EV or
-dispatch hold starts unless the battery is seen discharging, a fresh window read fails, or the site
-leaves Optimise; once discharge is seen there, holds work as usual until the window ends. A live
-dispatch handover is left alone.
+**A needed overnight charge runs from the start of the window**, on an integration-owned site in
+Optimise. An EV or dispatch hold that started earlier is released once the inverter's charge window
+opens, if the plan's latest verified window for that inverter asks for a charge (an apply in the last
+40 minutes) and no battery is seen discharging. The integration sends **ha-spark protection** once.
+For the rest of that window no new hold starts unless the battery is seen discharging, a fresh read of
+the window fails or the site leaves Optimise. Once discharge is seen, holds work as usual until the
+window ends. A live dispatch handover is left alone.
+
+**Known gap:** a dispatch that starts inside the overnight charge window starts no dispatch hold, not
+even for the part after the window ends
+([#1029](https://github.com/Kylevdm/ha-spark/issues/1029)). Only an EV hold protects the battery then,
+and it needs a fresh EV charging status.
 
 An EV hold survives stale evidence and restart. It needs five distinct, strictly advancing fresh
-**own** reports of not charging to clear, or an explicit owner handover. Stale or backwards
-reports reset clearance; equal times or sibling liveness cannot advance it. A dispatch hold
+reports of not charging to clear, or an explicit owner handover. Stale or backwards reports reset
+clearance, and equal times cannot advance it. On integration-owned sites only the EV source's
+**own** reports count. On add-on-owned sites the reports of its liveness sibling count too, so a
+status that stays at not charging can clear the hold. A dispatch hold
 can end on fresh trusted clear evidence, at its last trusted end or on explicit owner handover.
 During an outage it retains its last trusted end. An unreadable schedule is not an empty one.
 Native Kraken evidence has [additional requirements](#native-protection-evidence).
@@ -1476,13 +1552,19 @@ per episode across restarts. Fresh evidence or a verified release re-arms the re
 
 After running a plan, a clean **add-on** shutdown attempts a safe state only on an add-on-owned
 site in Optimise and only when the write gate permits. It restores the cheap charge window,
-empties the discharge window (`00:00` to `00:00`) unless a verified export is still running, and
-turns the switch On only if readable. With a recorded EV hold or a dispatch end still ahead,
-it restores only the charge window, leaves the switch Off, sends a notice and reconciles the
-hold on restart.
+empties the discharge window (`00:00` to `00:00`) unless a verified export's event hasn't ended, and
+turns the switch On if it can read it. With a recorded EV hold or a dispatch end still ahead, it
+restores only the charge window, leaves the switch as it is, sends a notice and reconciles the hold
+on restart. The running daemon also turns the switch On, in Protect or Optimise, if dispatch data is
+still untrusted after the last known dispatch ends and no EV hold applies. **With no hold recorded,
+both can turn On a switch you turned Off yourself**
+([#1035](https://github.com/Kylevdm/ha-spark/issues/1035)). To keep it Off, choose Observe first.
 On an integration-owned site the add-on does not write a safe state; the integration can keep
 protection while Home Assistant runs. A forced stop or outage isn't a verified handover.
-See the [legacy handover procedure](../docs/adr/0003-ha-spark-owns-the-solis-inverter.md).
+To hand a legacy inverter back to other automations, choose Observe while the car isn't charging and
+wait for the verified handover. Leaving Optimise writes your fallback schedule, not the one you had
+before ha-spark. Restore the settings you [wrote down](#before-enabling-control), with the discharge
+current before any discharge window. Check that they read back, and only then enable the automations.
 
 ### Add-on commands
 
@@ -1500,7 +1582,7 @@ verified, and 2 on a non-Solis legacy install.
 ### Integration and ingress connections
 
 The companion integration uses Supervisor discovery and a per-boot credential on internal port
-8099, not the owner's read API. Do not publish it. The two halves support API versions 1 through 7;
+8099, not the owner's read API. Do not publish it. The two halves support API versions 1 through 9;
 newer features need the versions stated with their setup steps. If a repair reports version
 skew, update the mismatched half and restart it. A compatible heartbeat clears the repair.
 The add-on reports the link unreachable after 90 seconds without a snapshot; this is separate
