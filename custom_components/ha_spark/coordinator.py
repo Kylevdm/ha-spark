@@ -24,7 +24,7 @@ from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
-from . import flexibility_events, native_handover, wire
+from . import flexibility_events, native_handover, notify_target, wire
 from .authority import AuthorityStore
 from .authority_control import AuthorityControl
 from .channel import Outcome, PollResult, async_poll
@@ -43,7 +43,7 @@ from .ownership import OwnershipStore
 from .pack_health import PackHealth
 from .pack_trust import PackView
 from .topology import Topology, validate_topology
-from .transitions import Preconditions
+from .transitions import Preconditions, return_refused_message
 from .wire import Summary, build_snapshot
 
 if TYPE_CHECKING:
@@ -126,6 +126,9 @@ class SparkCoordinator(CommandDispatch, ExportSupervisor, DataUpdateCoordinator[
         self.native.held_remapped = self.holds.remapped
         self.control.writer = NativeTransitionWriter(self)
         self.control.manual_resumed = self.writes.async_reverify_windows
+        self.control.return_refused = lambda reasons: notify_target.async_notice(
+            hass, entry, notification_id="ha_spark_return_to_optimise",
+            title="ha-spark is in Protect", message=return_refused_message(reasons))
         self.control.write_barrier = self.writes.async_barrier
         self.release_version = release_version
         self.api_version = max(wire.SUPPORTED_API_VERSIONS)

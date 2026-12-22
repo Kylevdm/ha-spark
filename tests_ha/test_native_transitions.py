@@ -87,7 +87,7 @@ def test_manual_observe_preserves_owner_edits_and_resume_needs_current_work() ->
     assert observe.transition is not None
     assert observe.transition.steps == ("release_holds",)
     resume = propose_transition(manual, TransitionRequest(target="resume"),
-                                Preconditions(), now=NOW).state
+                                Preconditions(True, True, True, True), now=NOW).state
     assert resume is not None and resume.manual_session is None
     assert resume.transition is not None
     assert resume.transition.steps == ("verify_fresh_plan",)

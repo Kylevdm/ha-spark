@@ -41,6 +41,7 @@ class AuthorityControl:
         self.writer: TransitionWriter | None = None
         self.manual_started: Callable[[], Awaitable[None]] | None = None
         self.manual_resumed: Callable[[int], Awaitable[None]] | None = None
+        self.return_refused: Callable[[tuple[str, ...]], None] | None = None
         self.write_barrier: Callable[[], Awaitable[None]] | None = None
         self.preconditions: Callable[[], Preconditions] = Preconditions
         self.owner_source: Callable[[], bool] | None = None
@@ -88,6 +89,12 @@ class AuthorityControl:
                 return TransitionDecision(refusal="authority_unknown")
             if not await self.store.async_save(decision.state):
                 return TransitionDecision(refusal="authority_unknown")
+            if decision.reasons and self.return_refused is not None:
+                # Once, and only after the move to Protect is saved. It never delays that move.
+                try:
+                    self.return_refused(decision.reasons)
+                except Exception:
+                    pass
             if (before is not None and before.manual_session is not None
                     and decision.state.manual_session is None
                     and decision.state.committed_mode == "optimise"

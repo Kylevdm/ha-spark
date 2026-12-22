@@ -147,6 +147,7 @@ async def test_manual_expiry_startup_grace_and_durable_session_epoch(
     }))
     writer = Writer()
     control.writer = writer
+    control.preconditions = lambda: Preconditions(True, True, True, True)
     with patch("custom_components.ha_spark.authority.authority_owner", return_value="integration"):
         await control.async_start(now=NOW, zone=ZONE)
         assert store.state is not None and store.state.manual_session is None

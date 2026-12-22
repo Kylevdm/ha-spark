@@ -486,6 +486,20 @@ add-on refuses it.
 Starting manual control cancels native export. Resuming Optimise needs a fresh verified plan
 or fallback; resuming Protect leaves charging edits in place.
 
+**Returning to Optimise.** ha-spark checks the conditions when the session ends. If they aren't
+met, the site goes to Protect, your charge settings stay as they are, and one notice says what is
+missing. It stays in Protect until you choose Optimise again.
+
+- If you took control in Protect and chose to return to Optimise, everything a direct change to
+  Optimise needs is checked, both when you choose it and when the session ends. Restarting Home
+  Assistant across the end time leaves you in Protect, because the add-on hasn't connected yet.
+- If you took control in Optimise, it needs protection evidence, confirmed inverter limits and a
+  usable fallback charging schedule. If the add-on is stopped or SoC is untrusted, the site still
+  returns to Optimise, which starts fallback charging as usual.
+
+A fallback schedule counts as usable only while the inverter can be read, so a lost inverter
+connection as the session ends also means Protect.
+
 **Manual override of SoC trust.** Start with `keep_protection: false` and
 `override_soc_trust: true` to make your own charge current and window edits when SoC is
 untrusted. BMS, device, site and bank limits, the supply guard and read-back still apply.

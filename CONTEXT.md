@@ -579,7 +579,8 @@ is reported without changing it; it is not evidence of active protection.
 An explicit handover of the site's controls to the owner. It expires by
 default and returns to the previous operating mode after current conditions
 have been checked. A return to Optimise needs a fresh plan, or uses the
-fallback charging schedule when the planner is unavailable; a return to
+fallback charging schedule when the planner is unavailable; if its conditions
+aren't met the site goes to Protect and the owner is told why. A return to
 Protect leaves the owner's charging edits in place. The owner may instead
 choose to resume explicitly. Battery-to-car protection may remain enabled,
 retaining ownership of the controls it needs, and does so by default. Learning
