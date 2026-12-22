@@ -82,6 +82,17 @@ async def async_fetch_commands(
 async def async_post_result(
     session: aiohttp.ClientSession, *, url: str, token: str, result: CommandResult,
 ) -> bool:
+    """True once the add-on accepts it; one more try in the words an older add-on knows."""
+    if await _async_post_result(session, url=url, token=token, result=result):
+        return True
+    older = result.for_older_addon()
+    return older != result and await _async_post_result(
+        session, url=url, token=token, result=older)
+
+
+async def _async_post_result(
+    session: aiohttp.ClientSession, *, url: str, token: str, result: CommandResult,
+) -> bool:
     if len(result.model_dump_json().encode()) > 16384:
         return False
     try:

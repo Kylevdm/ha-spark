@@ -17,17 +17,20 @@ _DEFAULT_ZONE = ZoneInfo("Europe/London")
 Duration = Literal["one_hour", "until_tomorrow", "until_resumed"]
 
 # The return rule (#1041): what a manual session that started in Optimise may lack when it goes
-# back there. A running Optimise already copes with losing these: an unproven device refuses
-# every write, and a lost add-on or an untrusted SoC starts fallback. After a Home Assistant
-# restart none of them is known until the add-on answers. Empty this set to ask such a session
-# for every entry condition.
-RETURN_MAY_LACK = frozenset({"devices_validated", "live_session", "soc_trusted", "soc_recovered"})
+# back there. These come and go, and a running Optimise already copes: an unproven device refuses
+# every write, a charge write reads the grid-charge permission itself, and a lost add-on or an
+# untrusted SoC starts fallback. What is left is what the owner sets up, which nothing replaces.
+# Empty this set to ask such a session for every entry condition.
+RETURN_MAY_LACK = frozenset({
+    "devices_validated", "grid_charge_permitted", "live_session", "soc_trusted", "soc_recovered",
+})
 
 _CONDITION_WORDS = {
     "devices_validated": "an inverter is not validated",
     "evidence_configured": "protection evidence is not configured",
     "limits_confirmed": "inverter limits are not confirmed",
-    "fallback_valid": "the fallback charging schedule is missing or can't be used",
+    "fallback_valid": "the fallback charging schedule is missing or invalid",
+    "grid_charge_permitted": "the inverter's grid-charge permission is off or couldn't be read",
     "live_session": "the add-on is not connected",
     "soc_trusted": "battery SoC is not trusted",
     "soc_recovered": "battery SoC has not recovered",
@@ -47,6 +50,7 @@ class Preconditions:
     evidence_configured: bool = False
     limits_confirmed: bool = False
     fallback_valid: bool = False
+    grid_charge_permitted: bool = False
     live_session: bool = False
     soc_trusted: bool = False
     soc_recovered: bool = False
@@ -55,7 +59,8 @@ class Preconditions:
         """Entry conditions not met; ``returning`` is a session that started in Optimise."""
         names: tuple[str, ...] = ("devices_validated", "evidence_configured", "limits_confirmed")
         if optimise:
-            names += ("fallback_valid", "live_session", "soc_trusted", "soc_recovered")
+            names += ("fallback_valid", "grid_charge_permitted", "live_session", "soc_trusted",
+                      "soc_recovered")
         return tuple(name for name in names if not getattr(self, name)
                      and not (returning and name in RETURN_MAY_LACK))
 

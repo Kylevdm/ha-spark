@@ -82,7 +82,8 @@ async def control(hass: HomeAssistant, aioclient_mock: AiohttpClientMocker,
     c.control.grace_until = dt_util.utcnow() - timedelta(seconds=1)
     c.control.preconditions = lambda: Preconditions(
         devices_validated=True, evidence_configured=True, limits_confirmed=True,
-        fallback_valid=True, live_session=True, soc_trusted=True, soc_recovered=True)
+        fallback_valid=True, grid_charge_permitted=True, live_session=True, soc_trusted=True,
+        soc_recovered=True)
     return c
 
 

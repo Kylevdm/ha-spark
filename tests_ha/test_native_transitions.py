@@ -29,11 +29,12 @@ def test_missing_native_sources_name_all_conditions() -> None:
                                   Preconditions(), now=NOW)
     assert decision.state is None
     assert decision.reasons == ("devices_validated", "evidence_configured", "limits_confirmed",
-                                "fallback_valid", "live_session", "soc_trusted", "soc_recovered")
+                                "fallback_valid", "grid_charge_permitted", "live_session",
+                                "soc_trusted", "soc_recovered")
 
 
 def test_activation_grants_and_observe_supersedes() -> None:
-    ready = Preconditions(True, True, True, True, True, True, True)
+    ready = Preconditions(*[True] * 8)
     decision = propose_transition(state(), TransitionRequest(target="optimise"), ready, now=NOW)
     assert decision.state is not None
     assert decision.state.committed_mode == "optimise"

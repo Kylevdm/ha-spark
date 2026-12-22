@@ -77,10 +77,12 @@ class NativeFallback:
             effective_limits(topology),
         )
 
-    def valid(self, now: datetime) -> bool:
-        """Optimise needs a valid schedule and a fresh grid-charge permission read."""
-        if isinstance(self._schedule(), str):
-            return False
+    def valid(self) -> bool:
+        """The saved schedule against the limits in force; nothing is read from the inverter."""
+        return not isinstance(self._schedule(), str)
+
+    def grid_charge_permitted(self, now: datetime) -> bool:
+        """A fresh read of every inverter's permission; one failed poll is enough to lose it."""
         native = self._native()
         if not native:
             return False

@@ -38,7 +38,7 @@ On an integration-owned site the integration's durable runtime store is the only
 | From → To | Refused unless | Steps |
 |---|---|---|
 | Observe → Protect | every device has a validated hold, release, read-back and freshness contract (ADR-0007), protection evidence is configured, and every inverter's limits are confirmed | protection starts evaluating evidence; the only charging writes are the supply guard's cuts and restores |
-| Observe or Protect → Optimise | the above, a valid fallback schedule, a live add-on session, and a trusted SoC with no recovery still running | *activating* until the charge writes of the first fresh plan verify; a failed export or dated charge window doesn't delay it |
+| Observe or Protect → Optimise | the above, a valid fallback schedule, a grid-charge permission that every inverter's last poll read as on, a live add-on session, and a trusted SoC with no recovery still running | *activating* until the charge writes of the first fresh plan verify; a failed export or dated charge window doesn't delay it |
 | Optimise → Protect | — | clear the export window and Slots 2 and 3, dated charge windows included, then write the fallback schedule as the owner's starting schedule. Every write must verify, so a missing schedule blocks the move. Protection continues |
 | Optimise → Observe | — | the same clears and schedule write, then release holds. A write that fails or can't be verified blocks the move; a missing or refused fallback schedule doesn't, and gives no notice ([#1033](https://github.com/Kylevdm/ha-spark/issues/1033)) |
 | Protect → Observe | — | release holds only; no fallback schedule is written and the owner's charging is never touched |
@@ -58,10 +58,8 @@ The conditions are checked when the session ends, by the same function as a dire
 
 What is needed depends on the mode the session started in:
 
-- **Protect:** every Optimise entry condition.
-- **Optimise:** protection evidence, confirmed limits and a valid fallback schedule. Validated devices, a live add-on session and a trusted, recovered SoC aren't needed, because a running Optimise already copes without them: an unvalidated device refuses every write, and the other two start fallback. A SoC cause of fallback also can't clear during a manual session, so requiring SoC would send every session that began in that fallback to Protect, even after SoC recovered. `RETURN_MAY_LACK` in `transitions.py` holds this list.
-
-A fallback schedule is valid only with a grid-charge permission read on the current connection within the last minute, so an inverter that is unreachable, or has only just reconnected, as the session ends sends either kind to Protect.
+- **Protect:** every Optimise entry condition. The grid-charge permission is one of them, so a single failed poll as the session ends is enough to send it to Protect.
+- **Optimise:** only what the owner sets up and Optimise can't replace: protection evidence, confirmed limits and a valid fallback schedule (owner, 2026-12-22). Validated devices, the grid-charge permission, a live add-on session and a trusted, recovered SoC come and go, and a running Optimise already copes without them: an unvalidated device refuses every write, each charge write reads the permission itself, and the other two start fallback. The cost: a site whose grid charging was switched off during the session returns to Optimise, and its charge writes, fallback included, are refused. A SoC cause of fallback also can't clear during a manual session, so requiring SoC would send every session that began in that fallback to Protect, even after SoC recovered. `RETURN_MAY_LACK` in `transitions.py` holds this list.
 
 A deadline that passed while Home Assistant was down follows the same rule at startup. The add-on hasn't answered by then, so its session, the devices and SoC all count as missing: a session that started in Protect ends in Protect.
 

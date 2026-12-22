@@ -9,15 +9,23 @@ import aiohttp
 import pytest
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.core import Context
-from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from pytest_homeassistant_custom_component.test_util.aiohttp import (
+    AiohttpClientMocker,
+    AiohttpClientMockResponse,
+)
 
 from custom_components.ha_spark import notify_target
 from custom_components.ha_spark.authority_store import AuthorityState, FallbackState, ManualSession
+from custom_components.ha_spark.channel import async_post_result
+from custom_components.ha_spark.commands import CommandResult
 from custom_components.ha_spark.coordinator import SparkCoordinator
 from custom_components.ha_spark.native import NativeDevices
+from custom_components.ha_spark.solis_frames import Reading
 from custom_components.ha_spark.transitions import (
     RETURN_MAY_LACK,
     Preconditions,
+    TransitionDecision,
     TransitionRequest,
     propose_transition,
     return_refused_message,
@@ -25,12 +33,13 @@ from custom_components.ha_spark.transitions import (
 from tests_ha.fake_solis import FakeSolisDevice
 from tests_ha.test_native_fallback import (
     fallback_site,
+    frame,
     hass_config_dir,
     hass_storage,
     optimise,
 )
 from tests_ha.test_native_transitions import NOW, state
-from tests_ha.test_polling import URL
+from tests_ha.test_polling import URL, fixture
 
 __all__ = ["fallback_site", "hass_config_dir", "hass_storage"]
 
@@ -49,6 +58,13 @@ def session(started: str, return_to: str) -> AuthorityState:
 
 
 # --- the proposal ------------------------------------------------------------
+
+
+def test_the_return_rule() -> None:
+    """The owner's rule: what the owner sets up is still needed, what comes and goes is not."""
+    assert set(CONDITIONS) - RETURN_MAY_LACK == {
+        "evidence_configured", "limits_confirmed", "fallback_valid"}
+    assert RETURN_MAY_LACK < set(CONDITIONS)
 
 
 @pytest.mark.parametrize("started", ["protect", "optimise"])
@@ -117,7 +133,7 @@ def test_the_notice_names_every_missing_condition() -> None:
     messages = {return_refused_message((name,)) for name in CONDITIONS}
     assert len(messages) == len(CONDITIONS)
     both = return_refused_message(("fallback_valid", "live_session"))
-    assert ("the fallback charging schedule is missing or can't be used; "
+    assert ("the fallback charging schedule is missing or invalid; "
             "the add-on is not connected.") in both
 
 
@@ -159,6 +175,12 @@ def drop_schedule(c: SparkCoordinator) -> dict[str, Any]:
     c.hass.config_entries.async_update_entry(
         c.entry, options={k: v for k, v in kept.items() if k != "fallback"})
     return kept
+
+
+def set_permission(c: SparkCoordinator, words: tuple[int, ...] | None,
+                   *, age: timedelta = timedelta(0)) -> None:
+    """The last poll of the frame that holds the grid-charge permission; None is a failed one."""
+    c.native.readings["inv1"]["input_33132"] = Reading(datetime.now(UTC) - age, words, 0)
 
 
 def writes(transport: FakeSolisDevice) -> list[Any]:
@@ -265,22 +287,137 @@ async def test_deadline_passed_while_home_assistant_was_down(
     assert not writes(native_transport)
 
 
+@pytest.mark.parametrize(("words", "age"), [
+    (None, 0), (frame(permission=0), 0), (frame(), 61),
+])
+async def test_grid_charge_permission_counts_except_when_returning_from_optimise(
+    fallback_site: SparkCoordinator, notices: list[str],  # noqa: F811
+    words: tuple[int, ...] | None, age: int,
+) -> None:
+    """A failed poll, a permission that is off, or an old read."""
+    c = fallback_site
+    set_permission(c, words, age=timedelta(seconds=age))
+    assert "grid_charge_permitted" in c.control.preconditions().unmet(optimise=True)
+    assert "fallback_valid" not in c.control.preconditions().unmet(optimise=True)
+    await start_session(c, "optimise", "optimise")
+    assert (await request(c, "resume")).state.committed_mode == "optimise"
+    assert not notices
+    await start_session(c, "protect", "optimise")
+    assert (await request(c, "resume")).state.committed_mode == "protect"
+    assert len(notices) == 1 and "grid-charge permission is off or couldn't be read" in notices[0]
+    assert "schedule" not in notices[0]
+    # A direct entry is refused for the same reason, as it was before the two were split.
+    # (Ending in Protect looks at the holds, which reads the frame again.)
+    set_permission(c, words, age=timedelta(seconds=age))
+    direct = await request(c, "optimise")
+    assert direct.refusal == "preconditions_unmet"
+    assert "grid_charge_permitted" in direct.reasons
+
+
+async def test_failed_save_gives_no_notice_until_the_move_is_saved(
+    fallback_site: SparkCoordinator, notices: list[str],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    c = fallback_site
+    now = datetime.now(UTC)
+    await start_session(c, "protect", "optimise", deadline=now)
+    drop_schedule(c)
+    with monkeypatch.context() as failing:
+        failing.setattr(c.authority, "async_save", AsyncMock(return_value=False))
+        for _ in range(2):
+            await c.control.async_expire(now=now, zone=UTC_ZONE)
+    assert not notices
+    assert c.authority.state is not None and c.authority.state.manual_session is not None
+    await c.control.async_expire(now=now, zone=UTC_ZONE)
+    assert c.authority.state is not None and c.authority.state.manual_session is None
+    assert len(notices) == 1
+
+
+async def test_entering_optimise_withdraws_the_notice(
+    fallback_site: SparkCoordinator, notices: list[str],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    c = fallback_site
+    withdrawn: list[str] = []
+    monkeypatch.setattr(notify_target, "async_dismiss",
+                        lambda hass, notification_id: withdrawn.append(notification_id))
+    await start_session(c, "protect", "optimise")
+    kept = drop_schedule(c)
+    await request(c, "resume")
+    assert len(notices) == 1 and "ha_spark_return_to_optimise" not in withdrawn
+    c.hass.config_entries.async_update_entry(c.entry, options=kept)
+    assert (await request(c, "optimise")).refusal is None
+    assert withdrawn.count("ha_spark_return_to_optimise") == 1 and len(notices) == 1
+
+
 async def test_resume_service_ends_the_session_even_if_the_notice_fails(
     fallback_site: SparkCoordinator, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
-    hass_admin_user: Any,
+    hass_admin_user: Any, caplog: pytest.LogCaptureFixture,
 ) -> None:
     c = fallback_site
     await start_session(c, "protect", "optimise")
     drop_schedule(c)
     tried: list[tuple[str, ...]] = []
 
-    def fail(reasons: tuple[str, ...]) -> None:
-        tried.append(reasons)
-        raise RuntimeError("notice")
+    def fail(decision: TransitionDecision) -> None:
+        tried.append(decision.reasons)
+        raise RuntimeError("raw text")
 
-    monkeypatch.setattr(c.control, "return_refused", fail)
+    monkeypatch.setattr(c.control, "return_notice", fail)
     await c.hass.services.async_call("ha_spark", "resume_control", {}, blocking=True,
                                      context=Context(user_id=hass_admin_user.id))
     ended = c.authority.state
     assert ended is not None and ended.manual_session is None and ended.transition is None
     assert ended.committed_mode == "protect" and tried == [("fallback_valid",)]
+    assert "Notice about returning to Optimise failed" in caplog.text
+    assert "raw text" not in caplog.text
+
+
+# --- the names on the wire ---------------------------------------------------
+
+
+def test_every_condition_has_a_name_on_the_wire() -> None:
+    assert tuple(fixture("command_result_unmet")["reasons"]) == CONDITIONS
+
+
+@pytest.mark.parametrize("older_addon", [False, True])
+@pytest.mark.parametrize(("reasons", "older"), [
+    (["grid_charge_permitted", "live_session"], ["fallback_valid", "live_session"]),
+    (["fallback_valid", "grid_charge_permitted"], ["fallback_valid"]),
+])
+async def test_an_older_addon_is_told_in_words_it_knows(
+    fallback_site: SparkCoordinator, aioclient_mock: AiohttpClientMocker,  # noqa: F811
+    older_addon: bool, reasons: list[str], older: list[str],
+) -> None:
+    """0.51.2 answers 400 to a reason it doesn't know, and keeps the command pending."""
+    url = URL.replace("heartbeat", "commands/result")
+    sent: list[list[str]] = []
+
+    async def answer(method: str, where: Any, data: Any) -> AiohttpClientMockResponse:
+        sent.append(data["reasons"])
+        refused = older_addon and "grid_charge_permitted" in data["reasons"]
+        return AiohttpClientMockResponse(
+            "post", where, status=400 if refused else 200,
+            json={"error": "invalid command request"} if refused else {"accepted": True})
+
+    aioclient_mock.post(url, side_effect=answer)
+    result = CommandResult.model_validate({
+        "session_id": "addon", "sequence": 1, "outcome": "refused",
+        "reason": "preconditions_unmet", "reasons": reasons})
+    assert await async_post_result(
+        async_get_clientsession(fallback_site.hass), url=url, token="test-token", result=result)
+    assert sent == ([reasons, older] if older_addon else [reasons])
+
+
+async def test_a_lost_post_is_not_repeated_for_other_results(
+    fallback_site: SparkCoordinator, aioclient_mock: AiohttpClientMocker,  # noqa: F811
+) -> None:
+    url = URL.replace("heartbeat", "commands/result")
+    aioclient_mock.post(url, status=400, json={})
+    before = aioclient_mock.call_count
+    result = CommandResult.model_validate({
+        "session_id": "addon", "sequence": 1, "outcome": "refused",
+        "reason": "preconditions_unmet", "reasons": ["fallback_valid"]})
+    assert not await async_post_result(
+        async_get_clientsession(fallback_site.hass), url=url, token="test-token", result=result)
+    assert aioclient_mock.call_count == before + 1
