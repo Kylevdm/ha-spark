@@ -103,12 +103,12 @@ and does not control hardware. No notice replaces telemetry or cleanup checks.
 | `started` | **Axle export started**: timed-discharge current and window read back inside the window |
 | `cleanup_verified` | **Axle export cleanup verified**: resident export window cleared and read back |
 | `clock_hold` | **Axle export held: inverter clock**: retryable refusal, not a terminal abort |
-| `unverified` | **Axle export held: write not verified**: the window or discharge current did not read back before the event start; retried every pass, check its safe result. An event that starts without a verified arm is then **aborted** |
+| `unverified` | **Axle export held: write not verified**: the window or discharge current did not read back before the event start; retried every pass, check its safe result. An event that starts without a verified arm is then normally **aborted** |
 | `aborted` | **Axle export aborted**: refusal or failed operation; inspect its reason and safe result. Unless it followed `unverified`, a later plan can still arm the event |
 | `tripped` | **Axle export aborted**, reason **site export over limit**: the stop latch is saved, not proof cleanup succeeded |
 
-`not_supervised` generates an abort notice, but supervising the event afterwards can
-still arm it. A trip shares the abort
+`not_supervised` generates an abort notice, but unless it followed `unverified`,
+supervising the event afterwards can still arm it. A trip shares the abort
 notice's deduplication step; do not expect a second abort message for the same
 event. A failed or unverified cancel can report **the Solis export state was
 not verified; switch to Observe and inspect it**. Follow the verified handover
@@ -147,7 +147,8 @@ conflicts, a write fails, or export runs outside the paid window.
    the Mode screen, and confirm, to end export early.
    Alternatively request Observe on the mode page or use the administrator's
    `ha_spark.set_observe` service. These are requests for verified cleanup,
-   not evidence that the inverter has already stopped.
+   not evidence that the inverter has already stopped. Observe also releases a
+   hold, so the battery can then feed a charging car.
 2. Watch **Export record**, the resident discharge window and battery/grid
    telemetry. If the command is refused or cleanup fails, keep the person
    present and inspect the device using the installation's safe shutdown
@@ -156,6 +157,8 @@ conflicts, a write fails, or export runs outside the paid window.
    cancels export, writes and verifies the fallback charging schedule as the
    starting schedule, and releases owned holds before committing Observe.
    A failed handover remains visible; committed Observe itself writes nothing.
+   On a native site Observe still completes if that schedule is missing or
+   refused, so check the inverter's charging schedule afterwards.
 
 An unreadable event source is not a trusted cancellation. Only a still-live,
 verified record with current supervision can be preserved; untrusted reads
@@ -190,7 +193,8 @@ otherwise it is a cleanup obligation. Observe never writes, even for recovery.
 A failed startup reconciliation must be resolved before ordinary control.
 
 Fallback entry ends supervision and attempts cancellation before charging;
-failed cancellation is retried while fallback proceeds. Recovery applies a
+failed cancellation is retried while fallback proceeds. The tripwire no longer
+watches that window, so stay until **Export record** reads `cleared`. Recovery applies a
 fresh plan, never a consumed command, and re-offered export needs fresh owner
 supervision. A changed identity or gateway claim ends the affected bound.
 The stop latch is independent of all of these recovery paths.

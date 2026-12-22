@@ -2,8 +2,9 @@
 
 Status: Accepted (#809 item 4, owner decisions 2026-11-29). Corrected on
 2026-12-22: native holds also start from EV charging, not only dispatches, and a
-hold stops solar only on a hybrid inverter. Neither gives the owner a hold to use
-for a Happy Hour, so the decision is unchanged.
+hold stops solar only where the inverter's switch also cuts its solar, as on a
+hybrid ([ADR-0003](0003-ha-spark-owns-the-solis-inverter.md)). Neither gives the owner
+a hold to use for a Happy Hour, so the decision is unchanged.
 
 ## Context
 

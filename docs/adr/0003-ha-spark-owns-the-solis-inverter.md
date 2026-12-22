@@ -58,8 +58,8 @@ These statements below no longer hold:
   exempt from the SoC guard. `On` waits until this plan's schedule, or the active
   fallback schedule, has been applied and read back
   ([#424](https://github.com/Kylevdm/ha-spark/issues/424)). A dead SoC sensor therefore
-  keeps a held switch `Off` until fallback starts, SoC recovers, or the owner chooses
-  Observe, which needs no SoC. After five refusals the
+  keeps a held switch `Off` until fallback starts, SoC recovers, the safe state runs, or
+  the owner chooses Observe. The last two need no SoC. After five refusals the
   check runs at most every ten minutes
   ([#448](https://github.com/Kylevdm/ha-spark/issues/448)).
 - **Clean shutdown can leave the switch `Off`.** It does so while an EV hold is

@@ -124,13 +124,14 @@ turn on **Export during events** to supervise them all
 sites a tripwire stops the export after two grid readings in a row more than 200 W
 over the site's export limit ([how it works](ha_spark_addon/DOCS.md#native-supervised-export)).
 
-With **Export during events** on, nobody needs to be present, but if Home Assistant
-stops while an export window is set, the inverter repeats that export every day
-until the window is cleared. [Read what to check](ha_spark_addon/DOCS.md#export-during-events)
-before you turn it on. A legacy Solis site
-[exports without asking](ha_spark_addon/DOCS.md#paid-export-on-legacy-solis). Stay with
-any export there, and any you supervise yourself, and follow the
-[runbook](docs/runbooks/supervised-axle-export.md).
+Nobody needs to be present for an export that **Export during events** supervises, but
+if Home Assistant or the integration stops while an export window is set, the inverter
+repeats that export every day until the window is cleared.
+[Read what to check](ha_spark_addon/DOCS.md#export-during-events) before you turn it on.
+Stay with every other export and follow the [runbook](docs/runbooks/supervised-axle-export.md).
+That includes a legacy Solis site, which
+[doesn't ask before each event](ha_spark_addon/DOCS.md#paid-export-on-legacy-solis) once you
+set it to export Axle events.
 
 ## Design rules
 

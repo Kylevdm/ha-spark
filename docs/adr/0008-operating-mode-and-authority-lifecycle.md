@@ -34,9 +34,9 @@ On an **add-on-owned** site, read the rest of this ADR with these differences:
 - **Removing the integration writes nothing to the inverter.** Home Assistant closes its
   connections first, so whatever is set stays. An armed export window or Slot 2 charge
   window repeats daily. The switch stays `Off` under a hold, or `On` during a dispatch
-  handover ([ADR-0015](0015-dispatch-hold-handover.md)). The attempt is recorded and the
-  owner is told that it is incomplete. Disabling the integration does make the handover
-  attempt described below. Choose Observe before removing it.
+  handover ([ADR-0015](0015-dispatch-hold-handover.md)). From Protect or Optimise the
+  attempt is recorded, and the owner is told if it is incomplete. Disabling the integration
+  makes the handover attempt described below, once. Choose Observe before removing it.
 - **Discharge edits need a manual session.** Home Assistant callers can't change
   discharge current or times in plain Observe or Protect.
 - **There are two notify targets:** the integration's, and the add-on's

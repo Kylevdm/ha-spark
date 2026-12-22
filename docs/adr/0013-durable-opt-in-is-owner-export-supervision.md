@@ -50,12 +50,14 @@ Home Assistant or the integration stops in between, the export still runs at its
 set time without the tripwire, and repeats at that time every day until the window
 is cleared.
 
-- A restart clears it only outside Observe, from the integration's own record, and
-  once the inverter can be reached. A re-added integration has no such record.
-- If only the add-on stops, the integration enters fallback and cancels the export
-  itself. If that cancel fails, the window can still repeat.
-- An uncleared window raises no repair yet ([#1033](https://github.com/Kylevdm/ha-spark/issues/1033)); **Export record** is
-  the only sign.
+- After a restart during a supervised event, the window is kept or set again. Once the
+  event has ended the integration clears it, but only outside Observe, from its own
+  record, and once the inverter can be reached. A re-added integration has no such record.
+- If only the add-on stops, the integration enters fallback, ends supervision and cancels
+  the export itself. The tripwire stops watching when supervision ends, so if that cancel
+  fails the window can run and repeat without it.
+- An uncleared window raises no repair yet
+  ([#1033](https://github.com/Kylevdm/ha-spark/issues/1033)).
 
 [Export during events](../../ha_spark_addon/DOCS.md#export-during-events) in the
 add-on documentation says what to check after an outage.

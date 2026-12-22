@@ -29,8 +29,8 @@ remaining risk. The ban stands everywhere else.
   hold, even while the battery discharges or after the window ends
   ([#1029](https://github.com/Kylevdm/ha-spark/issues/1029)). Until that ships, only an EV
   hold, which needs fresh EV evidence, protects the battery during that dispatch.
-- A dispatch hold also ends early, on a fresh trusted report that no dispatch is
-  running, or on an explicit owner handover.
+- A dispatch hold also ends early, on an explicit owner handover or on a fresh trusted
+  report that no dispatch is running, unless an add-on window still backs it (ADR-0016).
 - A native release writes no schedule. An ordinary release in Optimise reads the
   inverter's schedule back and compares it with the last one verified: the plan's, or
   the fallback schedule while fallback is active. In Protect, in a manual session, and
@@ -58,8 +58,8 @@ State on 2026-12-22, for the reference Solis:
 - **Done:** report cadence and maximum ages
   ([#419](https://github.com/Kylevdm/ha-spark/issues/419),
   [#679](https://github.com/Kylevdm/ha-spark/issues/679)), and the clean-shutdown policy
-  (#195). [#704](https://github.com/Kylevdm/ha-spark/issues/704) also showed that a forced
-  charge doesn't feed the car.
+  (#195). [#704](https://github.com/Kylevdm/ha-spark/issues/704) also showed that the battery
+  doesn't feed the car during a forced charge window, but does as soon as it ends.
 - **No recorded test:** whether the switch survives an inverter restart or a Home
   Assistant outage, and how an export window behaves without Home Assistant
   ([#1036](https://github.com/Kylevdm/ha-spark/issues/1036)). Keep

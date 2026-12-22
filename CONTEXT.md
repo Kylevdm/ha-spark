@@ -125,9 +125,9 @@ whether the car is used stays the owner's decision.
 **V2L charger**:
 The rectifier that carries the car's V2L energy into the house battery bank on
 its DC side. ha-spark reads its power today; switching it and setting its rate
-are not built yet (#49). Its current counts against the battery-bank current
-limit alongside the inverters' charging, and its output voltage is an owner-set
-ceiling that the plan never changes.
+are not built yet (#49). Its current shares the battery-bank current limit with
+the inverters' charging, but ha-spark doesn't subtract it yet. Its output voltage
+is an owner-set ceiling that the plan never changes.
 (Decision: #336, 2026-10-17.)
 _Avoid_: PSU, rectifier (when meaning the role)
 
@@ -484,7 +484,8 @@ hold is caused by an Octopus dispatch, or by the car actively charging
 a dispatch explains it. Unknown evidence cannot start a hold; a confirmed EV
 hold needs five distinct, advancing fresh not-charging reports or explicit
 handover to end. A dispatch hold ends on fresh evidence that no dispatch is
-running, at its last trusted end time, or on explicit handover.
+running (unless an add-on window still backs it, ADR-0016), at its last trusted
+end time, or on explicit handover.
 A verified charge window with fresh battery-direction evidence showing no
 discharge can prevent a new hold, but cannot clear a confirmed EV hold. A hold
 outranks fallback charging and a flexibility-event export.
