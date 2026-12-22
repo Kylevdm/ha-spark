@@ -103,6 +103,22 @@ class NativeFallback:
         verified = self.verified.get(inverter_id)
         return verified is not None and verified[0] == epoch
 
+    def forget_verified(self, bank_id: str) -> None:
+        """A cell stop began or ended on this bank: fallback applies its schedule again.
+
+        The caller holds guard.lock. This takes no fallback lock, because the fallback
+        evaluator waits for guard.lock while it holds that one. Nothing here awaits, and
+        an apply still in flight publishes only what the boundary's map holds.
+        """
+        state = self.coordinator.authority.state
+        writes = self.coordinator.writes
+        for inverter in self.coordinator.native.inverters.values():
+            if inverter.bank_id != bank_id:
+                continue
+            self.verified.pop(inverter.id, None)
+            if writes.verified_fallback.pop(inverter.id, None) is not None and state is not None:
+                writes.fallback_forgotten[inverter.id] = state.epoch
+
     # --- notifications -------------------------------------------------------
 
     def _identifier(self, kind: str) -> str:
