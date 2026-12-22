@@ -485,8 +485,12 @@ class NativeHolds:
         guard = c.guard
         if guard is None:
             return False
+        to_observe = (handover and expected.transition is not None
+                      and expected.transition.target == "observe")
         backoff = self.backoff.get(inverter.id)
-        if backoff and backoff[0] >= RELEASE_BACKOFF_AFTER and now - backoff[1] < RELEASE_BACKOFF:
+        if (backoff and backoff[0] >= RELEASE_BACKOFF_AFTER and now - backoff[1] < RELEASE_BACKOFF
+                # Older failures must not hold up a move to Observe that leaves the switch Off.
+                and not (to_observe and c.writes.start_refusal(inverter) is not None)):
             return False
         mismatch = False
         reason: Literal["switch_unreadable", "schedule_unverified"] | None = None
@@ -507,8 +511,7 @@ class NativeHolds:
                 elif c.writes.start_refusal(inverter) is not None:
                     # A cell stop, and 0 A isn't verified: no On. Asked before the schedule
                     # is read or anything is saved, and it isn't a failed release.
-                    if (handover and expected.transition is not None
-                            and expected.transition.target == "observe"):
+                    if to_observe:
                         return await self._leave_off(inverter, expected, now)
                     return False
                 elif not await self._restoration(inverter, expected, handover=handover):

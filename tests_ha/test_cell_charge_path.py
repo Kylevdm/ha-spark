@@ -18,7 +18,7 @@ from homeassistant.core import HomeAssistant
 from pydantic import JsonValue
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
-from custom_components.ha_spark import native_power, native_write
+from custom_components.ha_spark import guard_loop, native_power, native_write
 from custom_components.ha_spark.authority_store import FallbackState, ManualSession, Transition
 from custom_components.ha_spark.channel import Outcome
 from custom_components.ha_spark.commands import (
@@ -421,6 +421,31 @@ async def test_a_guard_restore_waits_for_the_stop_and_keeps_its_cut_and_budget(
     assert [row["event"] for row in after["history"]] == ["cut", "restore"]
 
 
+@two_banks
+async def test_one_stopped_bank_defers_a_restore_for_its_whole_connection(
+    site: Site, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A restore moves both banks' shares, so a healthy peer doesn't get one either."""
+    guard = site.c.guard
+    assert guard is not None
+    await site.apply(current(30), current(30, "inv2"))
+    assert guard.last_requested_a == {"inv1": 30, "inv2": 30}
+    asked: list[bool] = []
+    step = guard_loop.step
+
+    def recorded(state: Any, inputs: Any, now: datetime) -> Any:
+        asked.append(inputs.restore_allowed)
+        return step(state, inputs, now)
+
+    monkeypatch.setattr(guard_loop, "step", recorded)
+    for stopped, allowed in ((set[str](), True), ({"bank2"}, False), ({"bank"}, False)):
+        site.stopped.clear()
+        site.stopped.update(stopped)
+        asked.clear()
+        await guard.async_evaluate({})
+        assert asked == [allowed]
+
+
 @pytest.mark.parametrize(("mode", "resident", "expected"), [
     ("optimise", 0, 0), ("optimise", 400, 189), ("protect", 400, 189), ("protect", 0, 0),
 ])
@@ -683,6 +708,28 @@ async def test_any_direct_read_above_zero_ends_the_proof_too(site: Site) -> None
     site.one.set_holding(CURRENT, [300])
     await site.c.writes.async_residents_locked()
     assert not site.verified()
+
+
+@pytest.mark.parametrize("op", ["read_holding", "write"])
+async def test_an_exception_never_brings_an_old_proof_back(
+    site: Site, monkeypatch: pytest.MonkeyPatch, op: str,
+) -> None:
+    await site.begin()
+    assert await site.cut() == {"inv1": "zero"}
+    site.one.set_holding(CURRENT, [300])
+    await site.poll()
+    assert not site.verified()
+
+    async def broken(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("bus")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(site.one, op, broken)
+        assert await site.cut() == {"inv1": "failed"}
+    assert not site.verified()
+    site.one.traffic.clear()
+    assert await site.cut() == {"inv1": "zero"} and site.verified()
+    assert site.writes() == [("inv1", CURRENT, (0,))]
 
 
 async def test_a_failed_cut_forgets_neither_way(site: Site) -> None:

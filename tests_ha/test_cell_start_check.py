@@ -16,6 +16,7 @@ from custom_components.ha_spark.native_handover import Handover
 from custom_components.ha_spark.native_hold import hold_device
 from custom_components.ha_spark.native_power_seam import async_set_power_switch
 from custom_components.ha_spark.solis_transport import ReadResult
+from custom_components.ha_spark.transitions import TransitionRequest
 from tests_ha.fake_solis import FakeSolisDevice, WriteFault
 from tests_ha.test_cell_charge_path import (
     CLEAR,
@@ -27,6 +28,7 @@ from tests_ha.test_cell_charge_path import (
     POWER,
     SLOT1,
     SLOT2,
+    ZONE,
     Site,
     block,
     current,
@@ -263,11 +265,16 @@ async def test_a_dated_arm_needs_a_verified_zero_and_a_refusal_keeps_the_old_rec
     assert site.c.writes.last_apply is not None and site.c.writes.last_apply[2]
 
 
+@pytest.mark.parametrize("armed", [False, True])
 @pytest.mark.parametrize("lost", ["reconnect", "contradicted"])
 async def test_a_dated_arm_is_checked_after_the_take_back(
-    site: Site, monkeypatch: pytest.MonkeyPatch, lost: str,
+    site: Site, monkeypatch: pytest.MonkeyPatch, lost: str, armed: bool,
 ) -> None:
+    if armed:
+        await site.apply(current(30), dated())
     await stop(site, "verified")
+    old, face = records(site.c), block(site.one, SLOT2)
+    assert len(old) == armed
 
     async def take_back(*args: Any, **kwargs: Any) -> bool:
         if lost == "reconnect":
@@ -278,9 +285,21 @@ async def test_a_dated_arm_is_checked_after_the_take_back(
         return True
 
     monkeypatch.setattr(site.c.holds, "async_take_back_locked", take_back)
-    result = (await site.apply(dated())).intents[0]
+    later = dated(NOW + timedelta(hours=3), NOW + timedelta(hours=4))
+    result = (await site.apply(later)).intents[0]
     assert (result.outcome, result.reason) == ("refused", "limits")
     assert site.writes() == []
+    # The record goes back too: the resident window still ends when it did.
+    assert records(site.c) == old and block(site.one, SLOT2) == face
+
+
+async def test_a_dated_window_with_an_all_zero_face_is_not_a_start(site: Site) -> None:
+    """Midnight to midnight is all zeros in Slot 2, which is a clear."""
+    site.one.set_holding(SLOT2, [13, 0, 14, 0, 0, 0, 0, 0])
+    await stop(site, "failed cut")
+    midnight = datetime(2026, 11, 3, tzinfo=UTC)
+    result = (await site.apply(dated(midnight, midnight + timedelta(days=1)))).intents[0]
+    assert result.reason != "limits"
 
 
 async def test_an_unchanged_dated_window_and_its_clear_need_no_proof(site: Site) -> None:
@@ -374,6 +393,31 @@ async def test_an_owner_time_edit_needs_a_verified_zero(
     assert same.outcome == "unchanged"
 
 
+async def test_a_time_edit_is_checked_after_its_last_read(
+    site: Site, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await stop(site, "verified")
+    await site.set(committed_mode="protect")
+    permission, read = site.c.writes.read_grid_charge_permission, site.one.read_holding
+    permitted = False
+
+    async def permit(*args: Any) -> int | None:
+        nonlocal permitted
+        permitted = True
+        return await permission(*args)
+
+    async def lose(address: int, count: int, *, device_id: int = 1) -> ReadResult:
+        if address == SLOT1 and permitted:
+            site.c.writes.zero_contradicted.add("inv1")
+        return await read(address, count, device_id=device_id)
+
+    monkeypatch.setattr(site.c.writes, "read_grid_charge_permission", permit)
+    monkeypatch.setattr(site.one, "read_holding", lose)
+    result = await site.edit([22, 0], offset=0)
+    assert (result.outcome, result.reason) == ("refused", "limits")
+    assert permitted and not site.verified() and site.writes() == []
+
+
 async def test_manual_control_without_protection_is_not_checked(site: Site) -> None:
     await stop(site, "failed cut")
     await site.set(manual_session=manual(False))
@@ -440,6 +484,24 @@ async def test_the_power_select_refuses_on_in_observe_for_the_whole_stop(site: S
     assert site.writes() == [("inv1", POWER, (ON,))]
 
 
+async def test_the_power_select_sees_a_stop_that_begins_during_its_read(
+    site: Site, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The select holds the bus lock only, so a stop can begin while it reads the switch."""
+    site.one.set_holding(POWER, [OFF])
+    await site.set(committed_mode="observe")
+    read = site.one.read_holding
+
+    async def begin(address: int, count: int, *, device_id: int = 1) -> ReadResult:
+        site.stopped.add("bank")
+        return await read(address, count, device_id=device_id)
+
+    monkeypatch.setattr(site.one, "read_holding", begin)
+    result = await power(site, True)
+    assert (result.outcome, result.reason) == ("refused", "limits")
+    assert site.stopped and site.writes() == []
+
+
 # --- the move to Observe ----------------------------------------------------------------
 
 
@@ -486,7 +548,57 @@ async def test_a_move_from_optimise_with_a_failing_cut_leaves_the_switch_off(sit
     await site.request("observe")
     assert mode(site) == ("observe", False)
     assert site.writes() == [] and site.one.holding[POWER] == OFF
-    assert len(site.notices) == 1
+    # The other notice is the schedule that the missing permission refused.
+    assert ["was left Off" in notice for notice in site.notices] == [False, True]
+
+
+async def test_a_move_to_observe_does_not_wait_for_an_old_backoff(site: Site) -> None:
+    await stop(site, "failed cut")
+    await hold(site, ended=False, committed_mode="protect")
+    site.c.holds.backoff["inv1"] = 5, datetime.now(UTC)
+    await site.request("observe")
+    assert mode(site) == ("observe", False) and holds(site) == ()
+    assert site.writes() == [] and site.one.holding[POWER] == OFF
+    assert len(site.notices) == 1 and site.c.holds.backoff == {}
+
+
+async def test_an_old_backoff_still_holds_every_other_release(site: Site) -> None:
+    await stop(site, "verified")
+    await hold(site, ended=False, committed_mode="protect")
+    site.c.holds.backoff["inv1"] = 5, datetime.now(UTC)
+    await site.request("observe")
+    assert mode(site) == ("protect", True) and len(holds(site)) == 1
+    assert site.writes() == [] and site.notices == []
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+async def test_a_failing_off_on_a_handed_over_inverter_never_stalls_the_move(
+    writer: SparkCoordinator, native_transport: FakeSolisDevice,
+    monkeypatch: pytest.MonkeyPatch, stopped: bool,
+) -> None:
+    """Toward Observe the take-back is refused, not failed, so no write waits for that Off."""
+    await held(writer, monkeypatch, native_transport)
+    await writer._async_dispatch_command(apply_command(writer, [handover_window()]))
+    assert native_transport.holding[POWER] == ON
+    writer.writes.cell_stopped = lambda bank: stopped
+    native_transport.inject_write_fault(WriteFault("silent_noop"), address=POWER, times=99)
+    # The stop has not cut yet, so the starting schedule is what takes the current to 0 A.
+    writer.hass.config_entries.async_update_entry(writer.entry, options={
+        **writer.entry.options, "fallback": {
+            "window_start": "23:30", "window_end": "05:30", "currents": {"inv1": 20}}})
+    native_transport.traffic.clear()
+    monkeypatch.setattr(writer.soc, "all_trusted", True, raising=False)
+    monkeypatch.setattr(writer.soc, "recovered", True, raising=False)
+    monkeypatch.setattr(writer.soc, "source_in_use", lambda bank: "inverter", raising=False)
+    decision = await writer.control.async_request(
+        TransitionRequest(target="observe"), now=datetime.now(UTC), zone=ZONE)
+    assert decision.refusal is None
+    state = writer.authority.state
+    assert state is not None and (state.committed_mode, state.transition) == ("observe", None)
+    assert state.holds == state.dated_charges == ()
+    written = [(t.address, t.payload) for t in native_transport.traffic if t.op == "write"]
+    assert native_transport.holding[CURRENT] == (0 if stopped else 200)
+    assert (SLOT2, CLEAR) in written and POWER not in [address for address, _ in written]
 
 
 async def test_a_move_to_observe_at_a_verified_zero_turns_on_as_today(site: Site) -> None:
