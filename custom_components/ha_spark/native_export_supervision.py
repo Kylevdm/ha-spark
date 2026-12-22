@@ -422,10 +422,9 @@ class ExportSupervisor:
             candidate = state
             for inverter_id, event in native_export_log.held_at_start(
                     state.export_transitions, now):
-                record = latest_record(candidate.export_records, inverter_id)
-                if (record is not None and record.event == event
-                        and record.state in ("armed", "active", "preserved")):
+                if native_export_log.verified_record(candidate, inverter_id, event):
                     continue  # re-armed and verified after the hold
+                record = latest_record(candidate.export_records, inverter_id)
                 candidate = native_export_log.with_append(
                     candidate, inverter_id=inverter_id, event=event, kind="aborted",
                     at=now, reason="unverified",

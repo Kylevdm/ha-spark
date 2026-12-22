@@ -12,6 +12,7 @@ from typing import Literal
 from uuid import UUID, uuid4
 
 from .authority_store import AuthorityState, EventIdentity, ExportTransition
+from .native_export import latest_record
 
 log = logging.getLogger(__name__)
 
@@ -35,28 +36,57 @@ def same_event(first: EventIdentity, second: EventIdentity) -> bool:
             and first.end == second.end)
 
 
+def open_hold(
+    rows: Sequence[ExportTransition], inverter_id: str, event: EventIdentity,
+) -> bool:
+    """The event's last arm did not verify, and nothing logged since has settled it.
+
+    Only a later row settles a hold: a verified ``armed`` or ``started``, or a terminal
+    ``aborted`` or ``tripped``. What was logged before the hold never does (#1039).
+    """
+    held = False
+    for row in rows:
+        if row.inverter_id != inverter_id or not same_event(row.event, event):
+            continue
+        if row.kind == "unverified":
+            held = True
+        elif row.kind in ("armed", "started", "aborted", "tripped"):
+            held = False
+    return held
+
+
 def held_at_start(
     rows: Sequence[ExportTransition], now: datetime,
 ) -> tuple[tuple[str, EventIdentity], ...]:
-    """Each (inverter, event) held as ``unverified`` whose event has started unsettled.
+    """Each (inverter, event) with an open hold whose event has started."""
+    held = dict.fromkeys((row.inverter_id, row.event) for row in rows
+                         if row.kind == "unverified" and row.event.start <= now)
+    return tuple(pair for pair in held if open_hold(rows, *pair))
 
-    A hold is settled by a terminal row (``aborted``/``tripped``), a verified
-    ``started``, or an ``armed`` logged after it (#406). The caller also treats a
-    live record for the event as settled, since ``armed`` is logged once per event.
+
+def verified_record(state: AuthorityState, inverter_id: str, event: EventIdentity) -> bool:
+    """The inverter's record is a verified window for this event.
+
+    A log written before #1039 can lack the ``armed`` row of a repeated arm; the
+    record then settles the hold.
     """
-    held: list[tuple[str, EventIdentity]] = []
-    for index, row in enumerate(rows):
-        if (row.kind != "unverified" or row.event.start > now
-                or any(inverter_id == row.inverter_id and same_event(event, row.event)
-                       for inverter_id, event in held)):
-            continue
-        if not any(other.inverter_id == row.inverter_id
-                   and same_event(other.event, row.event)
-                   and (other.kind in ("aborted", "tripped", "started")
-                        or (other.kind == "armed" and position > index))
-                   for position, other in enumerate(rows)):
-            held.append((row.inverter_id, row.event))
-    return tuple(held)
+    record = latest_record(state.export_records, inverter_id)
+    return (record is not None and same_event(record.event, event)
+            and record.state in ("armed", "active", "preserved"))
+
+
+def never_arms(
+    state: AuthorityState, inverter_id: str, event: EventIdentity, now: datetime,
+) -> bool:
+    """A held event that was aborted, or that has started while still held (#406, #1039).
+
+    The second case holds from the start itself, so a pass or a restart that comes
+    before the sweep logs the abort can't arm the event either.
+    """
+    rows = state.export_transitions
+    return held_aborted(rows, inverter_id, event) or (
+        event.start <= now and open_hold(rows, inverter_id, event)
+        and not verified_record(state, inverter_id, event))
 
 
 def held_aborted(
@@ -92,17 +122,18 @@ def owner_ended(rows: Sequence[ExportTransition], event: EventIdentity) -> bool:
 
 
 def _latch_evidence(rows: Sequence[ExportTransition], now: datetime) -> set[UUID]:
-    """Row ids of held-abort latches and owner ends whose event has not ended; trim keeps them."""
-    held: dict[tuple[str, datetime, datetime, str], UUID] = {}
+    """Row ids of holds, held aborts and owner ends whose event has not ended; trim keeps them."""
+    held: set[tuple[str, datetime, datetime, str]] = set()
     pinned: set[UUID] = set()
     for row in rows:
         if row.event.end <= now:
             continue
         key = (row.inverter_id, row.event.start, row.event.end, row.event.direction)
         if row.kind == "unverified":
-            held.setdefault(key, row.id)
+            held.add(key)
+            pinned.add(row.id)
         elif row.kind == "aborted" and key in held:
-            pinned.update((held[key], row.id))
+            pinned.add(row.id)
         elif row.kind == "refused" and row.reason == OWNER_ENDED:
             pinned.add(row.id)
     return pinned
@@ -140,7 +171,7 @@ def trim(
     """
     kept = [row for row in rows
             if not ((row.acked or row.kind == "refused") and row.event.end <= now)]
-    # A held-abort latch (review M2) and an owner end are safety evidence until their
+    # A hold, its abort (review M2) and an owner end are safety evidence until their
     # event ends: evict them only when nothing else is left to drop (at most three
     # rows per live event; the per-inverter cap would need 21 such events at once).
     pinned = _latch_evidence(kept, now)
@@ -174,13 +205,27 @@ def with_append(
     cleared: bool | None = None, transition_id: UUID | None = None,
     source: Literal["manual", "automatic"] = "manual",
 ) -> AuthorityState:
-    """Append once per kind, acceptance source or refusal reason, trimming first."""
-    if any(row.inverter_id == inverter_id and row.kind == kind
-           and same_event(row.event, event)
-           and (kind != "refused" or row.reason == reason)
-           and (kind != "accepted" or row.source == source)
-           for row in state.export_transitions):
-        return state
+    """Append once per kind, acceptance source or refusal reason, trimming first.
+
+    Two exceptions keep the order true, since the last of a hold and a verified arm
+    decides (#1039). An abort that settles an open hold is always logged, even after an
+    earlier abort. A repeated ``unverified`` or ``armed`` that changes the outcome moves
+    its row to the end, keeping its id and acknowledgement, so it sends no new notice.
+    """
+    logged = next((row for row in state.export_transitions
+                   if row.inverter_id == inverter_id and row.kind == kind
+                   and same_event(row.event, event)
+                   and (kind != "refused" or row.reason == reason)
+                   and (kind != "accepted" or row.source == source)), None)
+    if logged is not None:
+        held = open_hold(state.export_transitions, inverter_id, event)
+        if (kind == "armed" and held or kind == "unverified" and not held
+                and not held_aborted(state.export_transitions, inverter_id, event)):
+            return state.model_copy(update={"export_transitions": (
+                *(row for row in state.export_transitions if row is not logged),
+                logged.model_copy(update={"at": at})), "last_changed_at": at})
+        if not (kind == "aborted" and held):
+            return state
     rows, dropped = trim(state.export_transitions, at, reserve=1,
                          reserve_inverter=inverter_id)
     if kind == "refused" and reason != OWNER_ENDED:

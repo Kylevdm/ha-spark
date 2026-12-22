@@ -103,14 +103,14 @@ and does not control hardware. No notice replaces telemetry or cleanup checks.
 | `started` | **Axle export started**: timed-discharge current and window read back inside the window |
 | `cleanup_verified` | **Axle export cleanup verified**: resident export window cleared and read back |
 | `clock_hold` | **Axle export held: inverter clock**: retryable refusal, not a terminal abort |
-| `unverified` | **Axle export held: write not verified**: the window or discharge current did not read back before the event start; retried every pass, check its safe result. An event that starts without a verified arm is then normally **aborted** |
+| `unverified` | **Axle export held: write not verified**: the window or discharge current did not read back before the event start; retried every pass, check its safe result. An event that starts while still held is always **aborted**, whatever was logged before, and can't arm again |
 | `aborted` | **Axle export aborted**: refusal or failed operation; inspect its reason and safe result. Unless it followed `unverified`, a later plan can still arm the event |
 | `tripped` | **Axle export aborted**, reason **site export over limit**: the stop latch is saved, not proof cleanup succeeded |
 
 `not_supervised` generates an abort notice, but unless it followed `unverified`,
-supervising the event afterwards can still arm it. A trip shares the abort
-notice's deduplication step; do not expect a second abort message for the same
-event. A failed or unverified cancel can report **the Solis export state was
+supervising the event afterwards can still arm it. All aborts of one event, a
+trip included, share one deduplication step; do not expect a second abort message
+for the same event. A failed or unverified cancel can report **the Solis export state was
 not verified; switch to Observe and inspect it**. Follow the verified handover
 and inspect the device; do not read this as confirmation that it is safe.
 

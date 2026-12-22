@@ -172,8 +172,7 @@ class NativeExportWrites:
                 or record.store_id != state.store_id
                 or record.event.end <= now.astimezone(UTC)
                 or any(latch.event == record.event for latch in state.stop_latches)
-                or native_export_log.held_aborted(
-                    state.export_transitions, inverter.id, record.event)
+                or native_export_log.never_arms(state, inverter.id, record.event, now)
                 or not any(row.id == record.supervision_id and row.event == record.event
                            for row in state.export_supervisions)):
             return False
@@ -184,8 +183,11 @@ class NativeExportWrites:
         if (resident is None
                 or resident[4:] != clock_face(record.window.start, record.window.end, zone)):
             return False
+        # An exact read-back is a verified arm, so it settles a hold like any other.
+        held = native_export_log.open_hold(state.export_transitions, inverter.id, record.event)
         saved = await self._save_export_record(inverter.id, record.model_copy(
-            update={"state": "preserved", "last_reconcile_at": now}), now)
+            update={"state": "preserved", "last_reconcile_at": now}), now,
+            event=record.event, kind="armed" if held else None)
         if not saved:
             return False
         self.reverified.add(inverter.id)
@@ -641,7 +643,7 @@ class NativeExportWrites:
         # A trip drops the bound with its latch, so the latch is judged first.
         if any(latch.event == event for latch in state.stop_latches):
             return "tripped"
-        if native_export_log.held_aborted(state.export_transitions, inverter.id, event):
+        if native_export_log.never_arms(state, inverter.id, event, dt_util.utcnow()):
             return "export_aborted"
         supervision = supervision_for(state.export_supervisions, inverter.id, event)
         if supervision is None or supervision.ends_at <= dt_util.utcnow():
@@ -732,9 +734,8 @@ class NativeExportWrites:
                                        for row in state.export_transitions)):
                             # A trip drops the bound, so the latch is judged first.
                             refusal = "tripped"
-                        elif native_export_log.held_aborted(
-                                state.export_transitions, inverter.id, event):
-                            # A held event logged aborted stays aborted (review M2).
+                        elif native_export_log.never_arms(state, inverter.id, event, now):
+                            # Held and aborted, or started while held (review M2, #1039).
                             refusal = "export_aborted"
                         elif supervision is None or not self._same_event(
                                 supervision.event, event):
@@ -857,6 +858,13 @@ class NativeExportWrites:
                     if slot_result.outcome in ("applied", "unchanged"):
                         # The charge window wrote a zero half: confirm it as a zero.
                         slot_result = await self._retire_after_zero(inverter, slots, now)
+                if ready and event is not None and (barred := c.authority.state) is not None \
+                        and native_export_log.never_arms(
+                            barred, inverter.id, event, dt_util.utcnow()):
+                    # The event started, still held, during this pass; an unchanged
+                    # read-back passes no write-time check, so it is judged here.
+                    ready, refusal = False, "export_aborted"
+                    slot_result = await self._cleanup_locked(inverter, slots, now)
                 if ready and (slot_result is None or slot_result.outcome in (
                         "unverified", "failed", "refused")):
                     refusal = slot_result.reason if slot_result is not None else None

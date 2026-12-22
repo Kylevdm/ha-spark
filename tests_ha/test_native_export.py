@@ -1512,6 +1512,164 @@ async def test_an_unheld_abort_does_not_block_a_later_arm(
     assert ("armed", None) in transition_kinds(writer)
 
 
+# --- an event that starts unverified never arms (#1039) ----------------------
+
+# Starts soon enough that the clock can pass its start with the add-on still connected.
+SOON = {"direction": "export", "start": (NOW + timedelta(minutes=1)).isoformat(),
+        "end": (NOW + timedelta(hours=1)).isoformat()}
+
+
+def start_event(c: SparkCoordinator, transport: FakeSolisDevice,
+                freezer: FrozenDateTimeFactory, *, after: timedelta) -> datetime:
+    """Move to ``after`` SOON's start with fresh evidence and a trusted clock."""
+    later = NOW + timedelta(minutes=1) + after
+    freezer.move_to(later)
+    trusted_evidence(c)
+    registers = (later.year % 100, later.month, later.day, later.hour, later.minute, later.second)
+    transport.set_input(33022, list(registers))
+    c.native.readings.setdefault("inv1", {})["input_33022"] = Reading(later, registers, 0)
+    return later
+
+
+async def held_after_an_abort(c: SparkCoordinator, transport: FakeSolisDevice,
+                              monkeypatch: pytest.MonkeyPatch) -> None:
+    """An abort logged before the owner supervised the event by hand, then a hold."""
+    from tests_ha.fake_solis import WriteFault
+
+    allow_export(c, monkeypatch, transport)
+    await optimise(c)
+    await c._async_dispatch_command(apply_command(c, [window_intent(event=SOON)], sequence=1))
+    assert (await c._async_dispatch_command(
+        command(c, event=SOON, sequence=2))).outcome == "applied"
+    transport.inject_write_fault(WriteFault("silent_noop"), address=43143)
+    assert (await c._async_dispatch_command(apply_command(
+        c, [window_intent(event=SOON)], sequence=3))).outcome == "unverified"
+    assert transition_kinds(c) == [("aborted", "not_supervised"), ("accepted", None),
+                                   ("unverified", "unverified")]
+    transport.advance(1)
+    transport.traffic.clear()
+
+
+@pytest.mark.parametrize("path", ["sweep", "pass_first", "restart"])
+async def test_an_event_held_at_its_start_never_arms_whatever_was_logged_before(
+    writer: SparkCoordinator, native_transport: FakeSolisDevice,
+    monkeypatch: pytest.MonkeyPatch, freezer: FrozenDateTimeFactory, path: str,
+) -> None:
+    c = writer
+    await held_after_an_abort(c, native_transport, monkeypatch)
+    later = start_event(c, native_transport, freezer, after=timedelta(seconds=10))
+    if path == "sweep":
+        await c.async_abort_held_exports(later)
+        assert transition_kinds(c)[-1] == ("aborted", "unverified")
+    elif path == "restart":
+        assert await c.hass.config_entries.async_reload(c.entry.entry_id)
+        await c.hass.async_block_till_done()
+        c = c.entry.runtime_data
+        assert transition_kinds(c)[-1] == ("aborted", "unverified")
+        allow_export(c, monkeypatch, native_transport)
+        start_event(c, native_transport, freezer, after=timedelta(seconds=10))
+        c.control.ready = c.control.startup_complete = True
+        c.control.grace_until = NOW
+        await c.async_retry_export_records(later)
+    native_transport.traffic.clear()
+    # Twice, the second under a new supervision by hand.
+    for sequence in (4, 6):
+        result = await c._async_dispatch_command(apply_command(
+            c, [window_intent(event=SOON)], sequence=sequence))
+        assert (result.intents[0].outcome, result.intents[0].reason) == (
+            "refused", "export_aborted")
+        assert (await c._async_dispatch_command(
+            command(c, event=SOON, sequence=sequence + 1))).outcome == "applied"
+    assert export_writes(native_transport) == []
+    kinds = [kind for kind, _ in transition_kinds(c)]
+    assert kinds == ["aborted", "accepted", "unverified", "aborted"]
+    state = c.authority.state
+    assert state is not None and state.export_records[-1].state == "cleared"
+    async_fire_time_changed(c.hass, later + timedelta(minutes=1))
+    await c.hass.async_block_till_done()
+
+
+async def test_a_second_hold_after_a_verified_arm_is_aborted_at_the_start(
+    writer: SparkCoordinator, native_transport: FakeSolisDevice,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Held, armed, then held again: the log's first hold must not count as settled."""
+    from tests_ha.fake_solis import WriteFault
+
+    allow_export(writer, monkeypatch, native_transport)
+    await arm(writer)
+    for sequence, outcome in ((2, "unverified"), (3, "applied"), (4, "unverified")):
+        if outcome == "unverified":
+            native_transport.set_holding(43143, [0] * 8)
+            native_transport.inject_write_fault(WriteFault("silent_noop"), address=43143)
+        assert (await writer._async_dispatch_command(apply_command(
+            writer, [window_intent()], sequence=sequence))).outcome == outcome
+        native_transport.advance(1)
+    await writer.async_abort_held_exports(NOW + timedelta(hours=2))
+    assert transition_kinds(writer)[-1] == ("aborted", "unverified")
+    result = await writer._async_dispatch_command(apply_command(
+        writer, [window_intent()], sequence=5))
+    assert result.intents[0].reason == "export_aborted"
+
+
+@pytest.mark.parametrize("landed_late", [False, True])
+async def test_a_pass_that_crosses_the_start_cannot_arm_a_held_event(
+    writer: SparkCoordinator, native_transport: FakeSolisDevice,
+    monkeypatch: pytest.MonkeyPatch, freezer: FrozenDateTimeFactory, landed_late: bool,
+) -> None:
+    """The start passes between the pass's checks and its write, or its unchanged read-back."""
+    await held_after_an_abort(writer, native_transport, monkeypatch)
+    start_event(writer, native_transport, freezer, after=-timedelta(seconds=1))
+    if landed_late:
+        # The held write reached the inverter after all, so this pass has nothing to write.
+        native_transport.set_holding(43143, [0, 0, 0, 0, 12, 1, 13, 0])
+        native_transport.set_holding(43142, [625])
+    read = native_transport.read_holding
+
+    async def crossing(address: int, *args: Any, **kwargs: Any) -> Any:
+        if address == 43142:
+            freezer.move_to(NOW + timedelta(minutes=1, seconds=1))
+        return await read(address, *args, **kwargs)
+
+    monkeypatch.setattr(native_transport, "read_holding", AsyncMock(side_effect=crossing))
+    result = await writer._async_dispatch_command(apply_command(
+        writer, [window_intent(event=SOON)], sequence=4))
+    assert (result.intents[0].outcome, result.intents[0].reason) == ("refused", "export_aborted")
+    assert export_writes(native_transport) == []
+    assert transition_kinds(writer)[-1] == ("aborted", "export_aborted")
+    assert all(native_transport.holding[address] == 0 for address in range(43147, 43151))
+    async_fire_time_changed(writer.hass, NOW + timedelta(minutes=2))
+    await writer.hass.async_block_till_done()
+
+
+async def test_a_held_window_verified_by_a_restart_before_the_start_still_runs(
+    writer: SparkCoordinator, native_transport: FakeSolisDevice,
+    monkeypatch: pytest.MonkeyPatch, freezer: FrozenDateTimeFactory,
+) -> None:
+    """The restart's exact read-back is a verified arm, so the event doesn't start held."""
+    await held_after_an_abort(writer, native_transport, monkeypatch)
+    native_transport.set_holding(43143, [0, 0, 0, 0, 12, 1, 13, 0])
+    assert await writer.hass.config_entries.async_reload(writer.entry.entry_id)
+    await writer.hass.async_block_till_done()
+    c: SparkCoordinator = writer.entry.runtime_data
+    allow_export(c, monkeypatch, native_transport)
+    native_transport.set_holding(43143, [0, 0, 0, 0, 12, 1, 13, 0])
+    c.control.ready = c.control.startup_complete = True
+    c.control.grace_until = NOW - timedelta(seconds=1)
+    await c.async_retry_export_records(NOW)
+    state = c.authority.state
+    assert state is not None and state.export_records[-1].state == "preserved"
+    assert transition_kinds(c)[-1] == ("armed", None)
+    later = start_event(c, native_transport, freezer, after=timedelta(seconds=10))
+    await c.async_abort_held_exports(later)
+    result = await c._async_dispatch_command(apply_command(
+        c, [window_intent(event=SOON)], sequence=4))
+    assert result.intents[0].outcome in ("applied", "unchanged")
+    assert transition_kinds(c)[-1] == ("started", None)
+    async_fire_time_changed(c.hass, later + timedelta(minutes=1))
+    await c.hass.async_block_till_done()
+
+
 async def test_a_failed_unchanged_export_current_confirm_writes_nothing(
     writer: SparkCoordinator, native_transport: FakeSolisDevice,
     monkeypatch: pytest.MonkeyPatch,

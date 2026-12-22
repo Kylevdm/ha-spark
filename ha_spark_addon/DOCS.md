@@ -1414,8 +1414,10 @@ from the integration's [Notify target](#native-notify-target).
 Expect one notice for event acceptance, verified start, verified cleanup or abort.
 Native notices can include transitions while the add-on was down. Arming alone sends none. A
 clock hold is retried until the event ends. **Axle export held: write not verified** is retried until
-the event starts, and an abort after that notice blocks the event on that inverter for good. **After
-any other abort, a later plan or supervision can still arm the event.** An abort notice or a missed
+the event starts. An event that starts while still held is always aborted. An abort after that notice
+blocks the event on that inverter for good, even if you supervise it again. You get one abort notice
+per event, so if one was already sent, none follows the held notice. **After any other abort, a later
+plan or supervision can still arm the event.** An abort notice or a missed
 start doesn't mean the export is over: end supervision and check the window. A trip reports
 **site export over limit**, not verified cleanup, and sets the
 [stop latch](#native-supervised-export). A notice is never proof of successful hardware writes.
