@@ -5,10 +5,16 @@ from __future__ import annotations
 import asyncio
 import json
 
+import pytest
+from websockets.asyncio.client import connect
 from websockets.asyncio.server import ServerConnection, serve
 
 from ha_spark.ha.models import StateChangedEvent
-from ha_spark.ha.websocket import HomeAssistantWebSocket
+from ha_spark.ha.websocket import (
+    HomeAssistantAuthError,
+    HomeAssistantWebSocket,
+    _authenticate,
+)
 
 
 async def _fake_ha_handler(ws: ServerConnection) -> None:
@@ -72,3 +78,265 @@ async def test_auth_subscribe_and_dispatch() -> None:
         assert received[0].entity_id == "light.kitchen"
         assert received[0].new_state is not None
         assert received[0].new_state.state == "on"
+
+
+@pytest.mark.parametrize(("reply_type", "expected"), [
+    ("CANARY_HA_AUTH_TYPE", "unknown"),
+    ("auth_invalid", "auth_invalid"),
+    ("a" * 40, "a" * 40),
+    ("a" * 41, "unknown"),
+    (7, "unknown"),
+    (None, "unknown"),
+])
+async def test_auth_reject_does_not_echo_ha_type(
+    reply_type: object, expected: str,
+) -> None:
+    async def handler(ws: ServerConnection) -> None:
+        await ws.send(json.dumps({"type": "auth_required"}))
+        await ws.recv()
+        reply: dict[str, object] = {
+            "ha_version": "CANARY_HA_VERSION",
+            "message": "CANARY_HA_MESSAGE",
+        }
+        if reply_type is not None:
+            reply["type"] = reply_type
+        await ws.send(json.dumps(reply))
+
+    async with serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        with pytest.raises(HomeAssistantAuthError) as excinfo:
+            await HomeAssistantWebSocket.probe(
+                f"ws://127.0.0.1:{port}", "test-token", timeout=5
+            )
+    message = str(excinfo.value)
+    assert message == f"auth rejected: {expected}"
+    assert "CANARY" not in message
+
+
+async def test_unexpected_first_message_does_not_echo_ha_type() -> None:
+    canary = "CANARY_HA_AUTH_TYPE"
+
+    async def handler(ws: ServerConnection) -> None:
+        await ws.send(json.dumps({
+            "type": canary,
+            "ha_version": canary,
+            "message": canary,
+        }))
+
+    async with serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        with pytest.raises(HomeAssistantAuthError) as excinfo:
+            await HomeAssistantWebSocket.probe(
+                f"ws://127.0.0.1:{port}", "test-token", timeout=5
+            )
+    message = str(excinfo.value)
+    assert message == "unexpected first message: unknown"
+    assert canary not in message
+
+
+@pytest.mark.parametrize(("raw_version", "expected"), [
+    ("2026.6.0", "2026.6.0"),
+    ("a" * 20, "a" * 20),
+    ("a" * 21, "unknown"),
+    ("CANARY_HA_VERSION", "unknown"),
+    ("2026.6.0\nX", "unknown"),
+    (123, "unknown"),
+])
+async def test_auth_version_only_kept_when_it_looks_like_one(
+    raw_version: object, expected: str,
+) -> None:
+    async def handler(ws: ServerConnection) -> None:
+        await ws.send(json.dumps({"type": "auth_required"}))
+        await ws.recv()
+        await ws.send(json.dumps({"type": "auth_ok", "ha_version": raw_version}))
+
+    async with serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        version = await HomeAssistantWebSocket.probe(
+            f"ws://127.0.0.1:{port}", "test-token", timeout=5
+        )
+    assert version == expected
+
+
+async def test_authenticated_log_hides_ha_version_text(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    canary = "CANARY_HA_VERSION"
+
+    async def handler(ws: ServerConnection) -> None:
+        await ws.send(json.dumps({"type": "auth_required"}))
+        await ws.recv()
+        await ws.send(json.dumps({"type": "auth_ok", "ha_version": canary}))
+        sub = json.loads(await ws.recv())
+        await ws.send(json.dumps({"id": sub["id"], "type": "result", "success": True}))
+        await asyncio.sleep(0.5)
+
+    async with serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        client = HomeAssistantWebSocket(f"ws://127.0.0.1:{port}", "test-token")
+        client.start()
+        try:
+            with caplog.at_level("INFO"):
+                await client.wait_connected(timeout=5)
+        finally:
+            await client.stop()
+    assert "WebSocket authenticated (HA unknown)" in caplog.text
+    assert canary not in caplog.text
+
+
+_MISSING = object()
+
+
+@pytest.mark.parametrize(("error", "expected"), [
+    ({"code": "invalid_format", "message": "CANARY_HA_MESSAGE"}, "invalid_format"),
+    ({"code": "a" * 40, "message": "CANARY_HA_MESSAGE"}, "a" * 40),
+    ({"code": "a" * 41, "message": "CANARY_HA_MESSAGE"}, "unknown"),
+    ({"code": "CANARY_HA_CODE", "message": "CANARY_HA_MESSAGE"}, "unknown"),
+    ({"code": 7, "message": "CANARY_HA_MESSAGE"}, "unknown"),
+    ({"message": "CANARY_HA_MESSAGE"}, "unknown"),
+    ("CANARY_HA_MESSAGE", "unknown"),
+    (None, "unknown"),
+    (_MISSING, "unknown"),
+])
+async def test_subscribe_failure_uses_only_a_short_code(
+    error: object, expected: str,
+) -> None:
+    async def handler(ws: ServerConnection) -> None:
+        await ws.send(json.dumps({"type": "auth_required"}))
+        await ws.recv()
+        await ws.send(json.dumps({"type": "auth_ok", "ha_version": "2026.6.0"}))
+        sub = json.loads(await ws.recv())
+        reply: dict[str, object] = {
+            "id": sub["id"],
+            "type": "result",
+            "success": False,
+            "result": "CANARY_HA_RESULT",
+        }
+        if error is not _MISSING:
+            reply["error"] = error
+        await ws.send(json.dumps(reply))
+
+    async with serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        client = HomeAssistantWebSocket(f"ws://127.0.0.1:{port}", "test-token")
+        async with connect(f"ws://127.0.0.1:{port}", max_size=None) as ws:
+            await _authenticate(ws, "test-token")
+            with pytest.raises(HomeAssistantAuthError) as excinfo:
+                await client._subscribe(ws)
+    message = str(excinfo.value)
+    assert message == f"subscribe failed (code={expected})"
+    assert "CANARY" not in message
+
+
+async def test_access_token_never_appears_in_auth_error() -> None:
+    token = "secret_token_marker"
+
+    async def handler(ws: ServerConnection) -> None:
+        await ws.send(json.dumps({
+            "type": "auth_required",
+            "ha_version": token,
+            "message": token,
+        }))
+        auth = json.loads(await ws.recv())
+        assert auth["access_token"] == token
+        await ws.send(json.dumps({
+            "type": token,
+            "ha_version": token,
+            "message": token,
+            "error": {"code": token, "message": token},
+            "result": token,
+        }))
+
+    async with serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        with pytest.raises(HomeAssistantAuthError) as excinfo:
+            await HomeAssistantWebSocket.probe(
+                f"ws://127.0.0.1:{port}", token, timeout=5
+            )
+    assert token not in str(excinfo.value)
+
+
+async def test_access_token_never_appears_in_version_or_subscribe_error() -> None:
+    token = "secret_token_marker"
+
+    async def handler(ws: ServerConnection) -> None:
+        await ws.send(json.dumps({
+            "type": "auth_required",
+            "ha_version": token,
+            "message": token,
+        }))
+        auth = json.loads(await ws.recv())
+        assert auth["access_token"] == token
+        await ws.send(json.dumps({
+            "type": "auth_ok",
+            "ha_version": token,
+            "message": token,
+            "error": {"code": token, "message": token},
+            "result": token,
+        }))
+        sub = json.loads(await ws.recv())
+        await ws.send(json.dumps({
+            "id": sub["id"],
+            "type": "result",
+            "success": False,
+            "ha_version": token,
+            "message": token,
+            "error": {"code": token, "message": token},
+            "result": token,
+        }))
+
+    async with serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        client = HomeAssistantWebSocket(f"ws://127.0.0.1:{port}", token)
+        async with connect(f"ws://127.0.0.1:{port}", max_size=None) as ws:
+            version = await _authenticate(ws, token)
+            assert version == "unknown"
+            assert token not in version
+            with pytest.raises(HomeAssistantAuthError) as excinfo:
+                await client._subscribe(ws)
+    assert token not in str(excinfo.value)
+
+
+async def test_access_token_never_appears_in_authenticated_log(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    token = "secret_token_marker"
+
+    async def handler(ws: ServerConnection) -> None:
+        await ws.send(json.dumps({
+            "type": "auth_required",
+            "ha_version": token,
+            "message": token,
+        }))
+        auth = json.loads(await ws.recv())
+        assert auth["access_token"] == token
+        await ws.send(json.dumps({
+            "type": "auth_ok",
+            "ha_version": token,
+            "message": token,
+            "error": {"code": token, "message": token},
+            "result": token,
+        }))
+        sub = json.loads(await ws.recv())
+        await ws.send(json.dumps({
+            "id": sub["id"],
+            "type": "result",
+            "success": True,
+            "ha_version": token,
+            "message": token,
+            "error": {"code": token, "message": token},
+            "result": token,
+        }))
+        await asyncio.sleep(0.5)
+
+    async with serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        client = HomeAssistantWebSocket(f"ws://127.0.0.1:{port}", token)
+        client.start()
+        try:
+            with caplog.at_level("INFO"):
+                await client.wait_connected(timeout=5)
+        finally:
+            await client.stop()
+    assert "WebSocket authenticated (HA unknown)" in caplog.text
+    assert token not in caplog.text

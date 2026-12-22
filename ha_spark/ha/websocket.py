@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import itertools
 import json
+import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -26,6 +27,35 @@ StateListener = Callable[[StateChangedEvent], Awaitable[None]]
 # Reconnect backoff schedule (seconds), mirroring the project's retry guidance.
 _BACKOFF_SCHEDULE = (2, 4, 8, 16)
 
+_REPLY_TOKEN = re.compile(r"[a-z0-9_]{1,40}")
+_HA_VERSION = re.compile(r"[A-Za-z0-9.]{1,20}")
+
+
+def _safe_token(value: object, *, secret: str | None = None) -> str:
+    """Return an HA reply token only when short and safe, never the access token."""
+    if (
+        isinstance(value, str)
+        and value != secret
+        and _REPLY_TOKEN.fullmatch(value)
+    ):
+        return value
+    return "unknown"
+
+
+def _failure_code(msg: dict[str, Any], *, secret: str | None = None) -> str:
+    """Return HA's error code only when it is a short safe token, else ``unknown``."""
+    error = msg.get("error")
+    if isinstance(error, dict):
+        return _safe_token(error.get("code"), secret=secret)
+    return "unknown"
+
+
+def _safe_ha_version(value: object, *, secret: str | None = None) -> str:
+    """Return an HA version only when it looks like one, never the access token."""
+    if isinstance(value, str) and value != secret and _HA_VERSION.fullmatch(value):
+        return value
+    return "unknown"
+
 
 class HomeAssistantAuthError(RuntimeError):
     """Raised when the WebSocket auth handshake is rejected."""
@@ -38,12 +68,16 @@ async def _authenticate(ws: ClientConnection, token: str) -> str:
     """
     msg = json.loads(await ws.recv())
     if msg.get("type") != "auth_required":
-        raise HomeAssistantAuthError(f"unexpected first message: {msg.get('type')}")
+        raise HomeAssistantAuthError(
+            f"unexpected first message: {_safe_token(msg.get('type'), secret=token)}"
+        )
     await ws.send(json.dumps({"type": "auth", "access_token": token}))
     result = json.loads(await ws.recv())
     if result.get("type") != "auth_ok":
-        raise HomeAssistantAuthError(f"auth rejected: {result.get('type')}")
-    return str(result.get("ha_version", "?"))
+        raise HomeAssistantAuthError(
+            f"auth rejected: {_safe_token(result.get('type'), secret=token)}"
+        )
+    return _safe_ha_version(result.get("ha_version"), secret=token)
 
 
 class HomeAssistantWebSocket:
@@ -121,7 +155,9 @@ class HomeAssistantWebSocket:
         )
         result = json.loads(await ws.recv())
         if not (result.get("type") == "result" and result.get("success")):
-            raise HomeAssistantAuthError(f"subscribe failed: {result}")
+            raise HomeAssistantAuthError(
+                f"subscribe failed (code={_failure_code(result, secret=self._token)})"
+            )
         log.info("Subscribed to state_changed events")
 
     async def _consume(self, ws: ClientConnection) -> None:

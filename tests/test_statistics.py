@@ -145,8 +145,8 @@ _MISSING = object()
 
 @pytest.mark.parametrize(("error", "expected"), [
     ({"code": "invalid_format", "message": "CANARY ha text"}, "invalid_format"),
-    ({"code": "a" * 64, "message": "CANARY ha text"}, "a" * 64),
-    ({"code": "a" * 65, "message": "CANARY ha text"}, "unknown"),
+    ({"code": "a" * 40, "message": "CANARY ha text"}, "a" * 40),
+    ({"code": "a" * 41, "message": "CANARY ha text"}, "unknown"),
     ({"code": "CANARY", "message": "CANARY ha text"}, "unknown"),
     ({"code": 7, "message": "CANARY ha text"}, "unknown"),
     ({"message": "CANARY ha text"}, "unknown"),

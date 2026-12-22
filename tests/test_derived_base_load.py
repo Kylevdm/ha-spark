@@ -1672,3 +1672,78 @@ def test_replay_of_november_resets_keeps_every_hour_under_the_ceiling() -> None:
                 + row["battery_discharge"] - row["battery_charge"] - row["ev_charge"],
                 abs=0.0001,
             )
+
+
+@pytest.mark.parametrize(
+    "raw_unit", ["CANARY_HA_UNIT_TEXT", {"text": "CANARY_HA_UNIT_TEXT"}]
+)
+async def test_backfill_derived_load_does_not_echo_unsupported_unit(
+    monkeypatch: pytest.MonkeyPatch, raw_unit: object,
+) -> None:
+    async def fake_list(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        return [
+            {"statistic_id": "sensor.grid_import",
+             "statistics_unit_of_measurement": raw_unit},
+        ]
+
+    async def fake_stats(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(derived_base_load, "list_statistic_ids", fake_list)
+    monkeypatch.setattr(derived_base_load, "statistics_during_period", fake_stats)
+    specs = {"grid_import": ComponentSpec(entity_id="sensor.grid_import")}
+    with pytest.raises(ValueError) as excinfo:
+        await backfill_derived_load(
+            _settings(),
+            specs,
+            statistic_id=BACKFILL_STATISTIC_ID,
+            statistic_name=BACKFILL_NAME,
+            start=_T0,
+        )
+    message = str(excinfo.value)
+    assert "an unsupported unit" in message
+    assert "sensor.grid_import" in message
+    assert "kWh" in message
+    assert "CANARY_HA_UNIT_TEXT" not in message
+
+
+def test_build_component_series_does_not_echo_unsupported_unit() -> None:
+    canary = "CANARY_HA_UNIT_TEXT"
+    with pytest.raises(ValueError) as excinfo:
+        build_component_series(ComponentSpec(entity_id="sensor.solar"), [], canary)
+    message = str(excinfo.value)
+    assert "an unsupported unit" in message
+    assert "sensor.solar" in message
+    assert canary not in message
+
+
+async def test_rolling_refresh_does_not_log_unsupported_unit_text(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    canary = "CANARY_HA_UNIT_TEXT"
+
+    async def fake_list(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        return [
+            {"statistic_id": "sensor.grid_import",
+             "statistics_unit_of_measurement": canary},
+        ]
+
+    async def fake_stats(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(derived_base_load, "list_statistic_ids", fake_list)
+    monkeypatch.setattr(derived_base_load, "statistics_during_period", fake_stats)
+    specs = {"grid_import": ComponentSpec(entity_id="sensor.grid_import")}
+    with caplog.at_level("WARNING"):
+        result = await rerive_trailing_window(
+            _settings(),
+            specs,
+            statistic_id=BACKFILL_STATISTIC_ID,
+            statistic_name=BACKFILL_NAME,
+            window_hours=2,
+        )
+    assert result is not None
+    assert result.rows_imported == 0
+    assert any("an unsupported unit" in note for note in result.degradation)
+    assert "sensor.grid_import" in caplog.text
+    assert canary not in caplog.text

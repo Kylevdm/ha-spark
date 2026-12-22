@@ -38,9 +38,9 @@ from ha_spark.energy.onboarding import (
     BACKFILL_STATISTIC_ID,
     ENERGY_FACTORS,
     POWER_FACTORS,
-    SUPPORTED_UNITS,
     statistic_unit,
     to_import_stats,
+    unsupported_unit_message,
 )
 from ha_spark.energy.topology import Topology, effective_limits
 from ha_spark.ha.statistics import (
@@ -447,10 +447,7 @@ def build_component_series(
     elif unit in ENERGY_FACTORS:
         factor, key = ENERGY_FACTORS[unit], "change"
     else:
-        raise ValueError(
-            f"Unsupported unit {unit!r} for {spec.entity_id}; "
-            f"need one of {sorted(SUPPORTED_UNITS)}"
-        )
+        raise ValueError(unsupported_unit_message(unit, spec.entity_id))
     sign = -1.0 if spec.invert else 1.0
     hourly: dict[datetime, float] = {}
     rejected = 0

@@ -721,6 +721,86 @@ async def test_backfill_load_derive_failure_hides_ha_error_text(
     assert canary not in captured.out + captured.err
 
 
+async def test_backfill_load_failure_hides_ha_unit_text(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    canary = "CANARY_HA_UNIT_TEXT"
+
+    async def handler(ws: ServerConnection) -> None:
+        await ws.send(json.dumps({"type": "auth_required"}))
+        await ws.recv()
+        await ws.send(json.dumps({"type": "auth_ok", "ha_version": "2026.5.4"}))
+        while True:
+            request = json.loads(await ws.recv())
+            if request["type"] == "recorder/list_statistic_ids":
+                result: object = [{
+                    "statistic_id": "sensor.zappi",
+                    "statistics_unit_of_measurement": canary,
+                }]
+            else:
+                result = {}
+            await ws.send(json.dumps({
+                "id": request["id"],
+                "type": "result",
+                "success": True,
+                "result": result,
+            }))
+
+    async with serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        settings = Settings(ha_url=f"http://127.0.0.1:{port}", ha_token="tok")
+        assert await _cmd_backfill_load(
+            settings, source="sensor.zappi", list_only=False, derive=False
+        ) == 2
+    captured = capsys.readouterr()
+    assert "Backfill failed" in captured.err
+    assert "an unsupported unit" in captured.err
+    assert "sensor.zappi" in captured.err
+    assert canary not in captured.out + captured.err
+
+
+async def test_backfill_load_derive_failure_hides_ha_unit_text(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    canary = "CANARY_HA_UNIT_TEXT"
+
+    async def handler(ws: ServerConnection) -> None:
+        await ws.send(json.dumps({"type": "auth_required"}))
+        await ws.recv()
+        await ws.send(json.dumps({"type": "auth_ok", "ha_version": "2026.5.4"}))
+        while True:
+            request = json.loads(await ws.recv())
+            if request["type"] == "recorder/list_statistic_ids":
+                result: object = [{
+                    "statistic_id": "sensor.grid",
+                    "statistics_unit_of_measurement": canary,
+                }]
+            else:
+                result = {}
+            await ws.send(json.dumps({
+                "id": request["id"],
+                "type": "result",
+                "success": True,
+                "result": result,
+            }))
+
+    async with serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        settings = Settings(
+            ha_url=f"http://127.0.0.1:{port}",
+            ha_token="tok",
+            derive_grid_import_entity="sensor.grid",
+        )
+        assert await _cmd_backfill_load(
+            settings, source=None, list_only=False, derive=True
+        ) == 2
+    captured = capsys.readouterr()
+    assert "Derived backfill failed" in captured.err
+    assert "an unsupported unit" in captured.err
+    assert "sensor.grid" in captured.err
+    assert canary not in captured.out + captured.err
+
+
 def test_derive_specs_map_blanks_to_missing() -> None:
     """The CLI uses the shared derive_specs_from_settings helper."""
     from ha_spark.energy.derived_base_load import derive_specs_from_settings
