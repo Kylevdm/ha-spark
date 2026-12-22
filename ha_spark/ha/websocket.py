@@ -69,7 +69,7 @@ async def _authenticate(ws: ClientConnection, token: str) -> str:
     msg = json.loads(await ws.recv())
     if msg.get("type") != "auth_required":
         raise HomeAssistantAuthError(
-            f"unexpected first message: {_safe_token(msg.get('type'), secret=token)}"
+            f"unexpected first message: {_safe_token(msg.get('type'))}"
         )
     await ws.send(json.dumps({"type": "auth", "access_token": token}))
     result = json.loads(await ws.recv())

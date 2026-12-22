@@ -1701,7 +1701,7 @@ async def test_backfill_derived_load_does_not_echo_unsupported_unit(
             start=_T0,
         )
     message = str(excinfo.value)
-    assert "an unsupported unit" in message
+    assert "Unsupported unit for" in message
     assert "sensor.grid_import" in message
     assert "kWh" in message
     assert "CANARY_HA_UNIT_TEXT" not in message
@@ -1712,7 +1712,7 @@ def test_build_component_series_does_not_echo_unsupported_unit() -> None:
     with pytest.raises(ValueError) as excinfo:
         build_component_series(ComponentSpec(entity_id="sensor.solar"), [], canary)
     message = str(excinfo.value)
-    assert "an unsupported unit" in message
+    assert "Unsupported unit for" in message
     assert "sensor.solar" in message
     assert canary not in message
 
@@ -1744,6 +1744,6 @@ async def test_rolling_refresh_does_not_log_unsupported_unit_text(
         )
     assert result is not None
     assert result.rows_imported == 0
-    assert any("an unsupported unit" in note for note in result.degradation)
+    assert any("Unsupported unit for" in note for note in result.degradation)
     assert "sensor.grid_import" in caplog.text
     assert canary not in caplog.text

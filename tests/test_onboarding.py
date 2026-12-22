@@ -159,7 +159,7 @@ def test_hourly_kwh_rejects_unsupported_unit_without_echoing_it() -> None:
         hourly_kwh_from_stats([], canary, "sensor.x")
     message = str(excinfo.value)
     assert "Unsupported unit" in message
-    assert "an unsupported unit" in message
+    assert "Unsupported unit for" in message
     assert "sensor.x" in message
     assert "kWh" in message
     assert canary not in message

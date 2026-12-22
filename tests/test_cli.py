@@ -754,7 +754,7 @@ async def test_backfill_load_failure_hides_ha_unit_text(
         ) == 2
     captured = capsys.readouterr()
     assert "Backfill failed" in captured.err
-    assert "an unsupported unit" in captured.err
+    assert "Unsupported unit for" in captured.err
     assert "sensor.zappi" in captured.err
     assert canary not in captured.out + captured.err
 
@@ -796,7 +796,7 @@ async def test_backfill_load_derive_failure_hides_ha_unit_text(
         ) == 2
     captured = capsys.readouterr()
     assert "Derived backfill failed" in captured.err
-    assert "an unsupported unit" in captured.err
+    assert "Unsupported unit for" in captured.err
     assert "sensor.grid" in captured.err
     assert canary not in captured.out + captured.err
 

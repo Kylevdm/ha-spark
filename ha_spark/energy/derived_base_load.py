@@ -447,7 +447,7 @@ def build_component_series(
     elif unit in ENERGY_FACTORS:
         factor, key = ENERGY_FACTORS[unit], "change"
     else:
-        raise ValueError(unsupported_unit_message(unit, spec.entity_id))
+        raise ValueError(unsupported_unit_message(spec.entity_id))
     sign = -1.0 if spec.invert else 1.0
     hourly: dict[datetime, float] = {}
     rejected = 0

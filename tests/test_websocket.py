@@ -297,6 +297,20 @@ async def test_access_token_never_appears_in_version_or_subscribe_error() -> Non
     assert token not in str(excinfo.value)
 
 
+async def test_access_token_that_looks_like_a_version_is_not_returned() -> None:
+    token = "secret123"
+
+    async def handler(ws: ServerConnection) -> None:
+        await ws.send(json.dumps({"type": "auth_required"}))
+        await ws.recv()
+        await ws.send(json.dumps({"type": "auth_ok", "ha_version": token}))
+
+    async with serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        async with connect(f"ws://127.0.0.1:{port}", max_size=None) as ws:
+            assert await _authenticate(ws, token) == "unknown"
+
+
 async def test_access_token_never_appears_in_authenticated_log(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
