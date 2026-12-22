@@ -181,7 +181,10 @@ class NativeExportWrites:
         # A read is safe before the device is validated; only the clear waits.
         resident = await NativeSlots(self, inverter, state.epoch, mismatches).read(SLOT1_REG)
         if (resident is None
-                or resident[4:] != clock_face(record.window.start, record.window.end, zone)):
+                or resident[4:] != clock_face(record.window.start, record.window.end, zone)
+                # The read may have ended after the start; judge again.
+                or native_export_log.never_arms(
+                    state, inverter.id, record.event, dt_util.utcnow())):
             return False
         # An exact read-back is a verified arm, so it settles a hold like any other.
         held = native_export_log.open_hold(state.export_transitions, inverter.id, record.event)

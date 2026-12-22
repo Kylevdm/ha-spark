@@ -1670,6 +1670,63 @@ async def test_a_held_window_verified_by_a_restart_before_the_start_still_runs(
     await c.hass.async_block_till_done()
 
 
+async def test_a_restart_pass_after_the_start_does_not_preserve_a_held_event(
+    writer: SparkCoordinator, native_transport: FakeSolisDevice,
+    monkeypatch: pytest.MonkeyPatch, freezer: FrozenDateTimeFactory,
+) -> None:
+    """The first read after a restart comes past the start, before the sweep: no verified arm."""
+    await held_after_an_abort(writer, native_transport, monkeypatch)
+    native_transport.set_holding(43143, [0, 0, 0, 0, 12, 1, 13, 0])
+    assert await writer.hass.config_entries.async_reload(writer.entry.entry_id)
+    await writer.hass.async_block_till_done()
+    c: SparkCoordinator = writer.entry.runtime_data
+    allow_export(c, monkeypatch, native_transport)
+    native_transport.set_holding(43143, [0, 0, 0, 0, 12, 1, 13, 0])
+    later = start_event(c, native_transport, freezer, after=timedelta(seconds=5))
+    # The periodic sweep would settle the hold first; this pass must refuse it on its own.
+    monkeypatch.setattr(c, "async_abort_held_exports", AsyncMock())
+    c.control.ready = c.control.startup_complete = True
+    c.control.grace_until = NOW - timedelta(seconds=1)
+    await c.async_retry_export_records(later)
+    state = c.authority.state
+    assert state is not None and state.export_records[-1].state == "cleared"
+    assert native_transport.holding[43147] == 0
+    assert ("armed", None) not in transition_kinds(c)
+    async_fire_time_changed(c.hass, later + timedelta(minutes=1))
+    await c.hass.async_block_till_done()
+
+
+async def test_a_restart_read_that_crosses_the_start_does_not_preserve_a_held_event(
+    writer: SparkCoordinator, native_transport: FakeSolisDevice,
+    monkeypatch: pytest.MonkeyPatch, freezer: FrozenDateTimeFactory,
+) -> None:
+    """The pass begins before the start and its Slot 1 read ends after it."""
+    await held_after_an_abort(writer, native_transport, monkeypatch)
+    native_transport.set_holding(43143, [0, 0, 0, 0, 12, 1, 13, 0])
+    assert await writer.hass.config_entries.async_reload(writer.entry.entry_id)
+    await writer.hass.async_block_till_done()
+    c: SparkCoordinator = writer.entry.runtime_data
+    allow_export(c, monkeypatch, native_transport)
+    native_transport.set_holding(43143, [0, 0, 0, 0, 12, 1, 13, 0])
+    before = start_event(c, native_transport, freezer, after=-timedelta(seconds=2))
+    c.control.ready = c.control.startup_complete = True
+    c.control.grace_until = NOW - timedelta(seconds=1)
+    read = native_transport.read_holding
+
+    async def crossing(address: int, *args: Any, **kwargs: Any) -> Any:
+        freezer.move_to(NOW + timedelta(minutes=1, seconds=5))
+        return await read(address, *args, **kwargs)
+
+    monkeypatch.setattr(native_transport, "read_holding", AsyncMock(side_effect=crossing))
+    await c.async_retry_export_records(before)
+    state = c.authority.state
+    assert state is not None and state.export_records[-1].state == "cleared"
+    assert native_transport.holding[43147] == 0
+    assert ("armed", None) not in transition_kinds(c)
+    async_fire_time_changed(c.hass, NOW + timedelta(minutes=3))
+    await c.hass.async_block_till_done()
+
+
 async def test_a_failed_unchanged_export_current_confirm_writes_nothing(
     writer: SparkCoordinator, native_transport: FakeSolisDevice,
     monkeypatch: pytest.MonkeyPatch,

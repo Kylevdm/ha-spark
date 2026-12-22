@@ -103,7 +103,7 @@ async def test_the_repair_shows_while_the_inverter_is_unreachable_and_closes_on_
     await writer.native.async_check_connections()
     native_transport.inject_write_fault(WriteFault("silent_noop"), address=43143)
     await writer.async_retry_export_records(END)
-    await writer.writes.async_check_export_repairs(END)
+    # Straight after the failed clear: nothing here raises the repair again.
     assert len(export_issues(writer)) == 1
     native_transport.advance(1)
     await writer.async_retry_export_records(END)
@@ -229,9 +229,15 @@ async def test_an_authority_reset_keeps_the_repair_until_a_zero_is_confirmed(
     assert len(export_issues(writer)) == 1
     assert await writer.authority.async_save(state.model_copy(
         update={"committed_mode": "optimise"}))
+    none = {"kind": "export", "inverter_id": "inv1", "request": "none"}
+    # A failed clear with no record to judge: the repair must stay open, with no tick to raise it.
+    native_transport.inject_write_fault(WriteFault("silent_noop"), address=43143)
+    result = await writer._async_dispatch_command(apply_command(writer, [none], sequence=2))
+    assert result.intents[0].outcome != "applied"
+    assert len(export_issues(writer)) == 1
+    native_transport.advance(1)
     native_transport.traffic.clear()
-    result = await writer._async_dispatch_command(apply_command(
-        writer, [{"kind": "export", "inverter_id": "inv1", "request": "none"}], sequence=2))
+    result = await writer._async_dispatch_command(apply_command(writer, [none], sequence=3))
     assert result.intents[0].outcome == "applied"
     assert block_writes(native_transport) == [(0,) * 8]
     assert export_issues(writer) == []
