@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import re
+import subprocess
 from collections import Counter, defaultdict
 from pathlib import Path
 from urllib.parse import unquote
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 ADR_DIR = ROOT / "docs" / "adr"
@@ -17,32 +20,20 @@ _STATUS = re.compile(r"^Status:", re.MULTILINE)
 _INDEX_ROW = re.compile(r"^\s*\|\s*\[[^\]]+\]\(([^)]+)\)")
 _EXTERNAL = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:|^//")
 
-_SKIP_PARTS = {
-    ".git",
-    ".venv",
-    "venv",
-    "__pycache__",
-    ".pytest_cache",
-    ".ruff_cache",
-    ".mypy_cache",
-    "node_modules",
-}
-
-
 def _adr_files() -> list[Path]:
     return sorted(p for p in ADR_DIR.glob("*.md") if p.name != "README.md")
 
 
-def _repo_files(root: Path) -> list[Path]:
-    files: list[Path] = []
-    for path in sorted(root.rglob("*")):
-        if not path.is_file():
-            continue
-        parts = path.relative_to(root).parts
-        if any(part in _SKIP_PARTS or part.startswith(".pytest-") for part in parts):
-            continue
-        files.append(path)
-    return files
+def _tracked_files(root: Path) -> list[Path]:
+    """Files git tracks, so untracked notes, logs and worktrees are not checked."""
+    try:
+        out = subprocess.run(
+            ["git", "ls-files", "-z"], cwd=root, check=True, capture_output=True
+        ).stdout
+    except (OSError, subprocess.CalledProcessError):
+        pytest.skip("git is not available here, so the tracked files cannot be listed")
+    paths = (root / name for name in out.decode("utf-8").split("\0") if name)
+    return sorted(p for p in paths if p.is_file())
 
 
 def duplicate_numbers(names: list[str]) -> dict[str, list[str]]:
@@ -106,7 +97,7 @@ def _broken_link_problem(source: Path, raw: str) -> str | None:
     path_part, _, anchor = raw.partition("#")
     path_part = unquote(path_part)
     target = source if not path_part else (source.parent / path_part).resolve()
-    if not target.is_file():
+    if not target.exists():
         return f"{source}: link does not resolve: {raw}"
     if anchor and target.suffix == ".md":
         text = target.read_text(encoding="utf-8")
@@ -115,27 +106,12 @@ def _broken_link_problem(source: Path, raw: str) -> str | None:
     return None
 
 
-def broken_links(source: Path, text: str) -> list[str]:
-    """Return relative Markdown links in ``text`` whose target is missing."""
-    problems: list[str] = []
-    for raw in _markdown_links(text):
-        problem = _broken_link_problem(source, raw)
-        if problem:
-            problems.append(problem)
-    return problems
-
-
-def adr_link_problems(root: Path, adr_dir: Path) -> list[str]:
+def adr_link_problems(files: list[Path], adr_dir: Path) -> list[str]:
     """Check links inside ADRs and links to ``adr_dir`` from other Markdown files."""
     adr_dir = adr_dir.resolve()
     problems: list[str] = []
-    for source in sorted(root.rglob("*.md")):
-        if not source.is_file():
-            continue
-        if any(
-            part in _SKIP_PARTS or part.startswith(".pytest-")
-            for part in source.relative_to(root).parts
-        ):
+    for source in files:
+        if source.suffix != ".md":
             continue
         text = source.read_text(encoding="utf-8")
         inside_adr = adr_dir in source.resolve().parents
@@ -153,10 +129,10 @@ def adr_link_problems(root: Path, adr_dir: Path) -> list[str]:
     return problems
 
 
-def citation_problems(root: Path, existing_numbers: set[str]) -> list[str]:
+def citation_problems(files: list[Path], existing_numbers: set[str]) -> list[str]:
     """Return repo citations whose ADR file is missing."""
     problems: list[str] = []
-    for path in _repo_files(root):
+    for path in files:
         data = path.read_bytes()
         if b"\x00" in data:
             continue
@@ -205,26 +181,28 @@ def test_duplicate_numbers_are_reported() -> None:
 
 
 def test_adr_links_resolve() -> None:
-    assert adr_link_problems(ROOT, ADR_DIR) == []
+    assert adr_link_problems(_tracked_files(ROOT), ADR_DIR) == []
 
 
 def test_broken_links_are_reported(tmp_path: Path) -> None:
     adr_dir = tmp_path / "docs" / "adr"
     adr_dir.mkdir(parents=True)
     adr = adr_dir / "0001-sample.md"
-    adr.write_text("# Sample\n\nStatus: Accepted\n\n[dead](missing.md)\n")
+    adr.write_text(
+        "# Sample\n\nStatus: Accepted\n\n[dead](../missing.md)\n"
+        "[anchor](0001-sample.md#no-such-heading)\n[ok](0001-sample.md#sample)\n"
+        "[folder](../adr/)\n"
+    )
     other = tmp_path / "README.md"
     other.write_text(
         "[adr](docs/adr/0001-sample.md)\n[gone](docs/adr/0099-missing.md)\n"
+        "[folder](docs/adr/)\n[elsewhere](nowhere.md)\n"
     )
-    problems = adr_link_problems(tmp_path, adr_dir)
-    assert len(problems) == 2
-    assert any(p.endswith("missing.md") for p in problems)
+    problems = adr_link_problems([adr, other], adr_dir)
+    assert len(problems) == 3
+    assert any(p.endswith("../missing.md") for p in problems)
+    assert any("missing heading #no-such-heading" in p for p in problems)
     assert any(p.endswith("0099-missing.md") for p in problems)
-
-    assert broken_links(adr, "[dead](missing.md)\n") == [
-        f"{adr}: link does not resolve: missing.md"
-    ]
 
 
 def test_every_adr_has_a_status_line() -> None:
@@ -241,14 +219,14 @@ def test_missing_status_line_is_reported() -> None:
 
 def test_every_cited_adr_exists() -> None:
     existing = {p.name[:4] for p in _adr_files()}
-    assert citation_problems(ROOT, existing) == []
+    assert citation_problems(_tracked_files(ROOT), existing) == []
 
 
 def test_missing_cited_adr_is_reported(tmp_path: Path) -> None:
     missing = 4242
     doc = tmp_path / "note.md"
     doc.write_text(f"See ADR-{missing:04d} and ADR {missing + 1:04d}.\n")
-    problems = citation_problems(tmp_path, {"0001"})
+    problems = citation_problems([doc], {"0001"})
     assert len(problems) == 2
     assert all("no matching file" in p for p in problems)
 
