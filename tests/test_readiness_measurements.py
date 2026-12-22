@@ -359,6 +359,22 @@ async def test_unsupported_unit_is_a_fetch_failure_never_a_substituted_zero(meas
     assert await ReadinessDays(settings.db_path).days() == []
 
 
+async def test_unsupported_unit_text_never_reaches_the_log(measured, monkeypatch, caplog):
+    settings, _ = measured
+    await seed(settings)
+    from ha_spark.energy import readiness_measurements
+
+    canary = "CANARY_HA_UNIT_TEXT"
+
+    async def metadata(*args, **kwargs):
+        return [{"statistic_id": "sensor.grid_import", "unit_of_measurement": canary}]
+
+    monkeypatch.setattr(readiness_measurements, "list_statistic_ids", metadata)
+    await record_closed_days(settings, START + timedelta(days=1))
+    assert "Unsupported unit" in caplog.text
+    assert canary not in caplog.text
+
+
 async def test_raising_ledger_is_isolated_and_stores_nothing(measured, monkeypatch):
     settings, _ = measured
     await seed(settings)

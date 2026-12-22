@@ -30,9 +30,13 @@ SUPPORTED_UNITS = frozenset(POWER_FACTORS) | frozenset(ENERGY_FACTORS)
 
 def statistic_unit(meta: dict[str, Any]) -> str:
     """The source unit from a ``list_statistic_ids`` row (HA-version tolerant)."""
-    return str(
-        meta.get("statistics_unit_of_measurement") or meta.get("unit_of_measurement") or ""
-    )
+    value = meta.get("statistics_unit_of_measurement") or meta.get("unit_of_measurement") or ""
+    return value if isinstance(value, str) else ""
+
+
+def unsupported_unit_message(entity_id: str) -> str:
+    """Refusal text; never echoes HA's unit, which is untrusted."""
+    return f"Unsupported unit for {entity_id}; need one of {sorted(SUPPORTED_UNITS)}"
 
 
 def hourly_kwh_from_stats(
@@ -44,10 +48,7 @@ def hourly_kwh_from_stats(
     elif unit in ENERGY_FACTORS:
         factor, key = ENERGY_FACTORS[unit], "change"
     else:
-        raise ValueError(
-            f"Unsupported unit {unit!r} for {entity}; "
-            f"need one of {sorted(SUPPORTED_UNITS)}"
-        )
+        raise ValueError(unsupported_unit_message(entity))
     hourly: list[tuple[datetime, float]] = []
     for row in rows:
         raw_start, value = row.get("start"), row.get(key)

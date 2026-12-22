@@ -235,7 +235,7 @@ def _add_solar(
         solar = solar_accuracy(result, evening)
         payload["solar_accuracy"] = {
             "mae_kwh": solar.mae_kwh, "bias_kwh": solar.bias_kwh,
-            "scored_slots": solar.scored_slots, "total": len(solar.slots),
+            "scored_slots": solar.scored_slots, "total": solar.coverage_slots,
             "coverage": solar.coverage, "reason": solar.reason,
         }
         if resolution == "slot":

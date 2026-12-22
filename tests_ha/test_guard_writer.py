@@ -82,7 +82,9 @@ async def guarded(
         "committed_mode": "optimise",
     }))
     monkeypatch.setattr(coordinator.soc, "increases_allowed", lambda bank: True)
-    native_transport.set_input(33132, [32])
+    # A whole, readable frame (status word 32, 2 kW), so a native poll between a report
+    # and its evaluation reads what `report` fed instead of replacing it (#1020).
+    native_transport.set_input(33132, (32,) + (0,) * 19 + (2000,))
     native_transport.set_holding(43141, [400])
     native_transport.traffic.clear()
     return coordinator
@@ -185,12 +187,12 @@ async def test_same_epoch_replay_only_lowers_without_restore_target(
     guarded.guard = guard
     await guard.async_start()
     await report(guarded, grid_w=1000)
-    # The replayed ceiling lands at 18.8 or 18.9 A depending on heartbeat timing;
-    # the property is that the replay only lowers.
+    # The replay only lowers: a 1 A resident stays, a 40 A one comes down to the saved cut,
+    # 18.9 A in manual control and 18.8 A (the guard's own rounding) otherwise.
     if resident == 10:
         assert native_transport.holding[43141] == 100
     else:
-        assert native_transport.holding[43141] in (188, 189)
+        assert native_transport.holding[43141] == (189 if manual else 188)
     assert not guard.last_requested_a
     # Five minutes of fresh headroom cannot restore without a NEW request.
     for _ in range(11):
@@ -403,7 +405,7 @@ async def test_manual_restart_does_not_warn_about_saved_cut(
     state = guarded.authority.state
     assert state is not None and state.manual_session is not None
     assert guard._manual_epoch == state.epoch  # seed=False established the baseline.
-    assert guard.limiting and native_transport.holding[43141] in (188, 189)
+    assert guard.limiting and native_transport.holding[43141] == 189
     assert not guard.last_requested_a and manual_cut_issue(guard) is None
 
 
@@ -524,7 +526,7 @@ async def test_refused_restore_retains_ceiling(
         await report(guarded, grid_w=1000)
     assert guard.limiting
     ceiling = native_transport.holding[43141]
-    assert ceiling in (188, 189)  # tenths; the exact cut depends on heartbeat timing
+    assert ceiling == 188  # tenths: the 40 A owner write is clamped to the guard's cut
     monkeypatch.setattr(guarded.soc, "increases_allowed", lambda bank: True)
     freezer.tick(timedelta(seconds=1))
     limit_w = guard.limits.connections[0].import_kw * 1000
@@ -759,12 +761,6 @@ async def test_unowned_tightening_keeps_native_cut_epoch_for_reload(
 ) -> None:
     previous = guarded.guard
     assert previous is not None
-    # The real-time 1 s native poll can replace the reported 2 kW reading with
-    # the fixture's unreadable frame while a report's evaluation waits on the
-    # guard save; the next evaluation then has no fresh measurement and leaves
-    # the cut at 1.0 kW instead of tightening it to the written 18.9 A (#979).
-    # Give a poll the same 2 kW frame, as `evaluate_once` does, so either order agrees.
-    native_transport.set_input(33132, (native_transport.input[33132],) + (0,) * 19 + (2000,))
     await cut(guarded, freezer)
     # Then drive one more evaluation of the same report with nothing in flight.
     await guarded.hass.async_block_till_done(wait_background_tasks=True)

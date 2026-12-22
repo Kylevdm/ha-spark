@@ -11,9 +11,15 @@ from ha_spark.energy.evening_forecast import EveningForecastStore, SolarForecast
 
 def test_stats_cli_renders_evening_plan_accuracy(tmp_path, monkeypatch, capsys):
     at = datetime(2026, 1, 2, tzinfo=UTC)
-    monkeypatch.setattr(EnergyLedger, "slots", AsyncMock(return_value=[LedgerSlot(
-        slot_start=at, components={"solar_generation": ComponentFlow(kwh=1, provenance="boundary")},
-    )]))
+    night = datetime(2026, 1, 2, 0, 30, tzinfo=UTC)
+    monkeypatch.setattr(EnergyLedger, "slots", AsyncMock(return_value=[
+        LedgerSlot(slot_start=at, components={
+            "solar_generation": ComponentFlow(kwh=1, provenance="boundary"),
+        }),
+        LedgerSlot(slot_start=night, components={"solar_generation": ComponentFlow(
+            kwh=0, provenance="statistics_fill", reason="sun_down",
+        )}),
+    ]))
     monkeypatch.setattr(EveningForecastStore, "slots", AsyncMock(return_value=[
         SolarForecastSlot(start=at, p50_kwh=2),
     ]))
@@ -23,7 +29,7 @@ def test_stats_cli_renders_evening_plan_accuracy(tmp_path, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "2026-01-02T00:00+00:00 P10=— P50=2 kWh P90=— measured=1 kWh error=1 kWh" in out
     assert "Solar accuracy: MAE=1 kWh; bias (forecast − measured)=1 kWh" in out
-    assert "Solar coverage: 1/48 slots (2.1%)" in out
+    assert "Solar coverage: 1/47 slots (2.1%)" in out
 
 
 def test_stats_cli_explains_missing_evening_plan(tmp_path, monkeypatch, capsys):

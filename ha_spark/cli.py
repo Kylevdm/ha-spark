@@ -180,7 +180,7 @@ async def _print_solar_accuracy(
     )
     reason = f"; {accuracy.reason}" if accuracy.reason else ""
     print(
-        f"Solar coverage: {accuracy.scored_slots}/{len(accuracy.slots)} slots "
+        f"Solar coverage: {accuracy.scored_slots}/{accuracy.coverage_slots} slots "
         f"({accuracy.coverage:.1%}){reason}"
     )
 
