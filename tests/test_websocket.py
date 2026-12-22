@@ -354,3 +354,17 @@ async def test_access_token_never_appears_in_authenticated_log(
             await client.stop()
     assert "WebSocket authenticated (HA unknown)" in caplog.text
     assert token not in caplog.text
+
+
+async def test_access_token_never_appears_in_the_first_message_error() -> None:
+    # A server that ha-spark reconnects to has seen the token before.
+    token = "secret_token_marker"
+
+    async def handler(ws: ServerConnection) -> None:
+        await ws.send(json.dumps({"type": token}))
+
+    async with serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        with pytest.raises(HomeAssistantAuthError) as excinfo:
+            await HomeAssistantWebSocket.probe(f"ws://127.0.0.1:{port}", token, timeout=5)
+    assert str(excinfo.value) == "unexpected first message: unknown"

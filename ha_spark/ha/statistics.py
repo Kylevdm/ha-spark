@@ -33,7 +33,8 @@ async def _command(
             if msg.get("id") != req_id or msg.get("type") != "result":
                 continue
             if not msg.get("success"):
-                raise RuntimeError(f"{payload['type']} failed (code={_failure_code(msg)})")
+                code = _failure_code(msg, secret=token)
+                raise RuntimeError(f"{payload['type']} failed (code={code})")
             return msg.get("result")
 
 

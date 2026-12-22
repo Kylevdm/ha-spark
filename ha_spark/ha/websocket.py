@@ -31,7 +31,7 @@ _REPLY_TOKEN = re.compile(r"[a-z0-9_]{1,40}")
 _HA_VERSION = re.compile(r"[A-Za-z0-9.]{1,20}")
 
 
-def _safe_token(value: object, *, secret: str | None = None) -> str:
+def _safe_token(value: object, *, secret: str) -> str:
     """Return an HA reply token only when short and safe, never the access token."""
     if (
         isinstance(value, str)
@@ -42,7 +42,7 @@ def _safe_token(value: object, *, secret: str | None = None) -> str:
     return "unknown"
 
 
-def _failure_code(msg: dict[str, Any], *, secret: str | None = None) -> str:
+def _failure_code(msg: dict[str, Any], *, secret: str) -> str:
     """Return HA's error code only when it is a short safe token, else ``unknown``."""
     error = msg.get("error")
     if isinstance(error, dict):
@@ -50,7 +50,7 @@ def _failure_code(msg: dict[str, Any], *, secret: str | None = None) -> str:
     return "unknown"
 
 
-def _safe_ha_version(value: object, *, secret: str | None = None) -> str:
+def _safe_ha_version(value: object, *, secret: str) -> str:
     """Return an HA version only when it looks like one, never the access token."""
     if isinstance(value, str) and value != secret and _HA_VERSION.fullmatch(value):
         return value
@@ -69,7 +69,8 @@ async def _authenticate(ws: ClientConnection, token: str) -> str:
     msg = json.loads(await ws.recv())
     if msg.get("type") != "auth_required":
         raise HomeAssistantAuthError(
-            f"unexpected first message: {_safe_token(msg.get('type'))}"
+            # After a reconnect the server may already know the token.
+            f"unexpected first message: {_safe_token(msg.get('type'), secret=token)}"
         )
     await ws.send(json.dumps({"type": "auth", "access_token": token}))
     result = json.loads(await ws.recv())

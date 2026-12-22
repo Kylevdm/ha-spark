@@ -172,3 +172,14 @@ async def test_statistics_command_failure_uses_only_a_short_code(
     message = str(excinfo.value)
     assert message == f"recorder/list_statistic_ids failed (code={expected})"
     assert "CANARY" not in message
+
+
+async def test_the_access_token_returned_as_an_error_code_is_not_shown() -> None:
+    token = "secret_token_marker"
+    requests: list[dict[str, Any]] = []
+    handler = _handler(lambda req: {"success": False, "error": {"code": token}}, requests)
+    async with serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        with pytest.raises(RuntimeError) as excinfo:
+            await list_statistic_ids(f"ws://127.0.0.1:{port}", token)
+    assert str(excinfo.value) == "recorder/list_statistic_ids failed (code=unknown)"
