@@ -108,10 +108,12 @@ charge current and Slot 1 read back, and that charging starts and stops on your 
 
 ### Change or check the mode
 
-**Mode → Change operating mode** lists unmet conditions. Protect and Optimise require
-confirmation. With unknown authority use **Confirm Observe**; it writes no hardware. A conflict
-reloads status but never retries your change. Refresh before retrying a queued request. Check
-that the handover completes; acceptance is not confirmation that the hardware changed.
+**Mode → Change operating mode** explains each choice. On add-on-owned sites it lists unmet
+conditions. On integration-owned sites the integration checks conditions when you ask. Protect
+and Optimise require confirmation. With unknown authority use **Confirm Observe**; it writes
+no hardware. A conflict reloads status but never retries your change. Refresh before retrying a
+queued request. Check that the handover completes; acceptance is not confirmation that the
+hardware changed.
 
 **Moving to Observe releases a hold even if the car is still charging**, and the battery can then
 feed the car. Stop the car charging first, unless you need Observe to stop an export. On an
@@ -123,16 +125,17 @@ On an integration-owned site, a move from Optimise to Observe goes ahead even if
 write fails during a [cell stop](#cell-safety-check). You get a notice with the reason. Check the inverter's own charging schedule then: ha-spark hasn't
 restored it.
 
-**Mode** shows the authority owner, mode, fallback, holds and their ends, planned export and any
-native supervision or manual session. **Details** shows the progress and failing steps of a mode
-change. Use [Native supervised export](#native-supervised-export) to arm or stop an export.
+**Mode** shows the mode in force and its authority owner first. Below are any manual session,
+battery holds, planned export and active supervisions. **Details** at the foot shows the progress
+and failing steps of a mode change. Use [Native supervised export](#native-supervised-export) to
+arm or stop an export.
 
 From the add-on shell or standalone CLI, use `ha-spark mode show`,
 `ha-spark mode set observe|protect|optimise` (choose one), or `ha-spark mode confirm-observe`.
 The running daemon handles requests, forwarding them to the integration on native sites.
 
 On integration-owned sites in Protect or Optimise, choose **Take manual control…** on the
-**Mode** screen. Review the end time before confirming. **Until tomorrow** means the next
+**Mode** screen. Review the end time before confirming. The morning option uses the next
 configured end time on the household clock, which can be today. If it changes before you confirm,
 manual control does not start; review the new end time and confirm again. Car protection stays on
 unless you turn it off for the session. To end early, choose **Resume automatic control now**.
@@ -719,7 +722,7 @@ cleanup.** Follow the [supervised export runbook](../docs/runbooks/supervised-ax
 runs only in Optimise with live owner supervision for that event, never in Protect, Observe,
 fallback or manual control.
 
-1. In **Mode → Supervise this export**, confirm the rated AC output in watts for each inverter
+1. In **Mode → Planned export → Supervise this export**, confirm the rated AC output in watts for each inverter
    and choose **Arm supervised export**. Native device export bounds use those ratings, verified
    against device identity and the gateway ownership claim. The sum on each connection must fit
    the site export limit. An enabled inverter export limit doesn't count; ha-spark never writes it.
