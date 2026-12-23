@@ -9,10 +9,12 @@ from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers.storage import Store
 
 from custom_components.ha_spark.cell_loop import CellSafety
 from custom_components.ha_spark.const import DOMAIN
@@ -197,8 +199,10 @@ async def test_a_hot_reading_that_cooled_while_the_lock_was_held_still_stops(
         bench.cell(3.7)
         first = asyncio.create_task(bench.look())
         await asyncio.sleep(0)
-        bench.cell(3.3)
+        bench.site.one.set_holding(SLOT1, NIGHT)
+        bench.cell(3.5, link="down")
         await bench.look()  # returns at once: the first look still waits
+        bench.site.one.set_holding(SLOT1, DAY)
         assert bench.site.writes() == []
     await first
     assert bench.state == "stopped"
@@ -336,6 +340,57 @@ async def test_an_unreadable_inverter_stops_with_no_end_until_it_reads(bench: Be
     assert bench.cells.status("bank").end == END and len(bench.site.notices) == 1
 
 
+async def test_a_stop_is_ended_by_the_sample_never_by_time_spent_waiting(bench: Bench) -> None:
+    """Otherwise the bank is free until the next look, with its hot cell not judged again."""
+    bench.cell(3.7)
+    await bench.look()
+    guard = bench.c.guard
+    assert guard is not None
+    bench.freezer.move_to(END - timedelta(seconds=6))
+    async with guard.lock:
+        waiting = asyncio.create_task(bench.look())  # samples 1 s before the end
+        await asyncio.sleep(0)
+        bench.freezer.tick(timedelta(seconds=3))
+    await waiting
+    assert bench.cells.stopped("bank")
+    await bench.look()
+    assert not bench.cells.stopped("bank")
+
+
+async def test_an_unreadable_bus_uses_a_recent_poll_for_the_end(bench: Bench) -> None:
+    del bench.site.one.holding[SLOT1]
+    bench.cell(3.7)
+    await bench.look()
+    assert bench.cells.status("bank").end == END
+
+
+async def test_a_bus_read_replaces_an_older_poll(bench: Bench) -> None:
+    """The poll still shows a window that is gone from the inverter by now."""
+    bench.site.one.set_holding(SLOT1, NIGHT)
+    bench.cell(3.7)
+    await bench.looks(3, 3.7)
+    assert bench.state == "watching" and bench.site.writes() == []
+
+
+async def test_fallback_goes_to_zero_and_back_with_the_stop(bench: Bench) -> None:
+    site = bench.site
+    hass, entry = bench.c.hass, bench.c.entry
+    hass.config_entries.async_update_entry(entry, options={**entry.options, "fallback": {
+        "window_start": "11:00", "window_end": "14:00", "currents": {"inv1": 20}}})
+    await site.lose_addon()
+    assert site.one.holding[CURRENT] == 200 and "inv1" in bench.c.writes.verified_fallback
+    bench.cell(3.7)
+    await bench.look()
+    assert bench.state == "stopped" and bench.c.writes.verified_fallback == {}
+    await bench.c.fallback.async_evaluate(datetime.now(UTC))
+    assert site.one.holding[CURRENT] == 0 and "inv1" in bench.c.writes.verified_fallback
+    bench.cell(3.3)
+    await bench.at(END)
+    assert bench.c.writes.verified_fallback == {}
+    await bench.c.fallback.async_evaluate(datetime.now(UTC))
+    assert site.one.holding[CURRENT] == 200
+
+
 # --- restarts and the record -----------------------------------------------------------
 
 
@@ -364,6 +419,10 @@ FILES = {
     "absurd time": json.dumps({"version": 1, "minor_version": 1, "key": "k", "data": {
         "summaries": [], "stops": {"bank": {
             "reason": "cell_high", "at": "0001-01-01T00:00:00+00:00", "pack_id": "pack_a",
+            "volts": 3.7, "end": None, "known": False}}}}),
+    "future time": json.dumps({"version": 1, "minor_version": 1, "key": "k", "data": {
+        "summaries": [], "stops": {"bank": {
+            "reason": "cell_high", "at": "2090-01-01T00:00:00+00:00", "pack_id": "pack_a",
             "volts": 3.7, "end": None, "known": False}}}}),
     "end too late": json.dumps({"version": 1, "minor_version": 1, "key": "k", "data": {
         "summaries": [], "stops": {"bank": {
@@ -482,6 +541,43 @@ async def test_a_bad_save_never_prevents_the_cut(
         await bench.look()
     assert "cell_stop_not_saved" not in bench.issues()
     assert set((await bench.saved())["stops"]) == {"bank"} and SECRET not in caplog.text
+
+
+async def test_a_save_that_reads_back_differently_is_not_saved(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = bench.cells.store
+    assert await store.async_save({"stops": {}, "summaries": []})
+    write = Store.async_save
+
+    async def lossy(self: Any, data: Any) -> None:
+        await write(self, {**data, "stops": {}} if self.key == store.key else data)
+
+    monkeypatch.setattr(Store, "async_save", lossy)
+    bench.cell(3.7)
+    await bench.looks(27)
+    assert "cell_stop_not_saved" in bench.issues()
+
+
+async def test_a_stop_that_ended_while_down_is_gone_before_the_first_look(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bench.cell(3.7)
+    await bench.look()
+    bench.freezer.move_to(END + timedelta(minutes=30))
+    bench.cell(3.3)
+    await bench.saved()
+    monkeypatch.setattr(CellSafety, "_look", AsyncMock())
+    await bench.restart()
+    assert bench.cells.stops == {} and bench.site.notices == []
+
+
+async def test_a_closed_gate_judges_and_reads_nothing(bench: Bench) -> None:
+    bench.c.ownership.verified = False
+    bench.cell(3.7)
+    await bench.looks(3)
+    assert bench.cells.stops == {} and bench.cells._pending == {}
+    assert bench.state == "unavailable" and bench.site.one.traffic == []
 
 
 async def test_the_save_comes_before_the_cut(
