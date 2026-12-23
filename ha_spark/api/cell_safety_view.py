@@ -17,7 +17,6 @@ _UNAVAILABLE = {
 _MODE_WORDS = {
     "observe": "Observe",
     "protect": "Protect",
-    "optimise": "Optimise",
 }
 
 
@@ -64,6 +63,9 @@ def cell_safety_sentence(
     if bank.state == "stopping":
         until = _until(bank, household_time_zone)
         return f"Stopping the charge {until}: {cause}."
+    if mode == "optimise" and not manual_session:
+        # The integration cuts in settled Optimise, so this one is changing mode.
+        return f"Not cut while the mode changes: {cause}."
     where = "Temporary manual control" if manual_session else _MODE_WORDS.get(mode or "")
     if where is None:
         return f"Not cut: {cause}."
@@ -71,6 +73,10 @@ def cell_safety_sentence(
 
 
 def _until(bank: BankCellSafety, household_time_zone: str) -> str:
+    unconfirmed = "until ha-spark can confirm that this charge window is over"
     if bank.end is None:
-        return "until ha-spark can confirm that this charge window is over"
-    return f"until {bank.end.astimezone(load_timezone(household_time_zone)):%H:%M}"
+        return unconfirmed
+    try:
+        return f"until {bank.end.astimezone(load_timezone(household_time_zone)):%H:%M}"
+    except (OverflowError, ValueError):  # year 1 or 9999, outside what a datetime holds
+        return unconfirmed

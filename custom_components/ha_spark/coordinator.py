@@ -387,13 +387,17 @@ class SparkCoordinator(CommandDispatch, ExportSupervisor, DataUpdateCoordinator[
         """The v10 cell safety block (#996 D8): fixed codes, times and checked numbers.
 
         One entry for every bank in the pack mapping and every bank with a stop, so a
-        stop whose mapping is gone is still told. An empty block (no bank) is omitted
-        by the caller; a failure here drops the block, never the heartbeat.
+        stop whose mapping is gone is still told. An invalid mapping names no banks, so
+        every bank says why it has no check. Only banks in the topology are sent: the
+        add-on refuses the whole block for one it doesn't know. An empty block (no bank)
+        is omitted by the caller; a failure here drops the block, never the heartbeat.
         """
+        topology = validate_topology(self.entry.options.get("topology"))
+        known = {b.id for b in topology.banks} if isinstance(topology, Topology) else set()
         mapping = self.packs.mapping
-        bank_ids = {b.bank_id for b in mapping.banks} if mapping is not None else set()
+        mapped = {b.bank_id for b in mapping.banks} if mapping is not None else known
         block: dict[str, object] = {}
-        for bank_id in sorted(bank_ids | set(self.cells.stops)):
+        for bank_id in sorted((mapped | set(self.cells.stops)) & known):
             status = self.cells.status(bank_id)
             block[bank_id] = {
                 "state": status.state,

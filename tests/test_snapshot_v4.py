@@ -236,14 +236,15 @@ def test_stop_entries_must_be_consistent(cell_facts, changes):
     ("cell_high", "pack_a", 3.651), ("pack_lost", "pack_a", 3.45),
     ("no_reading", "pack_a", None), ("record_lost", None, None),
 ])
+@pytest.mark.parametrize("end", ["2026-10-24T14:05:00+00:00", None])
 @pytest.mark.parametrize("state", ["stopped", "not_cut", "stopping"])
 def test_every_stop_state_accepts_only_its_own_shape(
-    cell_facts, state, reason, pack_id, cell_v,
+    cell_facts, state, reason, pack_id, cell_v, end,
 ):
     raw, topology = cell_facts
     raw["cell_safety"]["bank"] = {
         "state": state, "reason": reason, "since": "2026-10-24T11:59:00+00:00",
-        "end": "2026-10-24T14:05:00+00:00", "pack_id": pack_id, "cell_v": cell_v,
+        "end": end, "pack_id": pack_id, "cell_v": cell_v,
     }
     parsed = parse_snapshot_v4(raw, topology)
     assert parsed.cell_safety_reason is None

@@ -102,6 +102,12 @@ def test_not_cut_names_the_mode_or_temporary_manual_control():
     assert cell_safety_sentence(bank, TOKYO, "protect", True) == (
         f"Not cut in Temporary manual control: {cause('cell_high')}."
     )
+    assert cell_safety_sentence(bank, TOKYO, "optimise", True) == (
+        f"Not cut in Temporary manual control: {cause('cell_high')}."
+    )
+    assert cell_safety_sentence(bank, TOKYO, "optimise", False) == (
+        f"Not cut while the mode changes: {cause('cell_high')}."
+    )
     assert cell_safety_sentence(bank, TOKYO, None, False) == (
         f"Not cut: {cause('cell_high')}."
     )
@@ -140,6 +146,15 @@ def test_household_time_zone_converts_the_end_time():
     })
     assert cell_safety_sentence(london_summer, "Europe/London", "protect", False).startswith(
         "Charging stopped until 05:35:"
+    )
+
+
+@pytest.mark.parametrize(("end", "zone"), [
+    ("9999-12-31T23:59:59+00:00", TOKYO), ("0001-01-01T00:00:00+00:00", "America/New_York"),
+])
+def test_an_end_no_clock_can_show_never_raises(end, zone):
+    assert cell_safety_sentence(stopped(end=end), zone, "optimise", False).startswith(
+        "Charging stopped until ha-spark can confirm that this charge window is over:"
     )
 
 
@@ -273,3 +288,20 @@ def test_cell_safety_is_shown_only_while_connected(age_s, skew, shown):
     link = IntegrationLink(snapshot(), NOW - timedelta(seconds=age_s), skew,
                            v4=parse_snapshot_v4(raw, topology))
     assert (link_view(link, NOW)["cell_safety"] is not None) is shown
+
+
+@pytest.mark.parametrize(("mode", "manual", "where"), [
+    ("protect", False, "Protect"), ("protect", True, "Temporary manual control"),
+])
+def test_the_mode_and_the_manual_session_reach_the_sentence(mode, manual, where):
+    raw, topology = facts()
+    raw["authority"]["mode"] = mode
+    raw["cell_safety"][BANK]["state"] = "not_cut"
+    if manual:
+        original = json.loads((FIXTURES / "site_snapshot_v4_max.json").read_text())
+        raw["authority"]["manual_session"] = original["authority"]["manual_session"]
+        assert raw["authority"]["manual_session"] is not None
+    parsed = parse_snapshot_v4(raw, topology)
+    view = link_view(IntegrationLink(snapshot(), NOW, False, v4=parsed), NOW)
+    assert view["cell_safety"][BANK]["sentence"].startswith(  # type: ignore[index]
+        f"Not cut in {where}:")

@@ -389,6 +389,19 @@ def test_the_cell_proof_by_state(pack_bank, state, reason, expected):
     assert cells_watched({"bank": cell_block(state, reason)}, {"bank": block}) is expected
 
 
+@pytest.mark.parametrize("order", [("bank", "second"), ("second", "bank")])
+@pytest.mark.parametrize("good", [("watching", None), ("unavailable", "no_cell_voltages")])
+def test_the_cell_proof_needs_every_bank(pack_bank, order, good):
+    block, _ = pack_bank
+    telemetry = {bank_id: block for bank_id in order}
+    first, last = order
+    passing, stop = cell_block(*good), cell_block("stopped", "cell_high")
+    assert cells_watched({first: passing, last: passing}, telemetry)
+    assert not cells_watched({first: passing, last: stop}, telemetry)
+    assert not cells_watched({first: stop, last: passing}, telemetry)
+    assert not cells_watched({first: passing}, telemetry)
+
+
 def test_the_cell_proof_fails_closed(pack_bank):
     """No block, an empty one, or one missing the sample's bank is never a proof."""
     block, _ = pack_bank

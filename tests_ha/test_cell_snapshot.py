@@ -110,6 +110,28 @@ async def test_a_bank_with_a_stop_whose_mapping_is_gone_is_still_sent(
     assert "pack_telemetry" not in snapshot
 
 
+async def test_a_stop_on_a_bank_outside_the_topology_is_not_sent(bench: Bench) -> None:
+    """The add-on refuses the whole block for a bank it doesn't know (#1060 review)."""
+    bench.cell(3.7)
+    await bench.look()
+    bench.cells.stops["gone"] = bench.cells.stops["bank"]
+    block = ownership_snapshot(bench.c, 10)["cell_safety"]
+    assert set(block) == {"bank"} and block["bank"]["state"] == "stopped"
+
+
+async def test_an_invalid_mapping_says_so_for_every_bank(bench: Bench) -> None:
+    await bench.start({"banks": "not a list"})
+    assert bench.c.packs.mapping is None
+    assert ownership_snapshot(bench.c, 10)["cell_safety"] == {"bank": {
+        "state": "unavailable", "reason": "mapping_invalid", "since": None, "end": None,
+        "pack_id": None, "cell_v": None}}
+
+
+async def test_a_site_without_packs_sends_no_block(bench: Bench) -> None:
+    await bench.start(None)
+    assert "cell_safety" not in ownership_snapshot(bench.c, 10)
+
+
 async def test_a_failing_status_drops_only_the_block(
     bench: Bench, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
