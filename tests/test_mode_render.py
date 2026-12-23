@@ -700,12 +700,15 @@ def test_disabled_controls_cannot_send_during_a_request(mode_page, preview_origi
 
 
 @pytest.mark.parametrize("preview_origin", ["mode-export"], indirect=True)
-@pytest.mark.parametrize("mode", ["observe", "protect", "authority_unknown"])
-def test_export_form_shows_only_in_optimise(mode_page, preview_origin, mode):
+@pytest.mark.parametrize("change", [
+    {"mode": "observe"}, {"mode": "protect"}, {"mode": "authority_unknown"},
+    {"suspended": "configuration_repair"},
+], ids=["observe", "protect", "unknown", "repair"])
+def test_export_form_shows_only_in_optimise(mode_page, preview_origin, change):
     scenario, origin = preview_origin
     view = fixture_payload(scenario, "mode")
     assert view["mode"] == "optimise" and view["planned_export"]
-    view["mode"] = mode
+    view.update(change)
     mode_page.route("**/api/mode", lambda route: route.fulfill(json=view))
     main = open_mode(mode_page, origin)
     pw.expect(main.get_by_role("heading", name="Planned export", exact=True)).to_be_visible()
@@ -713,9 +716,10 @@ def test_export_form_shows_only_in_optimise(mode_page, preview_origin, mode):
     pw.expect(main.get_by_role("button", name="Arm supervised export")).to_have_count(0)
 
 
-@pytest.mark.parametrize("preview_origin", ["mode-manual", "mode-manual-ready"], indirect=True)
-def test_no_mode_is_in_force_during_manual_control(mode_page, preview_origin):
+@pytest.mark.parametrize(
+    "preview_origin", ["base", "mode-manual", "mode-manual-ready", "mode-unknown"], indirect=True)
+def test_in_force_names_only_the_mode_in_force(mode_page, preview_origin):
     scenario, origin = preview_origin
     main = open_mode(mode_page, origin)
-    manual = scenario == "mode-manual"
-    pw.expect(main.locator(".mode-in-force")).to_have_count(0 if manual else 1)
+    expected = {"base": ["Observe In force"], "mode-manual-ready": ["Optimise In force"]}
+    pw.expect(main.locator("h3:has(.mode-in-force)")).to_have_text(expected.get(scenario, []))
