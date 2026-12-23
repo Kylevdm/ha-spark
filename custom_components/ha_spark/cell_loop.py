@@ -319,6 +319,11 @@ class CellSafety:
             # The last sample's time, not the clock: a stop whose end falls between the two
             # waits for the next look, whose own sample then judges a new window.
             now, gate = self._sampled_at, owned(c)
+            # Taken before anything awaits: a trigger judged from here on belongs to the next
+            # look, whose time decides whether an old stop is over.
+            pending: dict[str, list[Trigger]] = {}
+            if gate:
+                pending, self._pending = self._pending, {}
             if gate and self._lost:
                 self._lost = False
                 lost = Stop(Trigger("record_lost", now, None, None), None)
@@ -328,8 +333,7 @@ class CellSafety:
                 with self._isolated():
                     await self._follow(bank_id, now, gate)
             # A trigger waits for the gate, and outlives an exception.
-            for bank_id in tuple(self._pending) if gate else ():
-                triggers = self._pending.pop(bank_id)
+            for bank_id, triggers in pending.items():
                 if bank_id in self.stops:
                     continue
                 taken = False

@@ -316,6 +316,88 @@ async def test_one_banks_exception_skips_nothing_and_keeps_its_trigger(
     assert SECRET not in caplog.text
 
 
+@two_banks
+async def test_a_trigger_judged_while_a_look_reads_the_bus_belongs_to_the_next_look(
+    twin: Bench,
+) -> None:
+    """The first look is 2 s before the end of bank's stop, the second one 3 s after it."""
+    twin.cell(3.7)
+    await twin.look()
+    assert set(twin.cells.stops) == {"bank"}
+    twin.site.one.set_holding(SLOT1, [11, 0, 18, 0, 0, 0, 0, 0])
+    read, reading, ready = twin.cells._blocks, asyncio.Event(), asyncio.Event()
+
+    async def slow(bank_id: str, now: datetime) -> Any:
+        if bank_id == "bank2":
+            reading.set()
+            await ready.wait()
+        return await read(bank_id, now)
+
+    twin.cells._blocks = slow  # type: ignore[method-assign]
+    twin.freezer.move_to(END - timedelta(seconds=7))
+    twin.cell(3.7)
+    twin.cells.stops["bank2"] = Stop(Trigger("cell_high", datetime.now(UTC), "pack_b", 3.8), None)
+    first = asyncio.create_task(twin.look())
+    await reading.wait()
+    twin.freezer.move_to(END + timedelta(seconds=3))
+    twin.cell(3.7)
+    second = asyncio.create_task(twin.look(0))
+    for _ in range(3):
+        await asyncio.sleep(0)
+    ready.set()
+    await first
+    await second
+    assert twin.cells.status("bank").end == datetime(2026, 11, 2, 18, 5, tzinfo=UTC)
+
+
+async def test_a_trigger_put_back_keeps_the_newer_ones(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    newer = Trigger("cell_high", datetime.now(UTC), "pack_a", 3.9)
+
+    async def broken(bank_id: str, *args: Any) -> bool:
+        bench.cells._keep(bank_id, [newer])
+        raise RuntimeError(SECRET)
+
+    monkeypatch.setattr(bench.cells, "_start", broken)
+    bench.cell(3.7)
+    await bench.look()
+    assert [t.volts for t in bench.cells._pending["bank"]] == [3.7, 3.9]
+    bench.cells._keep("bank", [newer] * 720 + bench.cells._pending["bank"])
+    assert len(bench.cells._pending["bank"]) == 720
+    assert [t.volts for t in bench.cells._pending["bank"][-2:]] == [3.7, 3.9]
+
+
+async def test_a_cut_that_raises_leaves_no_old_result(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bench.site.one.set_input(33132, frame(permission=0))
+    bench.cell(3.7)
+    await bench.look()
+    assert bench.state == "stopped"
+
+    async def broken(bank_id: str) -> Any:
+        raise RuntimeError(SECRET)
+
+    monkeypatch.setattr(bench.c.writes, "async_cell_cut_locked", broken)
+    await bench.look()
+    assert bench.state == "stopping"
+
+
+async def test_fallback_is_forgotten_only_when_a_stop_begins_or_ends(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    forgotten: list[str] = []
+    monkeypatch.setattr(bench.c.fallback, "forget_verified", forgotten.append)
+    bench.cell(3.7)
+    await bench.looks(5)
+    assert forgotten == ["bank"]
+    bench.cell(3.3)
+    await bench.at(END)
+    await bench.looks(3)
+    assert forgotten == ["bank", "bank"]
+
+
 async def test_a_bus_read_that_raises_reads_as_unreadable(
     bench: Bench, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -867,6 +949,13 @@ async def test_a_stop_that_ended_while_down_in_protect_says_0_a(bench: Bench) ->
     await bench.restart()
     assert bench.site.notices == []  # no poll yet
     await bench.poll()
+    bench.cells.stops["bank"] = Stop(
+        Trigger("cell_high", datetime.now(UTC), "pack_a", 3.7), END + timedelta(days=1), True)
+    bench.cells._told.add("bank")
+    bench.cells._tell(datetime.now(UTC))  # a new stop: nothing to say about the old one
+    assert bench.site.notices == [] and bench.cells._ended_down == set()
+    del bench.cells.stops["bank"]
+    bench.cells._ended_down = {"bank"}
     await bench.looks(2, 3.3)
     assert len(bench.site.notices) == 1 and "is at 0 A now" in bench.site.notices[0]
 
