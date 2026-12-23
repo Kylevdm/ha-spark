@@ -83,9 +83,11 @@ The MCP SDK v2 maintenance release (#642) is not an rc1 prerequisite.
 | `0.47.0` (shipped 2026-12-03) | Read-only API: per-client tokens, snapshot reads and Tailscale transport docs (#635) |
 | `0.48.0` (shipped 2026-12-07) | UI information: what it is doing, why and what it saved (#833) |
 | `0.49.0` (shipped 2026-12-11) | Settings and manual control (#880) |
-| `0.50.0` | Actuation hardening: fixes to holds, the supply guard, native export and native writes |
-| `0.51.0` | Pack telemetry from bms-flux (#779) |
-| `0.52.0` | Weekly balancing charge (#905) |
+| `0.50.0` (shipped 2026-12-13) | Actuation hardening: fixes to holds, the supply guard, native export and native writes |
+| `0.51.0` (shipped 2026-12-14) | Pack telemetry from bms-flux (#779) |
+| `0.52.0` (shipped 2026-12-23) | Weekly balancing charge (#905) and the cell safety check (#959) |
+| `0.52.1` | Overnight charge from the window start (#1006) and the dispatch hold gap (#1029) |
+| `0.53.0` and later | Removal of the add-on-owned control path (#1043) |
 
 Chat (Ollama and offline, default `read`, gated replan requests, #621) ships
 in `1.1.0`, after `1.0.0`.
