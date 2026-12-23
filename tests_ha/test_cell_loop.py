@@ -18,6 +18,7 @@ from homeassistant.helpers.storage import Store
 
 from custom_components.ha_spark import cell_loop, owner_services
 from custom_components.ha_spark.cell_loop import CellSafety
+from custom_components.ha_spark.cell_safety import Stop, Trigger
 from custom_components.ha_spark.cell_store import CellStore
 from custom_components.ha_spark.const import DOMAIN
 from custom_components.ha_spark.pack_options import BankPacks
@@ -832,8 +833,22 @@ async def test_nothing_is_saved_or_looked_at_after_the_stop_of_a_session(bench: 
     await waiting
     assert bench.cells._save_task is None and (await bench.saved())["stops"] == {}
     traffic = len(bench.site.one.traffic)
+    bench.cells._pending.clear()
     await bench.looks(2, 3.7)
-    assert len(bench.site.one.traffic) == traffic
+    assert len(bench.site.one.traffic) == traffic and bench.cells._pending == {}
+
+
+async def test_a_provisional_end_is_kept_but_never_shown(bench: Bench) -> None:
+    """One inverter of the bank reads, the other doesn't: its end is only the earliest."""
+    bench.cells.stops["bank"] = Stop(
+        Trigger("cell_high", datetime.now(UTC), "pack_a", 3.7), END, known=False)
+    status = bench.cells.status("bank")
+    assert status.end is None and "until it can confirm" in bench.cells.until("bank")
+
+
+async def test_watching_is_never_shown_before_the_first_look(bench: Bench) -> None:
+    bench.cells.ready = False
+    assert bench.state == "unavailable"
 
 
 async def test_unloading_the_entry_stops_the_check(bench: Bench) -> None:
