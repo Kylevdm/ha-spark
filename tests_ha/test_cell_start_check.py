@@ -36,6 +36,7 @@ from tests_ha.test_cell_charge_path import (
     manual,
     outcomes,
     site,
+    two_banks,
     window,
 )
 from tests_ha.test_native_dated_charge import dated, records
@@ -581,6 +582,46 @@ async def test_a_move_from_optimise_completes_when_the_zero_write_fails(
     assert ["was left Off" in notice for notice in site.notices] == [False, True] * stopped
     if stopped:
         assert "did not write the fallback charging schedule: inv1: " in site.notices[0]
+
+
+@two_banks
+@pytest.mark.parametrize("requested", [False, True])
+async def test_one_failed_zero_does_not_hold_up_its_peers_move(
+    site: Site, requested: bool,
+) -> None:
+    for device in site.devices.values():
+        device.set_holding(CURRENT, [200])
+    if requested:
+        await site.apply(current(20), current(20, "inv2"))
+    await site.begin()
+    fault(site.one, CURRENT, times=99)
+    await site.request("observe")
+    assert mode(site) == ("observe", False)
+    assert "inv1: " in site.notices[0]
+
+
+@two_banks
+async def test_a_peer_with_no_stop_still_waits_for_its_own_failed_write(site: Site) -> None:
+    site.devices["inv2"].set_holding(CURRENT, [300])
+    await site.begin()
+    fault(site.devices["inv2"], CURRENT, times=99)
+    await site.request("observe")
+    assert site.verified() and mode(site) == ("optimise", True)
+
+
+async def test_any_other_failed_schedule_write_still_waits(site: Site) -> None:
+    """No stop: the resident 30 A must become the schedule's 20 A, and that write fails."""
+    fault(site.one, CURRENT, times=99)
+    await site.request("observe")
+    assert mode(site) == ("optimise", True)
+
+
+async def test_a_failed_schedule_time_at_a_verified_zero_still_waits(site: Site) -> None:
+    site.one.set_holding(SLOT1, [1, 0, 2, 0, 0, 0, 0, 0])
+    await stop(site, "verified")
+    fault(site.one, SLOT1, times=99)
+    await site.request("observe")
+    assert site.verified() and mode(site) == ("optimise", True)
 
 
 async def test_a_move_to_protect_still_waits_for_a_failed_zero(site: Site) -> None:
