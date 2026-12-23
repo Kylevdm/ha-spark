@@ -654,6 +654,10 @@ FILES = {
         "summaries": [], "stops": {"bank": {
             "reason": "cell_high", "at": "2026-11-02T11:59:00+00:00", "pack_id": "pack_a",
             "volts": 3.7, "end": "2027-11-02T11:59:00+00:00", "known": True}}}}),
+    "stop without its pack": json.dumps({"version": 1, "minor_version": 1, "key": "k",
+                                         "data": {"summaries": [], "stops": {"bank": {
+            "reason": "cell_high", "at": "2026-11-02T11:59:00+00:00", "pack_id": None,
+            "volts": 3.7, "end": None, "known": False}}}}),
 }
 
 

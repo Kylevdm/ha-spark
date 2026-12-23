@@ -94,6 +94,11 @@ def _stop(record: StoredStop, now: datetime) -> Stop:
     if (record.known and end is None
             or end is not None and not record.at < end <= record.at + _MAX_END):
         raise ValueError("invalid_cell_store")
+    # The reason decides whether a pack and a voltage belong to the stop, by the
+    # add-on's own rule; one that doesn't fit is a lost record like any other.
+    if ((record.pack_id is None) != (record.reason == "record_lost")
+            or (record.volts is None) != (record.reason in ("no_reading", "record_lost"))):
+        raise ValueError("invalid_cell_store")
     return Stop(Trigger(record.reason, _moment(record.at, now), record.pack_id, record.volts), end,
                 record.known)
 
