@@ -24,7 +24,7 @@ sed -i "s/^version: \"$o\"$/version: \"$new\"/" ha_spark_addon/config.yaml
 sed -i "s/\"version\": \"$o\"/\"version\": \"$new\"/" custom_components/ha_spark/manifest.json
 sed -i "s/== \"$o\"$/== \"$new\"/" tests/test_packaging.py
 sed -i "s/\"addon_release\": \"$o\"/\"addon_release\": \"$new\"/" tests_ha/test_versions.py
-grep -rlZ "\"release_version\": \"$o\"" tests/fixtures/contract \
+grep -rlZ "\"release_version\": \"$o\"" tests \
     | xargs -0 -r sed -i "s/\"release_version\": \"$o\"/\"release_version\": \"$new\"/"
 
 left="$(grep -rn -F "\"$old\"" --exclude=CHANGELOG.md --exclude-dir=changelog.d \

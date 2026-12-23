@@ -178,7 +178,7 @@ def facts(version: int = 10):
 
 def snapshot(zone: str | None = "Asia/Tokyo") -> SiteSnapshot:
     raw = {
-        "api_version": 10, "release_version": "0.51.2",
+        "api_version": 10, "release_version": "0.52.0",
         "site_id": "6f1c2b3a-9d84-4e57-a1c0-2f3e4d5c6b7a", "sent_at": NOW.isoformat(),
     }
     if zone is not None:
