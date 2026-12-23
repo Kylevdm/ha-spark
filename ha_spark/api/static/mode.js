@@ -66,9 +66,9 @@ const FIXED_FAILURES = new Set([
     "[FAILED] fresh plan apply not verified", "[FAILED] fresh plan run failed",
 ]);
 
-const WAITS_ON_HOLD = "Waiting to release a battery hold: the last attempt didn't work. ha-spark tries"
-    + " again once the car stops charging or the dispatch ends. To try once now, request Observe again."
-    + " The battery can then feed the car.";
+const WAITS_ON_HOLD = "Waiting to release a battery hold: the last attempt didn't work. ha-spark"
+    + " keeps trying, but only once the car has stopped charging or the dispatch has ended. To try once"
+    + " now, request Observe again. The battery can then feed the car.";
 
 export function modeDeck(view, dates) {
     const mode = modeWord(view.mode);
