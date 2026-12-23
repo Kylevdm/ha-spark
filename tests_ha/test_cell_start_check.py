@@ -37,6 +37,7 @@ from tests_ha.test_cell_charge_path import (
     outcomes,
     site,
     two_banks,
+    two_connections,
     window,
 )
 from tests_ha.test_native_dated_charge import dated, records
@@ -607,6 +608,16 @@ async def test_a_peer_with_no_stop_still_waits_for_its_own_failed_write(site: Si
     fault(site.devices["inv2"], CURRENT, times=99)
     await site.request("observe")
     assert site.verified() and mode(site) == ("optimise", True)
+
+
+@two_connections
+async def test_a_failed_zero_excuses_nothing_on_another_connection(site: Site) -> None:
+    site.devices["inv2"].set_holding(CURRENT, [300])
+    await site.begin()
+    for device in site.devices.values():
+        fault(device, CURRENT, times=99)
+    await site.request("observe")
+    assert not site.verified() and mode(site) == ("optimise", True)
 
 
 async def test_any_other_failed_schedule_write_still_waits(site: Site) -> None:
