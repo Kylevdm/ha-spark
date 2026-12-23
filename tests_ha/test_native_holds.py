@@ -15,6 +15,7 @@ from custom_components.ha_spark.coordinator import SparkCoordinator
 from custom_components.ha_spark.native_hold import hold_device
 from custom_components.ha_spark.transitions import Preconditions, TransitionRequest
 from tests_ha.fake_solis import FakeSolisDevice, WriteFault
+from tests_ha.guard_open import wait_guard_open
 from tests_ha.test_native_device import native_entry
 
 
@@ -251,6 +252,7 @@ async def test_confirmed_hold_survives_real_reload_and_stale_ev(
     entry = c.entry
     native_transport.traffic.clear()
     assert await c.hass.config_entries.async_reload(entry.entry_id)
+    await wait_guard_open(c.hass, entry)
     await c.hass.async_block_till_done()
     restored: SparkCoordinator = entry.runtime_data
     restored.hass.states.async_set("sensor.ev", "unavailable")

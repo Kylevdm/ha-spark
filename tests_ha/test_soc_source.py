@@ -25,6 +25,7 @@ from custom_components.ha_spark.pack_options import BankPacks
 from custom_components.ha_spark.soc_trust import BankTrust
 from custom_components.ha_spark.solis_frames import Reading
 from tests_ha.fake_solis import FakeSolisDevice
+from tests_ha.guard_open import wait_guard_open
 from tests_ha.test_modbus_fence import install
 from tests_ha.test_modbus_fence import modbus as modbus_fixture
 from tests_ha.test_native_dated_charge import dated
@@ -90,6 +91,7 @@ async def site(
     mapping: BankPacks | None = options.get("mapping", BANK)
     if mapping is not None:
         await set_mapping(hass, entry, mapping)
+    await wait_guard_open(hass, entry)
     c: SparkCoordinator = entry.runtime_data
     settled(c.native)
     c.control.ready = c.control.startup_complete = True

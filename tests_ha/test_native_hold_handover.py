@@ -14,6 +14,7 @@ from custom_components.ha_spark.coordinator import SparkCoordinator
 from custom_components.ha_spark.native_hold import hold_device
 from custom_components.ha_spark.solis_frames import Reading
 from tests_ha.fake_solis import FakeSolisDevice, WriteFault
+from tests_ha.guard_open import wait_guard_open
 from tests_ha.test_native_dated_charge import dated, records
 from tests_ha.test_native_export import NOW, allow_export, apply_command, export_clock
 from tests_ha.test_native_write import hass_config_dir, hass_storage, writer
@@ -297,6 +298,7 @@ async def test_a_restart_forgets_the_handover_and_the_first_tick_turns_off(
     assert await hand_over(writer, native_transport) == "applied"
     entry = writer.entry
     assert await writer.hass.config_entries.async_reload(entry.entry_id)
+    await wait_guard_open(writer.hass, entry)
     await writer.hass.async_block_till_done()
     c: SparkCoordinator = entry.runtime_data
     assert c.writes.handovers == {}

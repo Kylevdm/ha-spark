@@ -18,6 +18,7 @@ from custom_components.ha_spark.coordinator import SparkCoordinator
 from custom_components.ha_spark.solis_frames import Reading
 from custom_components.ha_spark.transitions import TransitionRequest
 from tests_ha.fake_solis import FakeSolisDevice, WriteFault
+from tests_ha.guard_open import wait_guard_open
 from tests_ha.test_native_export import (  # noqa: F401 - hass fixtures
     allow_export,
     apply_command,
@@ -286,6 +287,7 @@ async def test_a_fallback_entry_ends_supervision_so_a_re_offer_is_not_supervised
 async def restart(c: SparkCoordinator) -> SparkCoordinator:
     entry = c.entry
     assert await c.hass.config_entries.async_reload(entry.entry_id)
+    await wait_guard_open(c.hass, entry)
     await c.hass.async_block_till_done()
     restored: SparkCoordinator = entry.runtime_data
     return restored
