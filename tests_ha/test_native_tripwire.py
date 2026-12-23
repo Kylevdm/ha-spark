@@ -20,6 +20,7 @@ from custom_components.ha_spark.native_tripwire import (
     step,
 )
 from tests_ha.fake_solis import FakeSolisDevice, WriteFault
+from tests_ha.guard_open import wait_guard_open
 from tests_ha.test_native_export import (  # noqa: F401 - hass fixtures
     allow_export,
     apply_command,
@@ -409,6 +410,7 @@ async def test_a_trip_decided_before_a_reload_latches_before_the_store_closes(
     finally:
         writer.control.lock.release()
     assert await reload
+    await wait_guard_open(hass, entry)
     await hass.async_block_till_done()
     restored: SparkCoordinator = entry.runtime_data
     assert restored is not writer and writer.authority.closed
