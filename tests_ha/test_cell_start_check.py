@@ -529,7 +529,7 @@ async def test_a_move_to_observe_leaves_an_unproven_inverter_off(
     assert holds(site) == () and c.writes.handovers == {} and c.writes.off_owed == set()
     assert len(site.notices) == 1
     assert "inv1 was left Off" in site.notices[0]
-    assert "once this charge window has ended" in site.notices[0]
+    assert "You can turn it on after that" in site.notices[0]
     assert (await power(site, True)).reason == "limits"
     await site.end()
     assert (await power(site, True)).outcome == "applied"

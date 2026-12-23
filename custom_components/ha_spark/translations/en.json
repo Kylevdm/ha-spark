@@ -108,6 +108,10 @@
       "title": "Protection hold not taken back",
       "description": "A dispatch hold handed the inverter power switch to a daytime charge window and could not turn it off again. Until it does, the battery may feed the car once the window ends. ha-spark retries every 30 seconds, and this repair clears itself once the switch reads off. To stop it now, turn the inverter power switch off."
     },
+    "cell_stop_not_saved": {"title": "Cell safety stop not saved", "description": "ha-spark could not save its record of a cell safety stop for 2 minutes. The stop is in force, but a restart of Home Assistant could lose it. ha-spark keeps trying. Check that Home Assistant has free disk space. This repair clears itself at the next good save."},
+    "cell_stop_not_cut": {"title": "Inverter {inverter} may still be charging", "description": "The cell safety check found a reason to stop this battery's charge, but ha-spark makes no cut outside Optimise, so it isn't trying to. To stop the charge, set the inverter's charge current to 0 A. This repair clears itself at 0 A or when the stop ends."},
+    "cell_stop_not_zero": {"title": "Charge not stopped on inverter {inverter}", "description": "The cell safety check stopped this battery's charge, but inverter {inverter} has not been confirmed at 0 A for 2 minutes. ha-spark is still trying every 5 seconds. To stop the charge now, turn off charging at the inverter. This repair clears itself at a confirmed 0 A or when the stop ends."},
+    "cell_still_high": {"title": "Battery cell still high in pack {pack}", "description": "A cell in pack {pack} was still at {volts} V while ha-spark wasn't charging this battery. Something else may be charging it, such as solar or the inverter's own settings. This repair clears itself once every pack's highest cell has been below 3.45 V for 5 minutes."},
     "dated_clear_failed": {
       "title": "Daytime charge window not cleared",
       "description": "A daytime charge window in the inverter's second time slot could not be cleared and confirmed zero. Until it is, the inverter may charge from the grid every day at that time. ha-spark retries the clear every 30 seconds outside Observe, and this repair clears itself once the slot reads zero. To stop it now, clear the second charge slot on the inverter."
@@ -241,6 +245,7 @@
           "unknown": "unknown"
         }
       },
+      "cell_safety": {"name": "Cell safety check", "state": {"stopped": "Stopped", "not_cut": "Not cut", "stopping": "Stopping", "unavailable": "No check", "watching": "Watching"}},
       "native_bank_soc_trust": {
         "name": "SoC trust",
         "state": {"trusted": "Trusted", "untrusted": "Untrusted", "recovering": "Recovering"}

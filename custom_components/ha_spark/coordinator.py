@@ -28,6 +28,7 @@ from . import flexibility_events, native_handover, notify_target, wire
 from .authority import AuthorityStore
 from .authority_control import AuthorityControl
 from .authority_store import EventIdentity
+from .cell_loop import CellSafety
 from .channel import Outcome, PollResult, async_poll
 from .command_dispatch import CommandConsumer, CommandDispatch
 from .const import DOMAIN
@@ -125,6 +126,7 @@ class SparkCoordinator(CommandDispatch, ExportSupervisor, DataUpdateCoordinator[
         self.solcast: SolcastCoordinator | None = None
         self.guard: SupplyGuardLoop | None = None
         self.writes = NativeChargeBoundary(self)
+        self.cells = CellSafety(self)
         self.tripwire = ExportTripwire(self)
         self.holds = NativeHolds(self)
         self.fallback = NativeFallback(self)
