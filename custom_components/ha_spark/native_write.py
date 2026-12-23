@@ -383,14 +383,17 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
             CHARGE_CURRENT_REG, 30, device_id=inverter.gateway_unit_id)
         words = read.registers
         if (read.error is not None or len(words) != 30 or not valid_words(words)
-                or words[0] > MAX_CURRENT_TENTHS or connection_epoch != transport.connection_epoch):
+                or connection_epoch != transport.connection_epoch):
+            return None
+        # Before the checks below: a current beside a bad clock face still ends a 0 A proof.
+        self.current_read(inverter, words[0])
+        if words[0] > MAX_CURRENT_TENTHS:
             return None
         try:
             time(words[2], words[3])
             time(words[4], words[5])
         except ValueError:
             return None
-        self.current_read(inverter, words[0])
         return words, connection_epoch
 
     async def async_reverify_windows(self, epoch: int) -> None:

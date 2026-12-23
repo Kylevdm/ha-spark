@@ -348,12 +348,17 @@ class NativeFallback:
         if all(result.outcome in ("applied", "unchanged") for result in results):
             self._dismiss("skipped")
             return True
+        # In a cell stop this step writes 0 A, and Observe doesn't wait for one that fails: the
+        # release then leaves a held switch Off (#959 D5).
+        writes = self.coordinator.writes
         if target != "observe" or not all(
-                result.outcome in ("applied", "unchanged", "refused") for result in results):
+                result.outcome in ("applied", "unchanged", "refused")
+                or writes.start_refusal(inverter) is not None
+                for inverter, result in zip(native, results, strict=True)):
             return False
         self._skipped(", ".join(
-            f"{inverter.id}: {result.reason or 'refused'}"
+            f"{inverter.id}: {result.reason or result.outcome}"
             for inverter, result in zip(native, results, strict=True)
-            if result.outcome == "refused"))
+            if result.outcome not in ("applied", "unchanged")))
         return True
 

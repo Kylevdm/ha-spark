@@ -32,6 +32,7 @@ from tests_ha.test_cell_charge_path import (
     Site,
     block,
     current,
+    fault,
     manual,
     outcomes,
     site,
@@ -244,7 +245,7 @@ async def test_other_failed_releases_still_count(site: Site, case: str) -> None:
 
 @proofs
 async def test_a_dated_arm_needs_a_verified_zero_and_a_refusal_keeps_the_old_record(
-    site: Site, proof: str, allowed: bool,
+    site: Site, monkeypatch: pytest.MonkeyPatch, proof: str, allowed: bool,
 ) -> None:
     assert outcomes(await site.apply(current(30), dated())) == [
         ("unchanged", None, 30), ("applied", None, None)]
@@ -252,8 +253,17 @@ async def test_a_dated_arm_needs_a_verified_zero_and_a_refusal_keeps_the_old_rec
     face = block(site.one, SLOT2)
     assert face[:4] == [13, 0, 14, 0] and old[0][3] == "armed"
     await stop(site, proof)
+    saves: list[Any] = []
+    save = site.c.authority.async_save
+
+    async def recorded(state: Any) -> bool:
+        saves.append(state)
+        return await save(state)
+
+    monkeypatch.setattr(site.c.authority, "async_save", recorded)
     later = dated(NOW + timedelta(hours=3), NOW + timedelta(hours=4))
     result = (await site.apply(later)).intents[0]
+    assert bool(saves) is allowed  # a refusal here never touches the record
     if allowed:
         assert result.outcome == "applied"
         assert site.writes() == [("inv1", SLOT2, (15, 0, 16, 0, 0, 0, 0, 0))]
@@ -550,6 +560,35 @@ async def test_a_move_from_optimise_with_a_failing_cut_leaves_the_switch_off(sit
     assert site.writes() == [] and site.one.holding[POWER] == OFF
     # The other notice is the schedule that the missing permission refused.
     assert ["was left Off" in notice for notice in site.notices] == [False, True]
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+@pytest.mark.parametrize("kind", ["exception", "silent_noop"])
+async def test_a_move_from_optimise_completes_when_the_zero_write_fails(
+    site: Site, kind: str, stopped: bool,
+) -> None:
+    """Only a stop makes the starting schedule write a current that is already resident."""
+    site.one.set_holding(CURRENT, [200])
+    await hold(site, ended=False)
+    if stopped:
+        await site.begin()
+    fault(site.one, CURRENT, kind, times=99)
+    if stopped:
+        assert await site.cut() == {"inv1": "failed"}
+    await site.request("observe")
+    assert mode(site) == ("observe", False) and holds(site) == ()
+    assert site.one.holding[POWER] == (OFF if stopped else ON)
+    assert ["was left Off" in notice for notice in site.notices] == [False, True] * stopped
+    if stopped:
+        assert "did not write the fallback charging schedule: inv1: " in site.notices[0]
+
+
+async def test_a_move_to_protect_still_waits_for_a_failed_zero(site: Site) -> None:
+    site.one.set_holding(CURRENT, [200])
+    await site.begin()
+    fault(site.one, CURRENT, times=99)
+    await site.request("protect")
+    assert mode(site) == ("optimise", True)
 
 
 async def test_a_move_to_observe_does_not_wait_for_an_old_backoff(site: Site) -> None:
