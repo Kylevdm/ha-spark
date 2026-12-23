@@ -41,8 +41,8 @@ from ha_spark.energy.v2l import V2LSession, delivered_fraction, savings
 if TYPE_CHECKING:
     from ha_spark.energy.plan_run import PlanRun
 
-API_VERSION: Final = 9
-SUPPORTED_API_VERSIONS: Final = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9})
+API_VERSION: Final = 10
+SUPPORTED_API_VERSIONS: Final = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9, 10})
 
 
 class SiteSnapshot(BaseModel):

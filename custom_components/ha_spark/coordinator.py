@@ -383,6 +383,28 @@ class SparkCoordinator(CommandDispatch, ExportSupervisor, DataUpdateCoordinator[
             }
         return block
 
+    def _cell_safety_snapshot(self) -> dict[str, object]:
+        """The v10 cell safety block (#996 D8): fixed codes, times and checked numbers.
+
+        One entry for every bank in the pack mapping and every bank with a stop, so a
+        stop whose mapping is gone is still told. An empty block (no bank) is omitted
+        by the caller; a failure here drops the block, never the heartbeat.
+        """
+        mapping = self.packs.mapping
+        bank_ids = {b.bank_id for b in mapping.banks} if mapping is not None else set()
+        block: dict[str, object] = {}
+        for bank_id in sorted(bank_ids | set(self.cells.stops)):
+            status = self.cells.status(bank_id)
+            block[bank_id] = {
+                "state": status.state,
+                "reason": status.reason,
+                "since": status.since.isoformat() if status.since is not None else None,
+                "end": status.end.isoformat() if status.end is not None else None,
+                "pack_id": status.pack_id,
+                "cell_v": status.volts,
+            }
+        return block
+
     def _ownership_snapshot(self, snapshot: dict[str, object]) -> None:
         """Project local validation without granting hardware permission."""
         version = snapshot["api_version"]
@@ -462,6 +484,12 @@ class SparkCoordinator(CommandDispatch, ExportSupervisor, DataUpdateCoordinator[
                     snapshot["pack_telemetry"] = pack_telemetry
             except Exception:  # noqa: BLE001 - a display block never blocks the heartbeat
                 snapshot.pop("pack_telemetry", None)
+        if version >= 10:
+            try:
+                if cell_safety := self._cell_safety_snapshot():
+                    snapshot["cell_safety"] = cell_safety
+            except Exception:  # noqa: BLE001 - a display block never blocks the heartbeat
+                snapshot.pop("cell_safety", None)
         try:
             options = flexibility_events.stored(
                 self.entry.options.get(flexibility_events.OPTION_KEY))
@@ -472,7 +500,19 @@ class SparkCoordinator(CommandDispatch, ExportSupervisor, DataUpdateCoordinator[
             snapshot.pop("flexibility_events", None)
         if isinstance(topology, Topology):
             try:
-                snapshot["export"] = self._export_snapshot(state, topology)
+                entries = self._export_snapshot(state, topology)
+                snapshot["export"] = entries
+                if version >= 10:
+                    # #1040: the supervision's provenance, matched by its id. Below v10
+                    # it stays absent; an older add-on refuses unknown fields there.
+                    provenance = {str(row.id): row.provenance
+                                  for row in state.export_supervisions}
+                    for entry in entries:
+                        supervision = entry.get("supervision")
+                        if isinstance(supervision, dict):
+                            row_id = supervision.get("id")
+                            if isinstance(row_id, str) and row_id in provenance:
+                                supervision["provenance"] = provenance[row_id]
             except Exception:  # noqa: BLE001 - a bad export view never blocks the heartbeat
                 self.emitted_transitions = frozenset()
                 snapshot.pop("export", None)

@@ -757,9 +757,10 @@ def heartbeat_reply(site: SparkCoordinator, now: datetime, version: int) -> dict
 
 
 @pytest.mark.parametrize("site", [{"mapping": TWO_PACKS}], indirect=True)
-async def test_v9_pack_soc_and_v8_downgrade(
+async def test_v10_pack_soc_and_v8_downgrade(
     site: SparkCoordinator, freezer: FrozenDateTimeFactory, aioclient_mock: AiohttpClientMocker,
 ) -> None:
+    """A v8 add-on: the v10 features degrade, and an older peer gets neither block."""
     for minute in range(10):
         tick(site, freezer, minute, pack=50, other=52)
     oldest = tick(site, freezer, 10, inv=None, pack=50, other=52)
@@ -768,7 +769,7 @@ async def test_v9_pack_soc_and_v8_downgrade(
     site.hass.states.async_set(PACK.soc_entity, "51", {"unit_of_measurement": "%"})
 
     async def respond(_method: str, _url: Any, data: Any) -> AiohttpClientMockResponse:
-        if data["api_version"] == 9:
+        if data["api_version"] >= 9:
             return AiohttpClientMockResponse("post", YarlURL(URL), status=409,
                                             json=fixture("version_refusal_v8"))
         return AiohttpClientMockResponse("post", YarlURL(URL), json=heartbeat_reply(site, now, 8))
@@ -776,15 +777,16 @@ async def test_v9_pack_soc_and_v8_downgrade(
     aioclient_mock.clear_requests()
     aioclient_mock.post(URL, side_effect=respond)
     await site.async_refresh()
-    v9, v8 = [call[2] for call in aioclient_mock.mock_calls if call[0] == "POST"]
-    assert (v9["api_version"], v8["api_version"]) == (9, 8)
-    assert v9["banks"][0]["soc"] == {
+    v10, v8 = [call[2] for call in aioclient_mock.mock_calls if call[0] == "POST"]
+    assert (v10["api_version"], v8["api_version"]) == (10, 8)
+    assert v10["banks"][0]["soc"] == {
         "value": 51.75, "read_at": oldest.isoformat(), "trust": "trusted", "reason": "ok",
     }
-    assert v9["pack_telemetry"]["bank"]["source"] == "packs"
+    assert v10["pack_telemetry"]["bank"]["source"] == "packs"
+    assert v10["cell_safety"]["bank"]["state"] == "unavailable"
     assert v8["banks"][0]["soc"]["trust"] == "untrusted"
     assert v8["banks"][0]["soc"]["value"] is None
-    assert "pack_telemetry" not in v8
+    assert "pack_telemetry" not in v8 and "cell_safety" not in v8
     assert site.connected and site.counted_api_version == 8
 
 

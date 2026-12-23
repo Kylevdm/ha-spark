@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta, timezone
 import pytest
 from pydantic import ValidationError
 
-from ha_spark.api.snapshot_v4 import parse_snapshot_v4
+from ha_spark.api.snapshot_v4 import BankCellSafety, parse_snapshot_v4
 from ha_spark.config import Settings
 from ha_spark.energy import balancing
 from ha_spark.energy.balancing import (
@@ -15,6 +15,7 @@ from ha_spark.energy.balancing import (
     BalancingRecord,
     FullChargeEvaluator,
     balancing_due,
+    cells_watched,
     load_record,
     pack_sample_full,
     record_full,
@@ -266,39 +267,36 @@ def pack_bank():
     return block, topology
 
 
-@pytest.mark.parametrize("updates, limiting, expected", [
-    ({}, False, True),
-    ({"max_cell_v": 3.49}, False, False),
-    ({"max_cell_v": None}, False, False),
-    ({"current_a": None}, False, False),
-    ({"read_at": None}, False, False),
-    ({"read_at": START - 5 * MINUTE}, False, True),
-    ({"read_at": START - 5 * MINUTE - timedelta(seconds=1)}, False, False),
-    ({"read_at": START + MINUTE}, False, False),
-    ({"current_a": float("nan")}, False, False),
-    ({"max_cell_v": float("inf")}, False, False),
-    ({"current_a": "3"}, False, False),
-    ({"min_cell_v": 3.39}, True, False),
-    ({"min_cell_v": 3.40}, True, True),
-    ({"min_cell_v": None}, True, False),
-    ({"min_cell_v": float("inf")}, True, False),
-    ({"min_cell_v": float("inf")}, False, False),
-    pytest.param({"min_cell_v": 3.51}, False, False, id="contradictory-extrema"),
-    ({"min_cell_v": None}, False, True),
+@pytest.mark.parametrize("updates, expected", [
+    ({}, True),
+    ({"max_cell_v": 3.49}, False),
+    ({"max_cell_v": None}, False),
+    ({"current_a": None}, False),
+    ({"read_at": None}, False),
+    ({"read_at": START - 5 * MINUTE}, True),
+    ({"read_at": START - 5 * MINUTE - timedelta(seconds=1)}, False),
+    ({"read_at": START + MINUTE}, False),
+    ({"current_a": float("nan")}, False),
+    ({"max_cell_v": float("inf")}, False),
+    ({"current_a": "3"}, False),
+    ({"min_cell_v": float("inf")}, False),
+    pytest.param({"min_cell_v": 3.51}, False, id="contradictory-extrema"),
+    # No lowest cell mapped: the 3.40 V rule is gone from v10 (#996 D8), and a
+    # watching block is the proof instead.
+    ({"min_cell_v": None}, True),
 ])
-def test_each_pack_must_qualify(pack_bank, updates, limiting, expected):
+def test_each_pack_must_qualify(pack_bank, updates, expected):
     block, topology = pack_bank
     good = block.packs["pack_a"]
     block = block.model_copy(update={"packs": {
         "pack_a": good, "pack_b": good.model_copy(update=updates),
     }})
-    assert pack_sample_full({"bank": block}, topology, START, 300,
-                            cell_check_limiting=limiting) is expected
+    assert pack_sample_full({"bank": block}, topology, START, 300) is expected
 
 
 def test_one_untrusted_pack_disqualifies_bank(pack_bank):
     block, topology = pack_bank  # The fixture's second pack is untrusted, with null readings.
-    assert not pack_sample_full({"bank": block}, topology, START, 300, cell_check_limiting=False)
+    assert not pack_sample_full({"bank": block}, topology, START, 300)
 
 
 def test_pack_trust_is_required_even_with_qualifying_readings(pack_bank):
@@ -309,9 +307,8 @@ def test_pack_trust_is_required_even_with_qualifying_readings(pack_bank):
     untrusted = block.model_copy(update={"packs": {
         "pack_a": good.model_copy(update={"trust": "untrusted"}),
     }})
-    assert pack_sample_full({"bank": block}, topology, START, 300, cell_check_limiting=False)
-    assert not pack_sample_full({"bank": untrusted}, topology, START, 300,
-                                cell_check_limiting=False)
+    assert pack_sample_full({"bank": block}, topology, START, 300)
+    assert not pack_sample_full({"bank": untrusted}, topology, START, 300)
 
 
 @pytest.mark.parametrize("currents, expected", [
@@ -325,8 +322,7 @@ def test_net_current_is_signed_and_must_be_charging(pack_bank, currents, expecte
         f"pack_{i}": good.model_copy(update={"current_a": current})
         for i, current in enumerate(currents)
     }})
-    assert pack_sample_full({"bank": block}, topology, START, 300,
-                            cell_check_limiting=False) is expected
+    assert pack_sample_full({"bank": block}, topology, START, 300) is expected
 
 
 @pytest.mark.parametrize("other_a, expected", [(10.0, True), (10.01, False), (0.0, False)])
@@ -347,11 +343,10 @@ def test_taper_is_derived_per_bank(pack_bank, other_a, expected):
         }})
         for bank, name, amps in [("bank", "pack_a", other_a), ("second", "pack_b", 25.0)]
     }
-    assert pack_sample_full(packs, topology, START, 300, cell_check_limiting=False) is expected
-    assert not pack_sample_full({"bank": packs["bank"]}, topology, START, 300,
-                                cell_check_limiting=False)
+    assert pack_sample_full(packs, topology, START, 300) is expected
+    assert not pack_sample_full({"bank": packs["bank"]}, topology, START, 300)
     assert not pack_sample_full({**packs, "second": block.model_copy(update={"packs": {}})},
-                                topology, START, 300, cell_check_limiting=False)
+                                topology, START, 300)
 
 
 def test_missing_or_invalid_pack_inputs(pack_bank):
@@ -364,7 +359,45 @@ def test_missing_or_invalid_pack_inputs(pack_bank):
         (packets, topology.model_copy(update={"banks": ()})),
         (packets, topology.model_copy(update={"banks": (bad_bank,)})),
     ]:
-        assert not pack_sample_full(telemetry, accepted, START, 300, cell_check_limiting=False)
+        assert not pack_sample_full(telemetry, accepted, START, 300)
+
+
+def cell_block(state: str, reason: str | None) -> BankCellSafety:
+    """A wire-valid entry for one bank, in the given state."""
+    stop = state in ("stopped", "not_cut", "stopping")
+    return BankCellSafety.model_validate({
+        "state": state, "reason": reason,
+        "since": START.isoformat() if stop else None,
+        "end": None,
+        "pack_id": "pack_a" if stop and reason != "record_lost" else None,
+        "cell_v": 3.5 if stop and reason in ("cell_high", "pack_lost") else None,
+    })
+
+
+@pytest.mark.parametrize(("state", "reason", "expected"), [
+    ("watching", None, True),
+    ("unavailable", "no_cell_voltages", True),
+    ("unavailable", "gate_closed", False),
+    ("unavailable", "mapping_invalid", False),
+    ("stopped", "cell_high", False),
+    ("stopped", "record_lost", False),
+    ("not_cut", "pack_lost", False),
+    ("stopping", "no_reading", False),
+])
+def test_the_cell_proof_by_state(pack_bank, state, reason, expected):
+    block, _ = pack_bank
+    assert cells_watched({"bank": cell_block(state, reason)}, {"bank": block}) is expected
+
+
+def test_the_cell_proof_fails_closed(pack_bank):
+    """No block, an empty one, or one missing the sample's bank is never a proof."""
+    block, _ = pack_bank
+    watching = cell_block("watching", None)
+    assert not cells_watched(None, {"bank": block})
+    assert not cells_watched({}, {"bank": block})
+    assert not cells_watched({"other": watching}, {"bank": block})
+    assert not cells_watched({"bank": watching}, None)
+    assert not cells_watched({"bank": watching}, {})
 
 
 def test_pack_streak_reports_at_ten_minutes_and_only_once_until_it_breaks():
