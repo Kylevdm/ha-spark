@@ -80,6 +80,13 @@ class AuthorityControl:
             decision = propose_transition(self.store.state, request, self.preconditions(),
                                           now=now, zone=zone, at=at)
             if decision.state is None or decision.state == self.store.state:
+                if (request.target == "observe" and not removal and decision.state is not None
+                        and decision.state.transition is not None
+                        and decision.state.transition.steps[:1] == ("release_holds",)):
+                    # Asked again while the move waits on a hold: one more attempt under
+                    # the owner's rule (#1042). Automatic retries keep the stricter one.
+                    await self._advance()
+                    return TransitionDecision(state=self.store.state)
                 return decision
             before = self.store.state
             barrier = self.writer.async_barrier if self.writer is not None else self.write_barrier
@@ -161,6 +168,7 @@ class AuthorityControl:
     async def async_retry(self) -> None:
         # Whether a persisted release began as a removal is not durable, so a
         # retried release step always needs fresh clear evidence or a trusted end.
+        # Only a new owner request for Observe drops that (async_request).
         async with self.lock:
             await self._advance(removal=True)
 

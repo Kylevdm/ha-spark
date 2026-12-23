@@ -115,8 +115,8 @@ that the handover completes; acceptance is not confirmation that the hardware ch
 
 **Moving to Observe releases a hold even if the car is still charging**, and the battery can then
 feed the car. Stop the car charging first, unless you need Observe to stop an export. On an
-integration-owned site, if that release fails, later attempts wait until the car or dispatch has
-finished.
+integration-owned site, if that release fails, automatic retries wait until the car or dispatch has
+finished. To try once more without waiting, request Observe again.
 
 On an integration-owned site, a move from Optimise to Observe goes ahead even if the
 [fallback charging](#soc-integrity-and-fallback) schedule is missing or its write is refused. You
