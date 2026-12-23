@@ -349,11 +349,15 @@ class NativeFallback:
             self._dismiss("skipped")
             return True
         # In a cell stop this step writes 0 A, and Observe doesn't wait for one that fails: the
-        # release then leaves a held switch Off (#959 D5).
-        writes = self.coordinator.writes
+        # release then leaves a held switch Off (#959 D5). One failed zero also fails its peers
+        # on the connection, because their currents are written in one transaction.
+        topology = self._topology()
+        connections = {b.id: b.connection_id for b in topology.banks} if topology else {}
+        unproven = {connections.get(i.bank_id) for i in native
+                    if self.coordinator.writes.start_refusal(i) is not None}
         if target != "observe" or not all(
                 result.outcome in ("applied", "unchanged", "refused")
-                or writes.start_refusal(inverter) is not None
+                or connections.get(inverter.bank_id) in unproven
                 for inverter, result in zip(native, results, strict=True)):
             return False
         self._skipped(", ".join(

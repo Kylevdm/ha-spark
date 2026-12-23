@@ -175,7 +175,7 @@ async def site(
     native_transport: FakeSolisDevice, monkeypatch: pytest.MonkeyPatch,
     freezer: FrozenDateTimeFactory, request: pytest.FixtureRequest,
 ) -> Site:
-    """One inverter, or a second one on the same bank or on a second bank."""
+    """One inverter, or a second one on the same bank, a second bank or a second connection."""
     layout = getattr(request, "param", "one")
     freezer.move_to(NOW)
 
@@ -185,13 +185,19 @@ async def site(
     monkeypatch.setattr(native_write, "verify_sleep", sleep)
     monkeypatch.setattr(native_power, "verify_sleep", sleep)
     topology = deepcopy(STORED_TOPOLOGY)
-    if layout == "two_banks":
+    second_bank = layout in ("two_banks", "two_connections")
+    if second_bank:
         topology["banks"][0]["served_load_share_pct"] = 50
         topology["banks"].append({**topology["banks"][0], "id": "bank2"})
+    if layout == "two_connections":
+        topology["connections"].append({**topology["connections"][0], "id": "grid2"})
+        topology["banks"][1]["connection_id"] = "grid2"
+        for bank in topology["banks"]:
+            bank["served_load_share_pct"] = STORED_TOPOLOGY["banks"][0]["served_load_share_pct"]
     if layout != "one":
         topology["inverters"].append({
             **topology["inverters"][0], "id": "inv2", "transport": "native",
-            "bank_id": "bank2" if layout == "two_banks" else "bank",
+            "bank_id": "bank2" if second_bank else "bank",
             "gateway_host": "gateway.invalid", "gateway_unit_id": 2})
 
     def ready(device: FakeSolisDevice) -> FakeSolisDevice:
@@ -247,6 +253,7 @@ async def site(
 
 two = pytest.mark.parametrize("site", ["same_bank"], indirect=True)
 two_banks = pytest.mark.parametrize("site", ["two_banks"], indirect=True)
+two_connections = pytest.mark.parametrize("site", ["two_connections"], indirect=True)
 
 
 def current(amps: float, inverter_id: str = "inv1") -> dict[str, Any]:
