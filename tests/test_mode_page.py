@@ -50,6 +50,8 @@ ASSET_PATHS = [
     "/static/VENDOR.txt", "/static/MANIFEST.sha256",
     "/static/plan/axis.js", "/static/plan/lanes.js", "/static/plan/soc.js",
     "/static/plan/today.js", "/static/plan/lines.js", "/static/plan/registry.js",
+    "/static/plan/chart.js", "/static/plan/cards.js", "/static/plan/energy.js",
+    "/static/plan/details.js",
     "/static/plan/carbon.js", "/static/plan/why.js", "/static/settings.js",
     "/static/settings_fields.js", "/static/settings_section.js",
     "/static/facts.js", "/static/statistics.js", "/static/api_clients.js",

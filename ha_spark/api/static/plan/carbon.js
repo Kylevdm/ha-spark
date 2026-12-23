@@ -1,6 +1,8 @@
 // Display-only NESO carbon strip and region picker. The UI only renders; all
 // banding and wording come from /api/carbon.
 import {html, useState} from "../vendor/htm-3.1.1-preact-standalone.module.js";
+import {number} from "./axis.js";
+import {atTime, Card, Chart, Flags, layoutFlags, runs, textWidth} from "./chart.js";
 
 const REGIONS = [
     "North Scotland", "South Scotland", "North West England", "North East England",
@@ -14,7 +16,78 @@ export function bandClass(index) {
     return `carbon-${index.replace(/ /g, "-")}`;
 }
 
-export function CarbonStrip({health, carbon, config, onConfig, configFailed}) {
+const known = carbon => ["ok", "stale"].includes(carbon?.status);
+
+export function carbonRows(carbon) {
+    return new Map((known(carbon) ? carbon.rows ?? [] : [])
+        .map(row => [Date.parse(row.start), row]));
+}
+
+function drawCarbon({blocks, endsAt, range, x, width}) {
+    const sized = blocks.map(block => {
+        const left = x(block.lo);
+        const full = x(block.hi) - left;
+        const [{at}] = block.cells;
+        return {...block, left, full, row: block.rows.get(at),
+            fits: textWidth(block.rows.get(at).index, 11) + 6 <= full};
+    });
+    const ends = endsAt >= range.start && endsAt < range.end;
+    const flags = layoutFlags([
+        ...sized.filter(({fits}) => !fits)
+            .map(({left, full, row}) => ({text: row.index, at: left + full / 2})),
+        ...ends ? [{text: "forecast ends here", at: x(endsAt)}] : [],
+    ], width);
+    const top = flags.height + 2;
+    return {height: top + 28, shapes: html`<g>
+        ${sized.map(({left, full, row, fits}) => html`<g key=${left}>
+            <rect class=${`carbon-cell ${bandClass(row.index)} ${
+                row.estimated ? "carbon-estimated" : ""}`} x=${left + .75} y=${top + .75}
+                width=${Math.max(1, full - 1.5)} height="24.5" rx=${Math.min(4, full / 3)}/>
+            ${fits ? html`<text class="chart-value" x=${left + full / 2} y=${top + 13}
+                text-anchor="middle" dominant-baseline="central">${row.index}</text>` : null}
+        </g>`)}
+        ${ends ? html`<line class="carbon-end" x1=${x(endsAt)} x2=${x(endsAt)}
+            y1=${top - 2} y2=${top + 28}/>` : null}
+        <${Flags} flags=${flags}/>
+    </g>`};
+}
+
+function carbonSentence(cells, rows, endsAt, range, dates) {
+    const seen = cells.map(cell => ({...cell, ...rows.get(cell.at)}));
+    const pick = better => seen.reduce((best, row) => better(row.gco2, best.gco2) ? row : best);
+    const [low, high] = [pick((a, b) => a < b), pick((a, b) => a > b)];
+    const figure = row => `${number(row.gco2, 0)} g`;
+    const when = row => atTime(range, row.lo, dates);
+    return [
+        low.gco2 === high.gco2 ? `${figure(low)} of CO2 for each kWh throughout.`
+            : `CO2 for each kWh: lowest ${figure(low)} ${when(low)}, highest ${
+                figure(high)} ${when(high)}.`,
+        endsAt > range.start && endsAt < range.end
+            ? `The forecast ends ${atTime(range, endsAt, dates)}.` : "",
+    ].filter(Boolean).join(" ");
+}
+
+export function CarbonCard({carbon, range, dates, selected, onSelect, children, ...settings}) {
+    const title = "Grid carbon";
+    const rows = carbonRows(carbon);
+    const cells = range?.cells.filter(cell => rows.has(cell.at)) ?? [];
+    const endsAt = Date.parse(carbon?.ends_at);
+    const blocks = runs(cells, ({at}) => {
+        const {index, estimated} = rows.get(at);
+        return `${index} ${estimated}`;
+    }).map(block => ({...block, rows}));
+    const sentence = cells.length ? carbonSentence(cells, rows, endsAt, range, dates)
+        : range && known(carbon) ? "There is no carbon data for these hours." : null;
+    return html`<${Card} title=${title} sentence=${sentence}>
+        ${cells.length ? html`<${Chart} name=${title} range=${range} selected=${selected}
+            onSelect=${onSelect} draw=${({x, width}) =>
+                drawCarbon({blocks, endsAt, range, x, width})}/>` : null}
+        ${children}
+        <${CarbonStrip} carbon=${carbon} ...${settings}/>
+    <//>`;
+}
+
+function CarbonStrip({health, carbon, config, onConfig, configFailed}) {
     const [open, setOpen] = useState(false);
     const [choice, setChoice] = useState("");
     const [busy, setBusy] = useState(false);
@@ -81,15 +154,15 @@ export function CarbonStrip({health, carbon, config, onConfig, configFailed}) {
             <button onClick=${() => setOpen(false)} disabled=${busy}>Cancel</button>
         </div>` : null}`;
     if (carbon?.status === "off" || carbon == null) {
-        return html`<section aria-label="Grid carbon">${picker}
+        return html`<div class="carbon-settings">${picker}
             <p role="status">${message}</p>
-        </section>`;
+        </div>`;
     }
     if (carbon.status === "unavailable") {
-        return html`<section aria-label="Grid carbon">${picker}
+        return html`<div class="carbon-settings">${picker}
             <p role="status">Grid carbon unavailable.</p>
             <p role="status">${message}</p>
-        </section>`;
+        </div>`;
     }
     const note = carbon.status === "stale"
         ? html`<p role="status">Carbon data may be out of date.</p>` : null;
@@ -99,7 +172,7 @@ export function CarbonStrip({health, carbon, config, onConfig, configFailed}) {
         <span class="carbon-swatch carbon-estimated">Faded: estimated (passed periods)</span>
         <span class="carbon-attribution">${carbon.attribution}</span>
     </div>`;
-    return html`<section aria-label="Grid carbon">${picker}${note}${legend}
+    return html`<div class="carbon-settings">${note}${legend}${picker}
         <p role="status">${message}</p>
-    </section>`;
+    </div>`;
 }

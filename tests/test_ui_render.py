@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 import pytest
 
 from tests.test_ui_guard import assert_no_dumps, shoot
+from tests.test_ui_preview import fixture_payload
 from tests.ui_preview import FIXED_TIME, HOST, PREVIOUS_WEEK, TIMEZONE, preview_server, scenarios
 
 pytestmark = pytest.mark.ui
@@ -179,7 +180,7 @@ def test_render(
             page.get_by_role("heading", name="Hourly history", exact=True).wait_for()
             page.get_by_role("button", name="Half-hourly", exact=True).click()
         if screen == "plan":
-            page.get_by_text("Measured solar so far:", exact=False).wait_for()
+            page.locator(".chart-frame svg").first.wait_for()
             page.locator(".carbon-legend").wait_for()
             page.get_by_role("heading", name="Why this plan", exact=True).wait_for()
             page.get_by_role("heading", name="Forecast for this plan", exact=True).wait_for()
@@ -200,9 +201,12 @@ def test_render(
         if scenario in {"base", "native", "header-fallback", "header-transition", "header-unknown"}:
             assert_header(page, scenario)
         if screen == "plan":
-            labels = page.locator(".lane-label").all_text_contents()
-            assert {"charge", "hold", "export", "skip"} <= set(labels)
-            assert "v2l" not in [label.lower() for label in labels]
+            slots = fixture_payload(scenario, "plan")["timeline"]["slots"]
+            strip = page.get_by_role("region", name="What ha-spark plans", exact=True)
+            words = strip.locator(".chart-word, .chart-flag").all_text_contents()
+            assert {word.strip().lower() for word in words} == {
+                action for slot in slots for action in slot["actions"]}
+            assert "v2l" not in strip.inner_text().lower()
             if scenario == "home-packs":
                 safety = page.locator(".plan-cell-safety").inner_text()
                 assert "Charging stopped until 05:35: a cell in pack pack_a reached 3.66 V." in (
@@ -216,6 +220,11 @@ def test_render(
                 "G = Gap", "F = Statistics fill", "D = Distributed across missed boundaries",
                 "H = Lower resolution (hourly)", "U = Unpriced half-hour",
             ))
+        if screen == "plan":
+            # The recorded half of the old chart has its own view.
+            shoot(page, SHOTS / scenario / f"plan-{width}.png")
+            page.get_by_role("button", name="Today so far").click()
+            page.get_by_text("Measured solar so far:", exact=False).wait_for()
         if scenario in {"soc-full", "soc-untrusted"} and screen in {"plan", "activity"}:
             chart = page.locator(".soc-recorded" if screen == "plan" else ".activity-soc svg")
             expected_runs = 1 if scenario == "soc-full" else 3
@@ -228,14 +237,10 @@ def test_render(
             key = page.locator(".soc-key" if screen == "plan" else ".activity-soc figcaption")
             assert all(label in key.inner_text() for label in ("Overnight plan", "Actual"))
             assert page.evaluate("document.documentElement.scrollWidth") == width
-            if screen == "plan" and width == 390:
-                page.locator(".chart-scroll").evaluate(
-                    "el => { el.scrollLeft = el.querySelector('.now-marker').x1.baseVal.value "
-                    "- el.clientWidth + 25; }",
-                )
-        shot = SHOTS / scenario / f"{screen}-{width}.png"
+        shot = SHOTS / scenario / f"{'plan-today' if screen == 'plan' else screen}-{width}.png"
         shoot(page, shot)
         if screen == "plan":
+            page.get_by_role("button", name="From now").click()
             page.get_by_role("button", name="Ledger", exact=True).click()
             ledger = page.locator(".why-ledger")
             ledger.wait_for()
@@ -286,6 +291,7 @@ def test_plan_recorded_soc_and_other_sources_fail_independently(browser, preview
         page.clock.set_fixed_time(FIXED_TIME)
         page.goto(f"{origin}/#/plan", wait_until="networkidle")
         assert requests == [f"/api/{failure}"]
+        page.get_by_role("button", name="Today so far").click()
         assert page.locator(".carbon-legend").is_visible()
         if failure == "activity":
             assert page.get_by_text("Measured solar so far:", exact=False).is_visible()
@@ -724,7 +730,7 @@ def test_failed_health_read_hides_previous_authority(
         ))
         page.clock.set_fixed_time(FIXED_TIME)
         page.goto(f"{origin}/#/plan")
-        page.get_by_text("Measured solar so far:", exact=False).wait_for()
+        page.locator(".chart-frame svg").first.wait_for()
         header = page.get_by_role("banner")
         assert header.locator(".header-bar strong").inner_text() == "Observe"
 

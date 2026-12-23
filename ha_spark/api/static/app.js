@@ -1,9 +1,9 @@
-import {html, render, useState, useEffect, useCallback}
+import {html, render, useState, useEffect, useCallback, useRef}
     from "./vendor/htm-3.1.1-preact-standalone.module.js";
 import {Activity} from "./activity.js";
 import {apiClientNavigationLocked} from "./api_clients.js";
 import {dateFormat, formatDateTime, utcToHousehold} from "./dates.js";
-import {StatusLine, StatusNotices} from "./header.js";
+import {headerStatus, StatusLine, StatusNotices} from "./header.js";
 import {Home} from "./home.js";
 import {Mode} from "./mode.js";
 import {Navigation, screens} from "./nav.js";
@@ -27,6 +27,23 @@ function CellSafety({banks}) {
             ${entries.length > 1 ? html`<strong>${bankId}</strong> ` : null}${bank.sentence}
         </li>`)}</ul>
     </section>`;
+}
+
+// The replan outcome stands at the top of Plan and brings itself into view: the button
+// that asked for it is at the foot of the screen.
+function TopOutcome({outcome, dismiss}) {
+    const ref = useRef(null);
+    useEffect(() => ref.current?.scrollIntoView({block: "start"}), [outcome]);
+    return html`<div class="plan-top-outcome" ref=${ref}>
+        <${OutcomeCard} outcome=${outcome} dismiss=${dismiss}/></div>`;
+}
+
+function PlanFacts({health, computed}) {
+    const {mode, fallbackOff} = headerStatus(health);
+    const fallback = health.authority?.fallback?.active === true ? "Fallback active"
+        : fallbackOff ? "Fallback off" : "Fallback unknown";
+    return html`<p class="plan-facts"><span>Mode: ${mode}</span><span>${fallback}</span>
+        ${computed}</p>`;
 }
 
 function Plan({health, config, onConfig, configFailed, dates}) {
@@ -62,27 +79,27 @@ function Plan({health, config, onConfig, configFailed, dates}) {
         return html`<section><h1>Plan</h1><p>Configuration needs repair. Import a valid
             configuration with the CLI: <code>ha-spark config import FILE</code>.</p></section>`;
     }
-    if (health.daemon !== "running") {
-        return html`<section><h1>Plan</h1><p>daemon not running</p>
-            <${Controls} health=${health} reload=${() => setReloadCount(reloadCount + 1)}
-                outcome=${outcome} onOutcome=${setOutcome}/>
-        </section>`;
-    }
     // The card stays visible while the plan reloads and in the failed branch:
     // it is the only record of what the last replan did.
-    const outcomeCard = outcome ? html`<${OutcomeCard} outcome=${outcome}
+    const outcomeCard = outcome ? html`<${TopOutcome} outcome=${outcome}
         dismiss=${() => setOutcome(null)}/>` : null;
+    const controls = html`<${Controls} health=${health}
+        reload=${() => setReloadCount(reloadCount + 1)} onOutcome=${setOutcome}/>`;
+    if (health.daemon !== "running") {
+        return html`<section><h1>Plan</h1>${outcomeCard}<p>daemon not running</p>
+            ${controls}</section>`;
+    }
     if (failed) return html`<section><h1>Plan</h1>${outcomeCard}
         <p>Plan unavailable. Reload to try again.</p></section>`;
     if (!payload) return html`<section><h1>Plan</h1>${outcomeCard}<p>Loading plan…</p></section>`;
     const timeline = payload.timeline;
-    if (!timeline) return html`<section><h1>Plan</h1>
-        <${CellSafety} banks=${payload.cell_safety}/>
+    if (!timeline) return html`<section><h1>Plan</h1>${outcomeCard}
         <p>no plan yet</p>
-        <${Controls} health=${health} reload=${() => setReloadCount(reloadCount + 1)}
-            outcome=${outcome} onOutcome=${setOutcome}/>
+        <${PlanFacts} health=${health}/>
+        <${CellSafety} banks=${payload.cell_safety}/>
         <${PlanParts} health=${health} timeline=${null} config=${config} onConfig=${onConfig}
-            configFailed=${configFailed}/></section>`;
+            configFailed=${configFailed}/>
+        ${controls}</section>`;
     const {headline, costs, why} = timeline;
     const annotations = why?.annotations ?? [];
     const annotated = whyView === "Timeline";
@@ -93,11 +110,15 @@ function Plan({health, config, onConfig, configFailed, dates}) {
         setWhyView(view);
         selectAnnotation(null);
     }
-    return html`<section class=${ledger ? "plan-with-ledger" : null}>
+    return html`<section>
         <h1>Plan</h1>
+        ${outcomeCard}
+        ${why ? html`<p class="why-answer-summary">${why.summary}</p>` : null}
+        <${PlanFacts} health=${health} computed=${html`<span>Computed at <time
+            datetime=${payload.generated_at}>${formatDateTime(
+                utcToHousehold(payload.generated_at, dates.timeZone),
+                dates.format, dates.now) || "—"}</time></span>`}/>
         <${CellSafety} banks=${payload.cell_safety}/>
-        <${Controls} health=${health} reload=${() => setReloadCount(reloadCount + 1)}
-            outcome=${outcome} onOutcome=${setOutcome}/>
         <section class=${whyView === "Answer" ? "why-answer" : "why-view"}
                  aria-labelledby="why-heading">
             <h2 id="why-heading">Why this plan</h2>
@@ -106,13 +127,14 @@ function Plan({health, config, onConfig, configFailed, dates}) {
             ${annotated && html`<${WhyTimeline} annotations=${annotations} now=${timeline.now}
                 selected=${selectedAnnotation} select=${selectAnnotation} dates=${dates}/>`}
         </section>
-        <p>Computed at <time datetime=${payload.generated_at}>${formatDateTime(
-            utcToHousehold(payload.generated_at, dates.timeZone),
-            dates.format, dates.now) || "—"}</time></p>
-        <${PlanParts} health=${health} timeline=${timeline} markers=${markers}
-            config=${config} onConfig=${onConfig} configFailed=${configFailed} dates=${dates}
-            anchorView=${annotated || ledger ? whyView : null} chartAside=${ledger ? html`<${WhyLedger} why=${why}/>` : null}/>
+        <div class=${ledger ? "plan-columns is-ledger" : "plan-columns"}>
+            ${ledger ? html`<${WhyLedger} why=${why}/>` : null}
+            <${PlanParts} health=${health} timeline=${timeline} markers=${markers}
+                config=${config} onConfig=${onConfig} configFailed=${configFailed}
+                dates=${dates}/>
+        </div>
         ${why && html`<${PlanForecast} costs=${costs} why=${why}/>`}
+        ${controls}
     </section>`;
 }
 

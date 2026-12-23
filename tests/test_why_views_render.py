@@ -99,14 +99,17 @@ def test_why_views(browser, preview_origin, width):
         baseline = requests.copy()
         assert all(baseline[path] for path in ("/api/plan", "/api/history", "/api/carbon"))
         answer = page.locator(".why-answer")
-        assert answer.locator(".why-answer-summary").inner_text() == why["summary"]
+        assert page.locator(".why-answer-summary").inner_text() == why["summary"]
         toggle = page.get_by_role("group", name="Why this plan views")
         assert toggle.get_by_role("button", name="Answer").get_attribute("aria-pressed") == "true"
-        chart = page.locator(".chart-scroll")
-        assert chart.count() == 1 and chart.evaluate("el => el.scrollLeft") == 0
+        chart = page.get_by_role("region", name="What ha-spark plans", exact=True)
+        assert chart.count() == 1
+        # Nothing to scroll: the whole plan is in view, from now.
+        frame = chart.locator(".chart-frame")
+        fits = "el => el.scrollWidth <= el.clientWidth"
+        assert frame.evaluate(fits)
         original_chart = chart.inner_html()
-        original_scroll = chart.evaluate("el => (el.scrollLeft = 137, el.scrollLeft)")
-        assert original_scroll > 0
+        original_text = text_nodes(chart)
         if not why["soc_trusted"]:
             assert not answer.get_by_text("Battery now", exact=True).count()
             assert not answer.get_by_text("Target SoC", exact=True).count()
@@ -126,13 +129,10 @@ def test_why_views(browser, preview_origin, width):
         assert rows.locator("time").evaluate_all("els => els.map(el => el.dateTime)") == instants
         assert_payload_text(page, ".why-view, .why-chart-marker", why, why["annotations"],
                             annotation_times=times)
-        # The chart itself has not moved relative to midnight on desktop. On a phone
-        # the fixed clock's 12:00 grid line is the first visible time coordinate.
-        current_x = float(chart.locator(".slot-grid").nth(24).get_attribute("x1"))
-        assert float(chart.locator(".now-marker").get_attribute("x1")) == current_x
-        assert chart.evaluate("el => el.scrollLeft") == pytest.approx(
-            current_x if width == 390 else original_scroll, abs=1,
-        )
+        assert frame.evaluate(fits)
+        axis = chart.locator(".chart-axis")
+        assert axis.first.text_content().strip() == "now"
+        assert chart.locator(".slot-grid").first.get_attribute("x1") == "1"
         shot = SHOTS / scenario / f"plan-timeline-{width}.png"
         shoot(page, shot)
 
@@ -162,8 +162,6 @@ def test_why_views(browser, preview_origin, width):
             assert markers.nth(0).locator("circle").get_attribute("cy") != (
                 markers.nth(1).locator("circle").get_attribute("cy")
             )
-        if width != 390:
-            chart.evaluate("(el, pos) => el.scrollLeft = pos", original_scroll)
 
         toggle.get_by_role("button", name="Ledger").click()
         ledger = page.locator(".why-ledger")
@@ -182,12 +180,14 @@ def test_why_views(browser, preview_origin, width):
             assert preview.inner_text().split() == "Limits preview: Native preview".split()
             assert ledger.get_by_text(why["limits_preview"]["note"], exact=True).count() == 1
         assert not page.get_by_text("Reasons behind this plan", exact=True).count()
-        assert chart.count() == 1 and chart.inner_html() == original_chart
-        if width == 390:
-            assert chart.evaluate("el => el.scrollLeft") == pytest.approx(current_x, abs=1)
-            shoot(page, SHOTS / scenario / "plan-ledger-390.png")
+        # Beside the Ledger the chart is narrower and draws itself again: same words and blocks.
+        assert chart.count() == 1 and frame.evaluate(fits)
+        if width <= 1024:
+            assert chart.inner_html() == original_chart
         else:
-            assert chart.evaluate("el => el.scrollLeft") == original_scroll
+            assert sorted(text_nodes(chart)) == sorted(original_text)
+        if width == 390:
+            shoot(page, SHOTS / scenario / "plan-ledger-390.png")
         chart_box = chart.bounding_box()
         ledger_box = ledger.bounding_box()
         assert chart_box and ledger_box
@@ -199,8 +199,9 @@ def test_why_views(browser, preview_origin, width):
             # Narrow screens show the Ledger next to its toggle, above the tall chart.
             assert ledger_box["y"] + ledger_box["height"] <= chart_box["y"]
         toggle.get_by_role("button", name="Answer").click()
-        assert answer.is_visible() and chart.inner_html() == original_chart
-        assert chart.evaluate("el => el.scrollLeft") == original_scroll
+        assert answer.is_visible()
+        page.wait_for_function("([el, html]) => el.innerHTML === html",
+                               arg=[chart.element_handle(), original_chart])
         page.wait_for_load_state("networkidle")
         assert requests == baseline
         assert not errors, errors
