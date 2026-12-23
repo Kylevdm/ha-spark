@@ -213,6 +213,10 @@ mypy ha_spark
 pytest -q
 ```
 
+The browser tests (`pytest -m ui`) aren't in these gates. For a change to
+`ha_spark/api/static/` or `tests/fixtures/`, run them too (`pip install -e ".[dev,ui]"`,
+`playwright install chromium`); CI does (`browser-tests.yml`).
+
 ## Config modes
 
 `config.py` `Settings` / `load_settings()` (reads ha-spark's settings
