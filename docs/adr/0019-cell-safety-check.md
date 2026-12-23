@@ -51,11 +51,12 @@ A stop lasts until 5 minutes after the end of the charge window that was running
 A new plan, a new epoch or fallback never moves that end, and ha-spark never resumes inside the
 window. If the inverter can't be read, the end is not known: the check keeps trying, for 24
 hours at most. At the end the stop is dropped whatever the readings say, and the triggers are
-judged again at once.
+judged again at once. Only the owner can end a stop early, by removing the bank's highest-cell
+entities from the mapping. A mapping that isn't valid ends nothing.
 
 Stops are saved in their own store, and the first look runs before the supply guard opens. Until
-that look every checked bank counts as stopped. If the check can't start, its banks stay at 0 A
-and the supply guard still starts.
+that look every checked bank counts as stopped. If the check can't start, its banks stay
+limited to 0 A for every new write, but no cut is made, and the supply guard still starts.
 
 ### What a stop does
 
@@ -63,11 +64,12 @@ and the supply guard still starts.
   schedule written on leaving Optimise, and current edits by the owner or an automation.
   Supply-guard cuts still work; its restores wait until the stop has ended.
 - **The cut.** The check writes 0 A to each of the bank's inverters and retries every 5 seconds
-  until it is verified. This is its only write. It passes the charge-write path's usual gates,
+  until it is verified. This is its only write, apart from the Off that comes before any zero on a
+  handed-over inverter ([ADR-0015](0015-dispatch-hold-handover.md)). It passes the charge-write path's usual gates,
   needs no trusted SoC because it only lowers, and is made only in Optimise, fallback included.
   In Protect, Observe and Temporary manual control the owner gets a notice and a repair instead.
-- **The start check.** Until an inverter's 0 A is verified, these are refused with `limits`: an
-  On from a hold release or a handover, a dated charge window, and an owner's time edit that sets
+- **The start check.** Until an inverter's 0 A is verified, these are refused (a dated window or
+  time edit reports `limits`): an On from a hold release or a handover, a dated charge window, and an owner's time edit that sets
   a new charge window.
 - **The power select** refuses On in Observe until the stop has ended, verified or not, because
   nothing makes a cut there.
@@ -75,11 +77,13 @@ and the supply guard still starts.
 
 A refused hold release waits and doesn't count as a failure. A move to Observe doesn't wait: if
 the switch is Off for the hold, the hold is dropped, the switch stays Off and the owner is told.
+Nor does it wait for a fallback schedule write that fails while 0 A isn't verified.
 
 A stop doesn't limit a bank in Temporary manual control that was started with protection off.
 
-After a stop, only the next plan or fallback raises the current, through its usual gates. In
-other modes a notice says that the inverter was left at 0 A.
+The check never raises the current. After a stop the next plan or fallback does, through its
+usual gates, and a supply-guard restore that was waiting can. In other modes, if an inverter is at
+0 A when the stop ends, a notice says so.
 
 ### What the owner sees
 

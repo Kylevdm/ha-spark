@@ -119,8 +119,8 @@ integration-owned site, if that release fails, automatic retries wait until the 
 finished. To try once more without waiting, request Observe again.
 
 On an integration-owned site, a move from Optimise to Observe goes ahead even if the
-[fallback charging](#soc-integrity-and-fallback) schedule is missing or its write is refused. You
-get a notice with the reason. Check the inverter's own charging schedule then: ha-spark hasn't
+[fallback charging](#soc-integrity-and-fallback) schedule is missing, its write is refused, or its
+write fails during a [cell stop](#cell-safety-check). You get a notice with the reason. Check the inverter's own charging schedule then: ha-spark hasn't
 restored it.
 
 **Mode** shows the authority owner, mode, fallback, holds and their ends, planned export and any
@@ -175,7 +175,7 @@ reason. On integration-owned sites with [pack telemetry](#pack-telemetry) mapped
 Home names the SoC source in use and lists each battery pack with its trust, SoC,
 current and cell voltages; an untrusted pack shows its reason and how old its
 last report is. Pack rows appear only while the integration link is connected,
-like the native SoC figure. Each bank also gets a line for its
+like the native SoC figure. Each mapped bank also gets a line for its
 [cell safety check](#cell-safety-check).
 
 **Battery savings** shows this week (from Monday), this month and since the ledger began,
@@ -558,7 +558,7 @@ with no mapped packs behave exactly as before.
 - **bms-flux preset** lists the bms-flux packs Home Assistant reports but ha-spark hasn't
   mapped. Select the packs that belong to each battery bank, review the suggested entities and
   enter each pack's full capacity. The preset needs bms-flux's reported SoC sensor to have
-  `force_update` on (bms-flux 0.1.3 or later): without it a resting pack's report time stops
+  `force_update` on (bms-flux 0.1.3 or later; the [cell safety check](#cell-safety-check) needs 0.1.5): without it a resting pack's report time stops
   advancing, the pack goes stale and the inverter leads, as before.
 - **Add or edit a pack manually** maps any BMS reader: an id, SoC (%), voltage (V) and current
   (A) entities, the current's sign convention, full capacity in Ah (over 0 and at most 2000),
@@ -608,19 +608,22 @@ aren't real, and each of those near full would stop a charge. Any other source m
 values too (`force_update`), and its bus problem entity must mean that readings are missing.
 
 **The first start with this check stops a charge that is running at that moment, once**, because
-there is no saved record yet. Update outside the cheap window.
+there is no saved record yet. Update outside the cheap window. If you map the cell voltages
+later, the same happens then, so do that outside the cheap window too.
 
 While a charge window is running, any of these stops the charge at 0 A:
 
 - a cell above 3.65 V;
-- a pack that stops reporting after its highest cell was at 3.45 V or more;
+- a pack whose highest cell was last at 3.45 V or more and that stops reporting, loses its link or
+  has a bus problem;
 - a pack with no cell reading for 2 minutes after a start, or for its freshness limit if that is
   shorter;
 - a missing or damaged record of earlier stops, or one that takes over 10 seconds to load.
 
 The stop lasts until 5 minutes after the charge window ends, across restarts, and nothing resumes
 inside the window. The next plan or fallback then raises the current as usual. To end a stop early,
-remove the bank's cell voltages from the mapping.
+remove the bank's cell voltages from the mapping. That also ends the check for that bank until you
+map them again.
 
 | Mode | During a stop |
 |---|---|
@@ -628,8 +631,8 @@ remove the bank's cell voltages from the mapping.
 | Protect, Observe, Temporary manual control | ha-spark makes no cut. You get a notice, and a repair if the inverter stays above 0 A for 2 minutes |
 
 Your own edits are limited too. A charge current you set is written as 0 A, a new charge time is
-refused until 0 A is confirmed, and in Observe the power switch can't be turned on. Turning things
-off always works. In Temporary manual control started with protection off, none of these limits
+refused until 0 A is confirmed, and in Observe the power switch can't be turned on. A stop never
+blocks turning something off. In Temporary manual control started with protection off, none of these limits
 apply, to automations either.
 
 If you choose Observe while a hold has the inverter switched off and 0 A isn't confirmed, the
@@ -642,7 +645,7 @@ inverter stays off. A notice says when you can turn it on; ha-spark won't.
   inverter is left at 0 A in a mode where nothing raises it, a notice says so.
 - **Repairs:** when an inverter isn't at 0 A 2 minutes into a stop, when a stop can't be saved, and
   when a cell stays high although ha-spark isn't charging.
-- **Home and Plan:** a sentence for each bank. Both show nothing while the integration is out of
+- **Home and Plan:** a sentence for each mapped bank. Both show nothing while the integration is out of
   touch, so that an old stop never looks current. This needs API version 10 in both halves.
 - **Cell safety check sensor:** one diagnostic sensor for each bank on a site with a native inverter.
   Its attributes give the reason, the pack, the end of the stop and the last gap summary.

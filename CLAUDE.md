@@ -152,7 +152,8 @@ security and prefer the safe default. Hard rules:
   restores. Under either owner, a move from Optimise to Protect or Observe
   (not from manual control) cancels export, then writes the fallback schedule as the
   owner's starting schedule; on an integration-owned site a move to Observe
-  completes without it if the schedule is missing or refused. Optimise runs the plan. An invalid SoC blocks every SoC-derived write (except, in a manual session
+  completes without it if the schedule is missing or refused, or if its write fails
+  during a cell stop. Optimise runs the plan. An invalid SoC blocks every SoC-derived write (except, in a manual session
   started with protection off and `override_soc_trust`, the owner's own charge
   edits and guard restores up to the owner's edited current on that inverter,
   ADR-0014; owner discharge edits are not SoC-gated);
