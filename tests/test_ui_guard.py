@@ -32,6 +32,8 @@ SCHEMES = ("dark", "light")
 # opacity. Text needs 4.5:1 and a chart mark 3:1 in its fill or its outline.
 # Every shape in a chart is a mark, except the grid, the invisible half-hour buttons and the
 # tint behind a selected plan line. A new chart drawn in HTML adds its marks to HTML_MARKS.
+# Not measured: gradients, CSS filters, and text in ::before or ::after. Don't use them for
+# anything that must be readable without extending this check.
 CONTRAST = r"""() => {
     const NOT_MARKS = ".slot-grid, .lane-rule, .slot-hit, .line-span";
     const HTML_MARKS = [
@@ -42,7 +44,8 @@ CONTRAST = r"""() => {
     const CLEAR = [0, 0, 0, 0];
     function parse(text) {
         const srgb = text.startsWith("color(srgb");
-        if (!srgb && !text.startsWith("rgb")) return CLEAR;
+        if (text === "none") return CLEAR;
+        if (!srgb && !text.startsWith("rgb")) throw new Error(`Can't measure the colour ${text}`);
         const [r, g, b, a = 1] = text.match(/-?[\d.]+(?:e-?\d+)?/g).map(Number);
         return srgb ? [r * 255, g * 255, b * 255, a] : [r, g, b, a];
     }
@@ -137,7 +140,10 @@ CONTRAST = r"""() => {
         const box = el.getBoundingClientRect();
         if (!box.width && !box.height) continue;
         const style = getComputedStyle(el);
-        const best = Math.max(...["fill", "stroke"].map(name => contrast(el, paint(style, name))));
+        // A line paints no fill, though its computed fill is black.
+        const names = [el.localName !== "line" && "fill",
+            parseFloat(style.strokeWidth) && "stroke"].filter(Boolean);
+        const best = Math.max(0, ...names.map(name => contrast(el, paint(style, name))));
         report("marks", el, el.textContent, best, 3);
     }
     for (const [selector, pseudo] of HTML_MARKS) {

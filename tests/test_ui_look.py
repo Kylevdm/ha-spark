@@ -39,6 +39,8 @@ def open_page(browser: pw.Browser, width: int = 390) -> pw.Page:
     '<button style="color: #999">Pale</button>',
     CHART.format('fill="#ccc"'),
     CHART.format('fill="#000" fill-opacity=".2"'),
+    CHART.format('fill="#ccc" stroke="#000" stroke-width="0"'),
+    '<main><svg><line x2="50" y1="9" y2="9" stroke="#ccc"/></svg></main>',
     '<span class="activity-swatch" style="background: #ddd">&nbsp;</span>',
     '<div style="width: 200vw">wide</div>',
 ])
@@ -181,5 +183,48 @@ def test_unavailable_states(browser, preview_origin, screen, state):
         for width in (390, 1280):
             page.set_viewport_size({"width": width, "height": 900})
             shoot(page, SHOTS / "states" / f"{screen}-{state}-{width}.png")
+    finally:
+        page.close()
+
+
+@BASE
+def test_failed_read_hides_the_mode_on_the_mode_screen(browser, preview_origin):
+    _, origin = preview_origin
+    page = open_page(browser)
+    try:
+        page.goto(f"{origin}/#/mode", wait_until="networkidle")
+        pw.expect(page.get_by_role("heading", name="Operating mode: Observe")).to_be_visible()
+        page.route("**/api/health", lambda route: route.fulfill(status=503))
+        page.get_by_role("button", name="Refresh status").click()
+        pw.expect(page.locator(".notices")).to_contain_text("Could not load current authority")
+        shown = page.locator("body").text_content()
+        assert "Observe" not in shown and "Fallback" not in shown
+    finally:
+        page.close()
+
+
+@BASE
+def test_a_short_rail_scrolls_to_its_last_link(browser, preview_origin):
+    _, origin = preview_origin
+    page = open_page(browser, 1280)
+    try:
+        page.set_viewport_size({"width": 1280, "height": 260})
+        page.goto(f"{origin}/#/home", wait_until="networkidle")
+        link = page.get_by_role("navigation").get_by_role("link", name="Settings")
+        pw.expect(link).not_to_be_in_viewport()
+        link.focus()
+        pw.expect(link).to_be_in_viewport(ratio=1)
+        # The rail scrolled, not the page.
+        assert page.evaluate("window.scrollY") == 0
+    finally:
+        page.close()
+
+
+def test_look_check_refuses_a_colour_it_cannot_measure(browser):
+    page = open_page(browser)
+    try:
+        page.set_content('<p style="background: color-mix(in oklab, red, blue)">Text</p>')
+        with pytest.raises(pw.Error, match="Can't measure the colour"):
+            assert_look(page, "light")
     finally:
         page.close()
