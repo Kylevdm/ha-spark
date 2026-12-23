@@ -15,15 +15,18 @@ import pytest
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.storage import Store
+from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
 from custom_components.ha_spark import cell_loop, owner_services
 from custom_components.ha_spark.cell_loop import CellSafety
 from custom_components.ha_spark.cell_safety import Stop, Trigger
 from custom_components.ha_spark.cell_store import CellStore
 from custom_components.ha_spark.const import DOMAIN
+from custom_components.ha_spark.coordinator import SparkCoordinator
 from custom_components.ha_spark.pack_options import BankPacks
 from custom_components.ha_spark.pack_trust import PackView
 from custom_components.ha_spark.solis_frames import FRAMES
+from tests_ha.guard_open import wait_guard_open
 from tests_ha.test_cell_charge_path import (
     CURRENT,
     NIGHT,
@@ -940,6 +943,68 @@ async def test_unloading_the_entry_stops_the_check(bench: Bench) -> None:
     cells = bench.cells
     assert await bench.c.hass.config_entries.async_unload(bench.c.entry.entry_id)
     assert cells._closed and cells._unsub is None
+
+
+# --- the check's own timer (#1061) ---------------------------------------------
+
+
+async def test_a_high_cell_is_stopped_by_the_registered_timer(bench: Bench) -> None:
+    """The timer that ``async_start`` registers makes the look; no tick is called.
+
+    A real reload sets the entry up with its real timers, so the check's own
+    ``async_track_time_interval`` is the only thing that can look when the clock
+    moves 5 s. The first look, from ``async_start`` itself, meets a good cell, so
+    it is never what stops the charge.
+    """
+    hass, entry = bench.c.hass, bench.c.entry
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await wait_guard_open(hass, entry)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    live: SparkCoordinator = entry.runtime_data
+    bench.site.one.traffic.clear()
+    assert live.cells.status("bank").state == "watching"  # nothing stopped before the move
+    assert bench.site.writes() == []
+    bench.cell(3.651)
+    bench.freezer.tick(timedelta(seconds=5))
+    async_fire_time_changed(hass, datetime.now(UTC))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert bench.site.writes() == [("inv1", CURRENT, (0,))]
+    assert live.writes.zero_current_verified(live.native.inverters["inv1"])
+    status = live.cells.status("bank")
+    assert (status.state, status.reason, status.end, status.pack_id, status.volts) == (
+        "stopped", "cell_high", END, "pack_a", 3.651)
+
+
+async def test_stopping_the_check_cancels_its_timer(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After ``async_stop`` the timer is really cancelled: no look runs later.
+
+    The count watches the timer itself, not the writes: a look that ran would
+    return early once ``_closed`` is set, so only a call that reaches
+    ``async_tick`` proves the timer is gone. The entry is not unloaded, because
+    its own unload cancels the timer too.
+    """
+    calls: list[datetime] = []
+    real = CellSafety.async_tick
+
+    async def counted(self: CellSafety, now: datetime) -> None:
+        calls.append(now)
+        await real(self, now)
+
+    monkeypatch.setattr(CellSafety, "async_tick", counted)
+    hass, entry = bench.c.hass, bench.c.entry
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await wait_guard_open(hass, entry)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    live: SparkCoordinator = entry.runtime_data
+    assert calls  # the first look, made by the check's own start
+    await live.cells.async_stop()
+    looked = len(calls)
+    bench.freezer.tick(cell_loop.LOOK_EVERY * 2)
+    async_fire_time_changed(hass, datetime.now(UTC))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert len(calls) == looked
 
 
 async def test_a_stop_that_ended_while_down_in_protect_says_0_a(bench: Bench) -> None:
