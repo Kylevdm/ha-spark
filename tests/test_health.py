@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,7 @@ import httpx
 import pytest
 import respx
 from websockets.asyncio.server import ServerConnection, serve
+from websockets.http11 import Request, Response
 
 from ha_spark import health
 from ha_spark.config import Settings
@@ -783,6 +785,32 @@ async def test_check_ha_websocket_hides_the_close_reason() -> None:
     # The numeric close code is kept so the failure is still specific.
     assert "code=1011" in res.detail
     assert canary not in res.detail
+
+
+async def test_check_ha_websocket_dropped_connection_fails() -> None:
+    async def drop(ws: ServerConnection) -> None:
+        ws.transport.abort()  # No close frame, as when the network goes away.
+
+    async with serve(drop, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        res = await check_ha_websocket(
+            Settings(ha_url=f"http://127.0.0.1:{port}", ha_token="tok")
+        )
+    assert res.status is Status.FAIL
+    assert res.detail.endswith(": ConnectionClosed (code=None)")
+
+
+async def test_check_ha_websocket_names_the_http_status() -> None:
+    def refuse(connection: ServerConnection, request: Request) -> Response:
+        return connection.respond(HTTPStatus.NOT_FOUND, "CANARY_BODY")
+
+    async with serve(_auth_ok_handler, "127.0.0.1", 0, process_request=refuse) as server:
+        port = server.sockets[0].getsockname()[1]
+        res = await check_ha_websocket(
+            Settings(ha_url=f"http://127.0.0.1:{port}", ha_token="tok")
+        )
+    assert res.status is Status.FAIL
+    assert res.detail.endswith(": InvalidStatus (status=404)")
 
 
 # --- household clock and inverter clock (#161) ---

@@ -3,17 +3,21 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 
 import pytest
+import websockets
 from websockets.asyncio.client import connect
 from websockets.asyncio.server import ServerConnection, serve
+from websockets.frames import Close
 
 from ha_spark.ha.models import StateChangedEvent
 from ha_spark.ha.websocket import (
     HomeAssistantAuthError,
     HomeAssistantWebSocket,
     _authenticate,
+    _ws_failure,
 )
 
 
@@ -482,3 +486,40 @@ async def test_reconnect_log_carries_no_close_reason(
     assert "code=1011" in caplog.text
     assert canary not in caplog.text
     assert "WebSocket authenticated (HA 2026.6.0)" in caplog.text
+
+
+@pytest.mark.parametrize("exc, expected", [
+    # The server's code wins; ours is used when it never sent one.
+    (websockets.ConnectionClosedError(Close(1011, "CANARY"), Close(1000, "CANARY"), True),
+     "ConnectionClosed (code=1011)"),
+    (websockets.ConnectionClosedError(None, Close(1009, "CANARY")),
+     "ConnectionClosed (code=1009)"),
+    (websockets.ConnectionClosedError(None, None), "ConnectionClosed (code=None)"),
+    (OSError(errno.EHOSTUNREACH, "CANARY"), "OSError (EHOSTUNREACH)"),
+    (OSError("CANARY"), "OSError"),
+])
+def test_ws_failure_names_a_code_but_no_text(exc: Exception, expected: str) -> None:
+    assert _ws_failure(exc) == expected
+
+
+async def test_rejected_auth_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("ha_spark.ha.websocket._BACKOFF_SCHEDULE", (0,))
+    connections: list[ServerConnection] = []
+
+    async def handler(ws: ServerConnection) -> None:
+        connections.append(ws)
+        await ws.send(json.dumps({"type": "auth_required"}))
+        await ws.recv()
+        await ws.send(json.dumps({"type": "auth_invalid"}))
+
+    async with serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        client = HomeAssistantWebSocket(f"ws://127.0.0.1:{port}", "test-token")
+        client.start()
+        assert client._task is not None
+        done, _ = await asyncio.wait({client._task}, timeout=2)
+        if not done:
+            await client.stop()
+    assert done, "the client kept running after a rejected auth"
+    assert isinstance(client._task.exception(), HomeAssistantAuthError)
+    assert len(connections) == 1

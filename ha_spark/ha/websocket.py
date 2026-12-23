@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import itertools
 import json
 import re
@@ -61,12 +62,16 @@ def _ws_failure(exc: BaseException) -> str:
     """Describe a connection failure with our own words, never HA's close reason.
 
     A ``ConnectionClosed`` carries the server's close reason in its text, so only
-    the exception class and the numeric close code are reported.
+    the exception class and a numeric code or errno name are reported.
     """
     if isinstance(exc, websockets.ConnectionClosed):
         close = exc.rcvd if exc.rcvd is not None else exc.sent
         code = close.code if close is not None else None
         return f"ConnectionClosed (code={code})"
+    if isinstance(exc, websockets.InvalidStatus):
+        return f"InvalidStatus (status={exc.response.status_code})"
+    if isinstance(exc, OSError) and exc.errno is not None and exc.errno in errno.errorcode:
+        return f"{type(exc).__name__} ({errno.errorcode[exc.errno]})"
     return type(exc).__name__
 
 
