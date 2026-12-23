@@ -349,8 +349,8 @@ function packLine(id, pack) {
     }
     const cells = pack.max_cell_v != null && pack.min_cell_v != null
         ? `, cells ${packFigure(pack.min_cell_v, 2)}–${packFigure(pack.max_cell_v, 2)} V` : "";
-    return html`<strong>${id}</strong> — Trusted: ${packFigure(pack.soc_pct)}%,
-        ${packFigure(pack.current_a)} A${cells}.`;
+    return html`<strong>${id}</strong> — Trusted: ${packFigure(pack.soc_pct)}%, ${
+        packFigure(pack.current_a)} A${cells}.`;
 }
 
 function cellSafetyRows(rows, safety) {
