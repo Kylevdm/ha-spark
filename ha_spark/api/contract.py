@@ -454,9 +454,13 @@ def _finite(value: object, ndigits: int) -> float | None:
 def plan_block(
     plan: ChargePlan | None, computed_at: datetime | None, soc_observation_ok: bool,
     now: datetime, timezone: str, holds: tuple[HoldRecord, ...],
-    *, guard_limited: bool = False, api_version: int = API_VERSION,
+    *, guard_limited: bool = False, api_version: int = API_VERSION, include_later: bool = False,
 ) -> dict[str, object] | None:
-    """Allowlisted numbers and status; never device identifiers or driver text."""
+    """Allowlisted numbers and status; never device identifiers or driver text.
+
+    ``include_later`` adds ``later_change`` for the ingress status only; the
+    integration's plan summary never carries it.
+    """
     if plan is None or computed_at is None:
         return None
     # An unloadable zone degrades to UTC, as everywhere else, never a failed heartbeat;
@@ -480,7 +484,7 @@ def plan_block(
     soc_trusted = plan.soc.ok and soc_observation_ok
     export_pct = _finite(plan.export_soc_needed_pct, 0) if soc_trusted else None
     export_at = _instant(plan.export_soc_needed_at) if export_pct is not None else None
-    return {
+    block: dict[str, object] = {
         "computed_at": computed_at.isoformat(),
         "soc_trusted": soc_trusted,
         "charge_needed_kwh": _finite(plan.required_kwh, 2) if soc_trusted else None,
@@ -506,6 +510,12 @@ def plan_block(
             "reason": status.next_reason if soc_trusted else _SOC_MASKED,
         } if status is not None and status.next_at is not None else None,
     }
+    if include_later:
+        block["later_change"] = {
+            "at": status.later_at.isoformat(), "action": status.later_action,
+            "reason": status.later_reason if soc_trusted else _SOC_MASKED,
+        } if status is not None and status.later_at is not None else None
+    return block
 
 
 def v2l_block(session: V2LSession | None, settings: Settings | None) -> dict[str, object] | None:

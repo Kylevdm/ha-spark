@@ -9,6 +9,12 @@
       "action": "hold",
       "sentence": "Battery held for a smart-charge dispatch until 17:30."
     },
+    "later": {
+      "at": "2026-01-16T17:30:00+00:00",
+      "action": "idle",
+      "sentence": "Nothing to charge, export or hold right now."
+    },
+    "target_pct": 24,
     "applied": true,
     "fallback": null,
     "soc_trusted": true,
@@ -18,7 +24,8 @@
     "status": "ok",
     "pct": 30,
     "age_s": 12,
-    "reason": null
+    "reason": null,
+    "min_pct": 20
   },
   "link": {
     "solar_source": "entities",

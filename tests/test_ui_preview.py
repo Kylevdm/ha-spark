@@ -403,8 +403,9 @@ def test_fixture_keys_match_real_routes(
                 if fixture["plan"] is not None and real["plan"] is not None:
                     assert fixture["plan"].keys() == real["plan"].keys(), route
                     assert fixture["plan"]["now"].keys() == real["plan"]["now"].keys(), route
-                    if fixture["plan"]["next"] is not None and real["plan"]["next"] is not None:
-                        assert fixture["plan"]["next"].keys() == real["plan"]["next"].keys()
+                    for key in ("next", "later"):
+                        if fixture["plan"][key] is not None and real["plan"][key] is not None:
+                            assert fixture["plan"][key].keys() == real["plan"][key].keys(), route
     native_shaped = (scenario in NATIVE_MODE_SCENARIOS
                      or scenario in ("home-unreachable", "home-packs", "home-packs-recovering"))
     assert respx_mock.calls.call_count == (0 if native_shaped else 1)

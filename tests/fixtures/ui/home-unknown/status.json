@@ -9,6 +9,12 @@
       "action": "charge",
       "sentence": "Charging 3.5 kWh to reach 33% by 05:30."
     },
+    "later": {
+      "at": "2026-01-17T05:30:00+00:00",
+      "action": "idle",
+      "sentence": "Nothing to charge, export or hold right now."
+    },
+    "target_pct": 33,
     "applied": false,
     "fallback": null,
     "soc_trusted": true,
@@ -18,7 +24,8 @@
     "status": "ok",
     "pct": 64,
     "age_s": 20,
-    "reason": null
+    "reason": null,
+    "min_pct": 20
   },
   "link": {
     "solar_source": "entities",
