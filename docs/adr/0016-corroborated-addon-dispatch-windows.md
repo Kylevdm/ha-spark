@@ -56,8 +56,12 @@ when its own evidence corroborates it.
   release the hold, which lasts at least to that end and no longer on the
   add-on's account. The one exception is the window-start release
   ([ADR-0020](0020-window-start-release.md)): it can end a backed hold early, and for
-  the rest of that overnight window a corroborated window starts no new one. Holds the entity formed with no add-on window behind them
-  release exactly as before. Nothing is persisted: a restart forgets the
+  the rest of that overnight window a corroborated window starts no new one,
+  unless the battery is seen discharging, a fresh read of the window fails, the
+  site leaves Optimise or the authority epoch changes. Holds the entity formed
+  with no add-on window behind them release exactly as before, apart from the
+  window-start release, which ends them like any other hold, with those same
+  exceptions. Nothing is persisted: a restart forgets the
   backing and the entity decides again.
 
 ## Consequences

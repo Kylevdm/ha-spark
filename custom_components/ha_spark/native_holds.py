@@ -342,12 +342,14 @@ class NativeHolds:
         read shows the same charge window with a current above zero (the
         guard-clamped resident value) and within the guard's present allowance, the
         last verified current write (a guard cut included) is above zero, a fresh
-        read shows grid charging permitted, and SoC allows an increase.
+        read shows grid charging permitted, and SoC allows an increase. No cell stop may
+        be running on the bank, verified 0 A or not.
         """
         c = self.coordinator
         guard = c.guard
         soc = getattr(c, "soc", None)
-        if guard is None or soc is None or not soc.increases_allowed(inverter.bank_id):
+        if (guard is None or soc is None or not soc.increases_allowed(inverter.bank_id)
+                or c.writes.cell_limited(inverter.bank_id)):
             return False
         plan = c.writes.plan_windows.get(inverter.id)
         reading = c.native.reading(inverter, "holding_43141")
@@ -396,8 +398,10 @@ class NativeHolds:
 
         Needs ``overnight`` (every inverter's fresh window covers now, no battery seen
         discharging). The first release in a window occurrence also needs the plan's
-        charge; after it the release holds for that occurrence without it, until
-        discharge is seen there, which ends window releases for that occurrence.
+        charge, and so does any later one: the occurrence marker never retires a hold,
+        it only keeps a new one from starting, so a hold that came back needs every
+        first-release condition again. Discharge seen there after a release ends
+        window releases for that occurrence.
         """
         end = self._window_end(inverter, expected, now) if overnight else None
         if end is None:
@@ -407,8 +411,12 @@ class NativeHolds:
             # Discharge seen: no window release here until that occurrence ends,
             # even if the resident window has changed meanwhile.
             return None
-        if (marker is not None and marker[0] == end
+        state = self.coordinator.authority.state
+        held = state is not None and any(h.device == hold_device(inverter)
+                                         for h in state.holds)
+        if (not held and marker is not None and marker[0] == end
                 and (marker[1], marker[2]) == (expected.epoch, expected.store_id)):
+            # No hold record to retire: the marker only suppresses a new hold.
             return end
         return end if self._plan_charge(inverter, expected, now) else None
 
@@ -508,8 +516,9 @@ class NativeHolds:
         active = any(h.owned and not h.pending_release and (
             h.confirmed or h.cause == "dispatch" and h.trusted_end is not None
             and now < h.trusted_end) for h in records)
+        otherwise = ev_wanted or dispatch_end is not None or active
         # A needed charge in the resident window outranks every EV or dispatch cause (#1006).
-        wanted = window_end is None and (ev_wanted or dispatch_end is not None or active)
+        wanted = window_end is None and otherwise
         if wanted:
             self.backoff.pop(inverter.id, None)
             mismatch = False
@@ -590,7 +599,9 @@ class NativeHolds:
         # No hold wanted: a handover ends with the ordinary release.
         if inverter.id in c.writes.handovers:
             self._drop_handover(inverter)
-        if window_end is None:
+        if window_end is None or not otherwise:
+            # An ordinary clearance inside the window is an ordinary release too
+            # (#1006): no window recheck, marker or notice.
             return await self._release(inverter, expected, now)
         pending = {h.cause: h.pending_release for h in records}
         owned = any(h.confirmed and h.owned for h in records)
@@ -754,11 +765,14 @@ class NativeHolds:
 
                     result = await async_write_power_locked(
                         c.native, inverter, "on", recheck=recheck)
-                    if result.outcome == "refused" and result.reason == "limits":
-                        return False  # the start check again, lost since: not a failed release
+                    if result.outcome == "refused" and (window is not None
+                                                        or result.reason == "limits"):
+                        # A refused window release spends none of the failure budget,
+                        # whatever the reason; an ordinary one is refused without
+                        # accounting only through the start check, as before.
+                        return False
                     mismatch = result.mismatch
-                    if (result.outcome == "refused" and result.reason == "window_closed"
-                            or result.outcome == "unchanged" and window_refusal() is not None):
+                    if result.outcome == "unchanged" and window_refusal() is not None:
                         # The window condition lapsed, not the hardware: keep the hold
                         # without spending the release's failure budget.
                         return False

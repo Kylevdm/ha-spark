@@ -1572,15 +1572,15 @@ back. **Known gap:** an accepted native connection limit lower than
 Only fresh EV or dispatch evidence can start a hold. Charging, Boosting or Delivering can start
 an EV hold even without a dispatch; eco+ Diverting does not. A verified charge window with fresh
 battery evidence showing no discharge can prevent a new EV hold, but cannot clear a confirmed
-one. A hold outranks fallback and export.
+one, except through the window-start release. A hold outranks fallback and export.
 
 **A needed overnight charge runs from the start of the window**, on an integration-owned site in
 Optimise. An EV or dispatch hold that started earlier is released once the inverter's charge window
 opens, if the plan's latest verified window for that inverter asks for a charge (an apply in the last
 40 minutes) and no battery is seen discharging. The integration sends **ha-spark protection** once.
 For the rest of that window no new hold starts unless the battery is seen discharging, a fresh read of
-the window fails or the site leaves Optimise. Once discharge is seen, holds work as usual until the
-window ends. A live dispatch handover is left alone.
+the window fails, the site leaves Optimise or the authority epoch changes. Once discharge is seen,
+holds work as usual until the window ends. A live dispatch handover is left alone.
 
 **Known gap:** a dispatch that starts inside the overnight charge window starts no dispatch hold, not
 even for the part after the window ends

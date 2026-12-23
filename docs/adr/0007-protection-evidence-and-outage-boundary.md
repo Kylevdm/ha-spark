@@ -11,7 +11,7 @@ On an integration-owned site the integration owns protection while Home Assistan
 - **Fresh evidence only.** Unknown EV or dispatch evidence starts no new hold. On an integration-owned site a corroborated add-on window can also start a dispatch hold ([ADR-0016](0016-corroborated-addon-dispatch-windows.md)).
 - **Overnight, EV.** The overnight exception stops a new EV hold only inside a verified battery charge window **and** when fresh battery-direction evidence shows no discharge into the car. Missing or discharging power evidence applies protection.
 - **Overnight, dispatch: known gap ([#1029](https://github.com/Kylevdm/ha-spark/issues/1029)).** A dispatch that starts inside the charge window starts no dispatch hold, whatever the battery does and even after the window ends, so only an EV hold protects the battery during it. An add-on-owned site compares the start with its configured overnight window. An integration-owned site compares it with the window freshly read from every inverter's Slot 1, and starts the hold if any of them can't be read or doesn't cover it.
-- **After a window-start release** no new hold starts on that inverter for the rest of that overnight window, unless the battery is seen discharging, a fresh read of the window fails or the site leaves Optimise ([ADR-0020](0020-window-start-release.md)).
+- **After a window-start release** no new hold starts on that inverter for the rest of that overnight window, unless the battery is seen discharging, a fresh read of the window fails, the site leaves Optimise or the authority epoch changes ([ADR-0020](0020-window-start-release.md)).
 
 ## How a hold ends
 

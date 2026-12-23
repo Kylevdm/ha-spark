@@ -43,28 +43,32 @@ On an integration-owned site a hold can also end by the **window-start release**
   withdraws the last one), asking for more than 0 A, and equal to the fresh
   resident charge window. The resident current must be above zero and within the
   guard's present allowance, the last verified current write above zero, a fresh
-  read must show grid charging permitted, and SoC must allow an increase. This
-  record is kept in memory only. The add-on's summary `plan` block is display-only and is not used.
+  read must show grid charging permitted, and SoC must allow an increase. Every
+  later release in that occurrence needs all of this again: the marker never retires
+  a hold, so a hold that came back (a failed re-read, discharge seen) is released
+  only under the same conditions as the first one. This record is kept in memory
+  only. The add-on's summary `plan` block is display-only and is not used.
 - **How.** No EV or dispatch hold is wanted on that inverter, so the ordinary
   release runs: guard lock, then bus lock, the write-time refusal check, the Slot 1
   restoration read-back, `pending_release` saved, On only to a readable switch with
   read-back. The window condition is re-judged (with a fresh evidence read) before
   each point that would retire the hold: a switch already On and the final write.
   The records are removed as in any release, and the owner gets one fixed-text
-  notice per window occurrence for the site. A refused window release restores
-  the records' earlier `pending_release`, so it never stands in for ordinary
-  clearance. `HoldRecord` is unchanged.
+  notice per window occurrence for the site. A refused window release — whatever
+  refused the On — restores the records' earlier `pending_release` and spends none
+  of the failure budget, so it never stands in for ordinary clearance.
+  `HoldRecord` is unchanged.
 - **For the rest of that occurrence.** Once a hold has actually been released, in
   the same authority epoch and store, no new EV or dispatch hold
   starts on that inverter while the window, mode and `overnight` conditions hold,
-  even if the plan's apply goes stale or the guard cuts the current to 0 A. This
-  stops the switch flapping. A failed fresh re-read (#981, #1024), leaving Optimise
-  or the window ending makes the normal start rules apply again. Seeing the battery
-  discharge inside the window does too, and then no further window release runs in
-  that occurrence, including discharge first seen at the write-time recheck. The
-  occurrence marker is memory only, keyed by the window's dated end (resolved to
-  the right fold in a repeated hour), so a restart forgets it. A new epoch needs
-  its own plan before the release runs again.
+  even if the plan's apply goes stale or the guard cuts the current to 0 A. The
+  marker only suppresses new holds; it never releases one. A failed fresh re-read
+  (#981, #1024), leaving Optimise or the window ending makes the normal start rules
+  apply again. Seeing the battery discharge inside the window does too, and then no
+  further window release runs in that occurrence, including discharge first seen at
+  the write-time recheck. The occurrence marker is memory only, keyed by the
+  window's dated end (resolved to the right fold in a repeated hour), so a restart
+  forgets it. A new epoch needs its own plan before the release runs again.
 
 ## Relation to other decisions
 
@@ -75,12 +79,10 @@ On an integration-owned site a hold can also end by the **window-start release**
   occurrence a corroborated window doesn't start a new one. It never reads the add-on
   list, so the add-on still can't end a hold. Outside the window a backed hold behaves
   as ADR-0016 says.
-- Cell safety check ([ADR-0019](0019-cell-safety-check.md)): its start check is asked
-  with the others before this release's `On`, so while a stop's 0 A isn't verified
-  the hold stays without spending the failure budget. With a verified 0 A the release
-  doesn't run either, because the plan's charge needs a resident current above zero;
-  and once an occurrence is marked released, the stop's cut to 0 A doesn't by itself
-  turn the switch Off, though discharge seen after it starts a hold again.
+- Cell safety check ([ADR-0019](0019-cell-safety-check.md)): no window release runs
+  while a stop lasts on the inverter's bank, verified 0 A or not. Once an occurrence
+  is marked released, the stop's cut to 0 A doesn't by itself turn the switch Off,
+  though discharge seen after it starts a hold again.
 
 ## Consequences
 
@@ -88,7 +90,12 @@ On an integration-owned site a hold can also end by the **window-start release**
 - Known limits: a released dispatch hold that lived only on its stored trusted end,
   with stale entity evidence, isn't recreated by a later failed re-read. EV evidence,
   live entity dispatches and corroborated windows still start a hold. An owner's own
-  Off (an unconfirmed record) is never released, as before. When a daytime dated
+  Off (an unconfirmed record) is never released, as before. An EV hold ended by this
+  release can't start again while the car's status is unknown, so the battery could
+  feed the car during the window if it stops charging, or after the window ends
+  (accepted by the owner, 2026-12-23: in 16 days of history the status never dropped
+  out during a charge). A battery reading up to 60 seconds old counts, so discharge
+  after a cut can go unseen that long. When a daytime dated
   purchase comes before the window, the add-on puts that purchase's current in Slot 1
   too (existing behaviour), so a positive resident current doesn't always mean an
   overnight need. The grid-charge permission check uses the polled 33132 frame (at
@@ -96,7 +103,8 @@ On an integration-owned site a hold can also end by the **window-start release**
   seen while a switch already reads On keeps the hold, and the Off follows on the
   next hold tick. A restart in the moment between saving a release's pending mark
   and the On finishing keeps that mark, as an ordinary release's does (a cancelled
-  task restores it).
+  task restores it; if the cancellation hits the save itself, the store writes
+  nothing until it is reloaded).
 - The release assumes the inverter keeps reporting grid charging permitted
   (33132 bit 5) while it's switched Off. If it doesn't, the plan's apply is refused
   under a hold and the release never fires. The live overnight check confirms this.

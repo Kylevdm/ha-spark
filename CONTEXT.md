@@ -504,7 +504,8 @@ handover to end. A dispatch hold ends on fresh evidence that no dispatch is
 running (unless an add-on window still backs it, ADR-0016), at its last trusted
 end time, or on explicit handover.
 A verified charge window with fresh battery-direction evidence showing no
-discharge can prevent a new EV hold, but cannot clear a confirmed one. A dispatch
+discharge can prevent a new EV hold, but cannot clear a confirmed one, except
+through the window-start release. A dispatch
 that starts inside that window starts no hold yet (#1029, a known gap). On an
 integration-owned site in Optimise, the **window-start release** also ends an EV
 or dispatch hold once the resident charge window opens and the plan needs a

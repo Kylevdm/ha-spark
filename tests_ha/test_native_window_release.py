@@ -1,4 +1,5 @@
 """A needed charge runs from the overnight window start, even under a hold (#1006, ADR-0020)."""
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -149,6 +150,37 @@ async def at(c: SparkCoordinator, freezer: FrozenDateTimeFactory, moment: dateti
     await tick(c)
 
 
+def planted_at_the_second_switch_read(
+    c: SparkCoordinator, transport: FakeSolisDevice, monkeypatch: pytest.MonkeyPatch,
+    plant: Callable[[], Awaitable[None]],
+) -> list[bool]:
+    """Run ``plant`` inside ``async_write_power_locked``, at its pre-write switch read.
+
+    The release's own switch read is the first one under both locks, so this is the
+    second: after the pending save, before the write-time recheck and the On. The
+    returned list records that the save had been reached when ``plant`` ran.
+    """
+    guard = c.guard
+    assert guard is not None
+    original = transport.read_holding
+    reads = 0
+    saved: list[bool] = []
+
+    async def read_holding(address: int, count: int, *, device_id: int = 1) -> Any:
+        nonlocal reads
+        if address == 43007 and guard.lock.locked() and c.native.lock.locked():
+            reads += 1
+            if reads == 2:
+                state = c.authority.state
+                assert state is not None
+                saved.append(all(h.pending_release for h in state.holds))
+                await plant()
+        return await original(address, count, device_id=device_id)
+
+    monkeypatch.setattr(transport, "read_holding", read_holding)
+    return saved
+
+
 @pytest.mark.parametrize("cause", ["ev", "dispatch"])
 async def test_the_evidence_night_releases_at_the_first_tick_inside_the_window(
     writer: SparkCoordinator, native_transport: FakeSolisDevice,
@@ -175,6 +207,14 @@ async def test_the_evidence_night_releases_at_the_first_tick_inside_the_window(
     # Read back after the On, and Slot 1 re-read before it.
     reads = [t.address for t in native_transport.traffic if t.op == "read"]
     assert reads[-1] == 43007 and 43141 in reads
+    # The restoration read of 43141 happens before the On write (after the switch
+    # read), and the read-back of 43007 only after it.
+    traffic = native_transport.traffic
+    on = next(i for i, t in enumerate(traffic) if t.op == "write" and t.address == 43007)
+    before_on = [t.address for t in traffic[:on] if t.op == "read"]
+    after_on = [t.address for t in traffic[on:] if t.op == "read"]
+    assert before_on[-2:] == [43141, 43007]
+    assert after_on and after_on[-1] == 43007
     assert [call.kwargs["message"] for call in notice.call_args_list] == [WINDOW_RELEASE_MESSAGE]
     # The car (or dispatch) still live: no re-hold while the battery isn't discharging.
     for minutes in (1, 2, 30):
@@ -212,6 +252,44 @@ async def test_no_fresh_window_read_releases_nothing(
     await at(c, freezer, WINDOW_AT)
     assert switch_writes(native_transport) == [] and causes(c) == {"ev"}
     assert native_transport.holding[43007] == OFF
+
+
+@pytest.mark.parametrize("stale_during", [False, True])
+async def test_an_ordinary_clearance_inside_the_window_is_an_ordinary_release(
+    writer: SparkCoordinator, native_transport: FakeSolisDevice,
+    monkeypatch: pytest.MonkeyPatch, freezer: FrozenDateTimeFactory, stale_during: bool,
+) -> None:
+    """The fifth fresh not-charging report releases as on any other night.
+
+    No window recheck runs for it, so no marker and no window notice, and a plan
+    going stale mid-release doesn't keep the hold.
+    """
+    c = writer
+    notice = await night(c, monkeypatch, native_transport, freezer)
+
+    async def plant() -> None:
+        # The plan goes stale between the pending save and the On.
+        plan = c.writes.plan_windows["inv1"]
+        c.writes.plan_windows["inv1"] = (
+            plan[0], plan[1], plan[2] - timedelta(minutes=41), *plan[3:])
+
+    if stale_during:
+        planted_at_the_second_switch_read(c, native_transport, monkeypatch, plant)
+    # Four fresh not-charging reports before the window, the fifth on the first
+    # tick inside it.
+    for minute in (26, 27, 28, 29):
+        freezer.move_to(datetime(2026, 12, 20, 23, minute, tzinfo=UTC))
+        c.hass.states.async_set("sensor.ev", "stopped", force_update=True)
+        stale_frames(c)
+        await tick(c)
+    freezer.move_to(WINDOW_AT)
+    c.hass.states.async_set("sensor.ev", "stopped", force_update=True)
+    stale_frames(c)
+    await tick(c)
+    assert switch_writes(native_transport) == [ON]
+    assert native_transport.holding[43007] == ON and causes(c) == set()
+    assert "inv1" not in c.holds.window_released
+    assert notice.call_count == 0
 
 
 @pytest.mark.parametrize("case", ["zero_current", "stale_plan", "other_window", "failed_apply"])
@@ -339,6 +417,56 @@ async def test_a_failed_reread_after_the_release_holds_again(
     assert notice.call_count == 1
 
 
+@pytest.mark.parametrize("case", ["cell_stop", "stale_plan", "grid_refused", "soc",
+                                  "guard_cut", "still_good"])
+async def test_a_hold_that_came_back_needs_every_first_release_condition(
+    writer: SparkCoordinator, native_transport: FakeSolisDevice,
+    monkeypatch: pytest.MonkeyPatch, freezer: FrozenDateTimeFactory, case: str,
+) -> None:
+    """The occurrence marker only suppresses new holds; it never retires one.
+
+    A hold that came back on a failed window read is released again only with the
+    plan, the grid permission, the SoC and the guard all still good, and no cell
+    stop on the bank, verified 0 A or not.
+    """
+    c = writer
+    await night(c, monkeypatch, native_transport, freezer)
+    await at(c, freezer, WINDOW_AT)
+    assert native_transport.holding[43007] == ON and causes(c) == set()
+    # A failed window read re-reads unknown, so the hold comes back (#981).
+    saved = [native_transport.holding.pop(43141 + n) for n in range(30)]
+    await at(c, freezer, WINDOW_AT + timedelta(minutes=1))
+    assert native_transport.holding[43007] == OFF and causes(c) == {"ev"}
+    # The read is good again; only the release's own conditions differ.
+    native_transport.set_holding(43141, saved)
+    moment = WINDOW_AT + timedelta(minutes=2)
+    if case == "cell_stop":
+        # A cell stop with a verified 0 A: the stop itself bars the release.
+        bank = await cell_stop(c)
+        assert c.guard is not None
+        async with c.guard.lock:
+            assert await c.writes.async_cell_cut_locked(bank) == {"inv1": "zero"}
+    elif case == "stale_plan":
+        # No apply since 23:00: by 00:20 that plan is past its 40 minutes.
+        moment = WINDOW_AT + timedelta(minutes=50)
+    elif case == "grid_refused":
+        # A fresh read shows grid charging not permitted.
+        native_transport.set_input(33132, [0] * 21)
+    elif case == "soc":
+        monkeypatch.setattr(c.soc, "increases_allowed", lambda bank: False)
+    elif case == "guard_cut":
+        # The guard's cut has landed: the resident current is 0 A.
+        native_transport.set_holding(43141, [0])
+    await at(c, freezer, moment)
+    if case == "still_good":
+        # With everything still good the hold is released again.
+        assert switch_writes(native_transport) == [ON, OFF, ON]
+        assert native_transport.holding[43007] == ON and causes(c) == set()
+    else:
+        assert switch_writes(native_transport) == [ON, OFF]
+        assert native_transport.holding[43007] == OFF and causes(c) == {"ev"}
+
+
 async def test_an_unreadable_switch_is_never_written_on(
     writer: SparkCoordinator, native_transport: FakeSolisDevice,
     monkeypatch: pytest.MonkeyPatch, freezer: FrozenDateTimeFactory,
@@ -359,21 +487,17 @@ async def test_the_write_time_recheck_refuses_a_window_that_closed_meanwhile(
 ) -> None:
     c = writer
     await night(c, monkeypatch, native_transport, freezer)
-    original = c.writes.async_restoration_held
-    mutated: list[bool] = []
 
-    async def restoration(inverter: Any, *, epoch: int, handover: bool = False) -> bool:
-        ok = await original(inverter, epoch=epoch, handover=handover)
-        # The plan's current reads zero between the restoration read and the On.
+    async def plant() -> None:
+        # The plan's current reads zero between the pending save and the On.
         reading = c.native.readings["inv1"]["holding_43141"]
         assert reading.registers is not None
         c.native.readings["inv1"]["holding_43141"] = type(reading)(
             reading.read_at, (0, *reading.registers[1:]), reading.epoch)
-        mutated.append(ok)
-        return ok
-    monkeypatch.setattr(c.writes, "async_restoration_held", restoration)
+
+    saved = planted_at_the_second_switch_read(c, native_transport, monkeypatch, plant)
     await at(c, freezer, WINDOW_AT)
-    assert mutated == [True]
+    assert saved == [True]
     assert switch_writes(native_transport) == []
     assert native_transport.holding[43007] == OFF and causes(c) == {"ev"}
     # A refused window release never counts as ordinary clearance (one stopped report).
@@ -730,6 +854,33 @@ async def test_a_window_lapsing_at_the_write_keeps_the_release_budget(
     assert all(h.release_refused_reason is None and not h.pending_release for h in state.holds)
 
 
+async def test_any_refusal_at_the_on_write_spends_no_failure_budget(
+    writer: SparkCoordinator, native_transport: FakeSolisDevice,
+    monkeypatch: pytest.MonkeyPatch, freezer: FrozenDateTimeFactory,
+) -> None:
+    """Whatever refused the On, a window release counts no failure for it."""
+    c = writer
+    await night(c, monkeypatch, native_transport, freezer)
+    original_reason = c.native.write_reason
+    planted = [False]
+
+    async def plant() -> None:
+        planted[0] = True  # the gateway turns read-only between the save and the On
+
+    monkeypatch.setattr(c.native, "write_reason", lambda inverter: "read_only" if planted[0]
+                         else original_reason(inverter))
+    saved = planted_at_the_second_switch_read(c, native_transport, monkeypatch, plant)
+    await at(c, freezer, WINDOW_AT)
+    assert saved == [True]
+    assert switch_writes(native_transport) == []
+    assert native_transport.holding[43007] == OFF and causes(c) == {"ev"}
+    assert "inv1" not in c.holds.backoff
+    state = c.authority.state
+    assert state is not None
+    assert all(h.release_refused_since is None and h.release_refused_reason is None
+               and not h.pending_release for h in state.holds)
+
+
 @pytest.mark.parametrize("gate", ["guard_cut_pending", "soc_untrusted"])
 async def test_the_first_release_waits_for_the_guard_and_soc(
     writer: SparkCoordinator, native_transport: FakeSolisDevice,
@@ -882,6 +1033,37 @@ async def test_a_cell_stop_at_a_verified_zero_never_runs_the_window_release(
     assert "inv1" not in c.holds.window_released
 
 
+async def test_no_window_release_during_a_stop_with_the_switch_already_on(
+    writer: SparkCoordinator, native_transport: FakeSolisDevice,
+    monkeypatch: pytest.MonkeyPatch, freezer: FrozenDateTimeFactory,
+) -> None:
+    """A stop whose cut hasn't landed: a switch already On retires no hold.
+
+    The hold that came back leaves the switch On, as one formed on a failed window
+    read does (#982); the start check isn't asked at that retirement point, so the
+    stop itself must bar the window release, verified 0 A or not.
+    """
+    c = writer
+    await night(c, monkeypatch, native_transport, freezer)
+    await at(c, freezer, WINDOW_AT)
+    assert native_transport.holding[43007] == ON and causes(c) == set()
+    saved = [native_transport.holding.pop(43141 + n) for n in range(30)]
+    await at(c, freezer, WINDOW_AT + timedelta(minutes=1))
+    assert native_transport.holding[43007] == OFF and causes(c) == {"ev"}
+    native_transport.set_holding(43141, saved)
+    # A cell runs high; the loop's cut hasn't verified its 0 A yet, and the resident
+    # current is still the plan's.
+    await cell_stop(c)
+    # The switch is On again, as when a hold forms while the window read is unknown.
+    native_transport.set_holding(43007, [ON])
+    await at(c, freezer, WINDOW_AT + timedelta(minutes=2))
+    # No retirement without an On write: the hold stands and takes the switch back.
+    assert switch_writes(native_transport) == [ON, OFF, OFF]
+    assert native_transport.holding[43007] == OFF and causes(c) == {"ev"}
+    await at(c, freezer, WINDOW_AT + timedelta(minutes=3))
+    assert native_transport.holding[43007] == OFF and causes(c) == {"ev"}
+
+
 async def test_a_stop_first_seen_at_the_on_write_leaves_no_pending_mark(
     writer: SparkCoordinator, native_transport: FakeSolisDevice,
     monkeypatch: pytest.MonkeyPatch, freezer: FrozenDateTimeFactory,
@@ -889,15 +1071,13 @@ async def test_a_stop_first_seen_at_the_on_write_leaves_no_pending_mark(
     """The limits refusal after the save: the earlier pending_release is restored."""
     c = writer
     await night(c, monkeypatch, native_transport, freezer)
-    original = c.writes.async_restoration_held
 
-    async def restoration(inverter: Any, *, epoch: int, handover: bool = False) -> bool:
-        ok = await original(inverter, epoch=epoch, handover=handover)
-        await cell_stop(c)  # a cell runs high between the schedule read and the On
-        return ok
+    async def plant() -> None:
+        await cell_stop(c)  # a cell runs high between the pending save and the On
 
-    monkeypatch.setattr(c.writes, "async_restoration_held", restoration)
+    saved = planted_at_the_second_switch_read(c, native_transport, monkeypatch, plant)
     await at(c, freezer, WINDOW_AT)
+    assert saved == [True]
     assert switch_writes(native_transport) == []
     assert native_transport.holding[43007] == OFF and causes(c) == {"ev"}
     state = c.authority.state
@@ -905,6 +1085,7 @@ async def test_a_stop_first_seen_at_the_on_write_leaves_no_pending_mark(
     assert all(h.release_refused_since is None and h.release_refused_reason is None
                and not h.pending_release for h in state.holds)
     assert "inv1" not in c.holds.backoff
+    assert "inv1" not in c.holds.window_released
 
 
 @pytest.mark.parametrize("cause", ["ev", "dispatch"])
