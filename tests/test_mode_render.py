@@ -5,7 +5,7 @@ from collections.abc import Iterator
 
 import pytest
 
-from tests.test_ui_guard import assert_no_dumps
+from tests.test_ui_guard import assert_no_dumps, shoot
 from tests.test_ui_preview import fixture_payload
 from tests.ui_preview import FIXED_TIME, TIMEZONE
 
@@ -127,8 +127,7 @@ def test_mode_deck_details(mode_page, preview_origin, width):
         assert fixture_payload(scenario, "mode")["planned_export"]["id"] in content
     assert_no_dumps(mode_page, "mode")
     shot = SHOTS / scenario / f"mode-details-{width}.png"
-    shot.parent.mkdir(parents=True, exist_ok=True)
-    mode_page.screenshot(path=shot, full_page=True)
+    shoot(mode_page, shot)
     assert not errors
 
 
@@ -200,8 +199,7 @@ def test_manual_sheet_previews_and_confirms_a_changed_deadline(mode_page, previe
     assert sheet.get_by_text("16-01-2026 · Europe/London", exact=True).is_visible()
     assert sheet.get_by_label("Keep car protection on").is_checked()
     shot = SHOTS / scenario
-    shot.mkdir(parents=True, exist_ok=True)
-    mode_page.screenshot(path=shot / f"manual-confirm-{width}.png")
+    shoot(mode_page, shot / f"manual-confirm-{width}.png", full_page=False)
     sheet.get_by_role("button", name="One hour", exact=True).click()
     pw.expect(sheet.get_by_role("button", name="Take control until about 13:00")).to_be_enabled()
     sheet.get_by_role("button", name="Until resumed", exact=True).click()
@@ -219,7 +217,7 @@ def test_manual_sheet_previews_and_confirms_a_changed_deadline(mode_page, previe
     assert len(requests) == 1  # The conflict only re-reads; it does not repeat the POST.
     assert previews == ["until_tomorrow", "one_hour", "until_resumed", "until_tomorrow",
                         "until_tomorrow"]
-    mode_page.screenshot(path=shot / f"manual-changed-{width}.png")
+    shoot(mode_page, shot / f"manual-changed-{width}.png", full_page=False)
     new_button.click()
     pw.expect(sheet).to_have_count(0)
     assert [(verb, kind) for verb, kind, _ in requests] == [("POST", "mode")] * 2
@@ -358,8 +356,7 @@ def test_end_supervision_confirms_the_selected_id_without_prompt(mode_page, prev
     assert not requests
     button.click()
     shot = SHOTS / "mode-supervision" / "mode-end-confirm-390.png"
-    shot.parent.mkdir(parents=True, exist_ok=True)
-    mode_page.screenshot(path=shot, full_page=True)
+    shoot(mode_page, shot)
     dialog.get_by_role("button", name="Confirm end supervision").click()
     pw.expect(main.get_by_role("status")).to_have_text(
         "Supervision request accepted. Verify the record and device state below.",

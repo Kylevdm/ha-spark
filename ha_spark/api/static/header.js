@@ -50,11 +50,18 @@ export function headerStatus(health) {
     };
 }
 
-export function HeaderStatus({health}) {
-    const {mode, fallbackOff, notices} = headerStatus(health);
-    return html`<p class="header-bar">Operating mode: <strong>${mode}</strong>
-        ${fallbackOff ? " · Fallback off" : null}</p>
-        ${notices.length ? html`<div class="header-notice">
-            ${notices.map(notice => html`<p key=${notice}>${notice}</p>`)}
-        </div>` : null}`;
+// The mode and fallback, on every screen. The words for a problem are in the notices.
+export function StatusLine({health}) {
+    const {mode, fallbackOff} = headerStatus(health);
+    const active = health.authority?.fallback?.active === true;
+    return html`<p class="header-bar"><span>Operating mode: <strong>${mode}</strong></span>
+        <span class=${active ? "is-active" : null}>${active ? "Fallback active"
+            : fallbackOff ? "Fallback off" : "Fallback unknown"}</span></p>`;
+}
+
+export function StatusNotices({health}) {
+    const {notices} = headerStatus(health);
+    return notices.length ? html`<div class="header-notice">
+        ${notices.map(notice => html`<p key=${notice}>${notice}</p>`)}
+    </div>` : null;
 }

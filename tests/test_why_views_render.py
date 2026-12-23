@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from tests.test_ui_guard import assert_no_dumps
+from tests.test_ui_guard import assert_no_dumps, shoot
 from tests.test_ui_preview import fixture_payload
 from tests.test_ui_render import SHOTS
 from tests.test_ui_render import browser as browser
@@ -134,8 +134,7 @@ def test_why_views(browser, preview_origin, width):
             current_x if width == 390 else original_scroll, abs=1,
         )
         shot = SHOTS / scenario / f"plan-timeline-{width}.png"
-        shot.parent.mkdir(parents=True, exist_ok=True)
-        page.screenshot(path=shot, full_page=True)
+        shoot(page, shot)
 
         start = datetime.fromisoformat(timeline["today_start"])
         end = datetime.fromisoformat(timeline["slots"][-1]["start"]) + timedelta(minutes=30)
@@ -186,7 +185,7 @@ def test_why_views(browser, preview_origin, width):
         assert chart.count() == 1 and chart.inner_html() == original_chart
         if width == 390:
             assert chart.evaluate("el => el.scrollLeft") == pytest.approx(current_x, abs=1)
-            page.screenshot(path=SHOTS / scenario / "plan-ledger-390.png", full_page=True)
+            shoot(page, SHOTS / scenario / "plan-ledger-390.png")
         else:
             assert chart.evaluate("el => el.scrollLeft") == original_scroll
         chart_box = chart.bounding_box()

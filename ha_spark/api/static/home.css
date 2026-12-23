@@ -1,0 +1,84 @@
+/* #854: Home, the status ledger. #857 places savings beside status above 64rem. */
+.home h1 { margin-top: 0; }
+.home-ledger {
+    margin: 0;
+    padding: 0 1rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: .5rem;
+}
+.home-site { margin-top: .75rem; }
+.home-row {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: .15rem;
+    padding: .7rem 0;
+    border-top: 1px solid var(--border-soft);
+}
+.home-row:first-child { border-top: 0; }
+.home-row dt { color: var(--muted); font-weight: 600; }
+.home-row dd { margin: 0; overflow-wrap: anywhere; }
+.home-row-warn dd { color: var(--warning); }
+.home-plan.is-greyed, .home-plan.is-greyed dd { color: var(--muted); }
+.home-notice {
+    margin: 0 0 .6rem;
+    padding: .6rem .8rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-inline-start: .3rem solid var(--warning);
+    border-radius: .4rem;
+}
+.home-muted { color: var(--muted); }
+.home-paused { display: block; margin-top: .35rem; color: var(--muted); }
+.home-chip {
+    padding: 0 .35rem;
+    border: 1px solid var(--border);
+    border-radius: .25rem;
+    font-size: .85rem;
+    text-transform: uppercase;
+    letter-spacing: .03em;
+}
+.home-devices { margin: .2rem 0 0; padding-inline-start: 1.1rem; }
+.home-update { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.home-update span { color: var(--muted); }
+.home-update button { margin: 0; }
+@media (width >= 30rem) {
+    .home-row { grid-template-columns: 7.5rem minmax(0, 1fr); gap: 1rem; }
+}
+/* #857: Home savings */
+.home-columns { display: grid; gap: 1rem; align-items: start; }
+.home-status, .home-savings { min-width: 0; }
+.home-savings {
+    padding: 1rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: .5rem;
+    overflow-wrap: anywhere;
+}
+.home-savings h2 { margin: 0; font-size: 1.125rem; }
+.home-savings-note { margin: .35rem 0 0; color: var(--muted); font-size: .9rem; }
+.home-savings-table { width: 100%; margin-top: .7rem; border-collapse: collapse; }
+.home-savings-table th, .home-savings-table td {
+    padding: .5rem .75rem .5rem 0;
+    border-top: 1px solid var(--border-soft);
+    text-align: start;
+    vertical-align: top;
+}
+.home-savings-table :is(th, td):last-child { padding-inline-end: 0; }
+.home-savings-table thead th { border-top: 0; color: var(--muted); font-size: .85rem; }
+.home-savings-table th[scope="row"] { font-weight: 600; }
+.home-money { font-weight: 600; font-variant-numeric: tabular-nums; }
+.home-coverage { color: var(--muted); font-size: .9rem; }
+.home-axle { margin: .7rem 0 0; padding-inline-start: 1.1rem; }
+.home-free { margin: .7rem 0 0; }
+.home-savings-caption {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+@media (width > 64rem) {
+    .home-columns { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+}

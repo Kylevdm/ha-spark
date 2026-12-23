@@ -1,0 +1,7 @@
+.stats-ranges, .stats-metrics { display: flex; flex-wrap: wrap; gap: .5rem 1rem; }
+.stats-ranges { margin-block: .5rem; }
+.stats-ranges button { margin: 0; }
+.stats-ranges button[aria-pressed="true"] { border-color: var(--accent); font-weight: bold; }
+.stats-metrics dt { color: var(--muted); }
+.stats-series { stroke: var(--accent); }
+.stats-bar { fill: var(--accent); }
