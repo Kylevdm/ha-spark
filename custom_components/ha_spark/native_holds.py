@@ -751,6 +751,11 @@ class NativeHolds:
                     if not handover and c.writes.fallback_reverifying(inverter, expected.epoch):
                         # The cell stop made fallback verify its schedule again: just wait.
                         return False
+                    if window is not None and (
+                            self._refusal(inverter, expected, release=True) is not None
+                            or not c.writes._limits_consistent()):
+                        # Refused, not a schedule mismatch: no failure for a window release.
+                        return False
                     reason = "schedule_unverified"
                 if reason is None:
                     if not await self._replace(inverter, tuple(h.model_copy(update={

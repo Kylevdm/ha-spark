@@ -881,6 +881,84 @@ async def test_any_refusal_at_the_on_write_spends_no_failure_budget(
                and not h.pending_release for h in state.holds)
 
 
+@pytest.mark.parametrize("refusal", ["read_only", "limits"])
+async def test_a_refusal_at_the_restoration_step_spends_no_failure_budget(
+    writer: SparkCoordinator, native_transport: FakeSolisDevice,
+    monkeypatch: pytest.MonkeyPatch, freezer: FrozenDateTimeFactory, refusal: str,
+) -> None:
+    """Only a schedule that doesn't match is a failure there, not a gate that closed."""
+    c = writer
+    await night(c, monkeypatch, native_transport, freezer)
+    original, reached = c.writes.async_restoration_held, []
+
+    async def restoration(inverter: Any, *, epoch: int, handover: bool = False) -> bool:
+        if refusal == "limits":
+            monkeypatch.setattr(c.writes, "_limits_consistent", lambda: False)
+        ok = await original(inverter, epoch=epoch, handover=handover)
+        if refusal == "read_only":
+            monkeypatch.setattr(c.native, "write_reason", lambda inverter: "read_only")
+        reached.append(ok)
+        return ok
+
+    monkeypatch.setattr(c.writes, "async_restoration_held", restoration)
+    await at(c, freezer, WINDOW_AT)
+    assert reached == [refusal == "read_only"]
+    assert switch_writes(native_transport) == [] and causes(c) == {"ev"}
+    assert "inv1" not in c.holds.backoff
+    state = c.authority.state
+    assert state is not None
+    assert all(h.release_refused_since is None and h.release_refused_reason is None
+               and not h.pending_release for h in state.holds)
+
+
+def switch_fails(transport: FakeSolisDevice, patch: pytest.MonkeyPatch) -> None:
+    """Every write to the power switch raises, as a dead gateway does."""
+    original = transport.write
+
+    async def write(address: int, *args: Any, **kwargs: Any) -> Any:
+        if address == 43007:
+            raise OSError("no answer")
+        return await original(address, *args, **kwargs)
+
+    patch.setattr(transport, "write", write)
+
+
+async def test_a_hardware_failure_of_a_window_release_is_counted(
+    writer: SparkCoordinator, native_transport: FakeSolisDevice,
+    monkeypatch: pytest.MonkeyPatch, freezer: FrozenDateTimeFactory,
+) -> None:
+    c = writer
+    await night(c, monkeypatch, native_transport, freezer)
+    switch_fails(native_transport, monkeypatch)
+    await at(c, freezer, WINDOW_AT)
+    assert c.holds.backoff["inv1"][0] == 1
+    state = c.authority.state
+    assert state is not None
+    hold, = state.holds
+    assert hold.release_refused_reason == "switch_unreadable" and not hold.pending_release
+
+
+async def test_a_hold_whose_off_failed_still_counts_as_held(
+    writer: SparkCoordinator, native_transport: FakeSolisDevice,
+    monkeypatch: pytest.MonkeyPatch, freezer: FrozenDateTimeFactory,
+) -> None:
+    """The marker must not drop an unconfirmed hold: with a stale plan its Off is retried."""
+    c = writer
+    await night(c, monkeypatch, native_transport, freezer, cause="dispatch")
+    await at(c, freezer, WINDOW_AT, "dispatch")
+    assert causes(c) == set()
+    saved = [native_transport.holding.pop(43141 + n) for n in range(30)]
+    with monkeypatch.context() as patch:
+        switch_fails(native_transport, patch)
+        await at(c, freezer, WINDOW_AT + timedelta(minutes=1), "dispatch")
+    state = c.authority.state
+    assert state is not None and causes(c) == {"dispatch"}
+    assert not any(h.confirmed for h in state.holds)
+    native_transport.set_holding(43141, saved)
+    await at(c, freezer, WINDOW_AT + timedelta(minutes=50), "dispatch")
+    assert native_transport.holding[43007] == OFF and causes(c) == {"dispatch"}
+
+
 @pytest.mark.parametrize("gate", ["guard_cut_pending", "soc_untrusted"])
 async def test_the_first_release_waits_for_the_guard_and_soc(
     writer: SparkCoordinator, native_transport: FakeSolisDevice,

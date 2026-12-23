@@ -60,8 +60,7 @@ when its own evidence corroborates it.
   unless the battery is seen discharging, a fresh read of the window fails, the
   site leaves Optimise or the authority epoch changes. Holds the entity formed
   with no add-on window behind them release exactly as before, apart from the
-  window-start release, which ends them like any other hold, with those same
-  exceptions. Nothing is persisted: a restart forgets the
+  window-start release, which ends them like any other hold. Nothing is persisted: a restart forgets the
   backing and the entity decides again.
 
 ## Consequences

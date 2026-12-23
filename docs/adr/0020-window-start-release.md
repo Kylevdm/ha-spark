@@ -45,7 +45,7 @@ On an integration-owned site a hold can also end by the **window-start release**
   guard's present allowance, the last verified current write above zero, a fresh
   read must show grid charging permitted, and SoC must allow an increase. Every
   later release in that occurrence needs all of this again: the marker never retires
-  a hold, so a hold that came back (a failed re-read, discharge seen) is released
+  a hold, so a hold that came back after a failed re-read is released
   only under the same conditions as the first one. This record is kept in memory
   only. The add-on's summary `plan` block is display-only and is not used.
 - **How.** No EV or dispatch hold is wanted on that inverter, so the ordinary
