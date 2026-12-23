@@ -973,6 +973,10 @@ async def test_a_high_cell_is_stopped_by_the_registered_timer(bench: Bench) -> N
     status = live.cells.status("bank")
     assert (status.state, status.reason, status.end, status.pack_id, status.volts) == (
         "stopped", "cell_high", END, "pack_a", 3.651)
+    bench.freezer.tick(timedelta(seconds=5))  # and it looks again: not a one-shot timer
+    async_fire_time_changed(hass, datetime.now(UTC))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert live.cells._sampled_at == datetime.now(UTC)
 
 
 async def test_stopping_the_check_cancels_its_timer(
