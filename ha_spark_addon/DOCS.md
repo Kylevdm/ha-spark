@@ -146,17 +146,20 @@ control](#owner-services-and-temporary-manual-control) for the integration setti
 
 Open **ha-spark → Open Web UI** in Home Assistant. The app has six screens:
 **Home**, **Plan**, **Activity**, **Mode**, **Statistics** and **Settings**. It
-opens on Home, a reload keeps the screen you were on, and it follows your light
-or dark preference. On a phone the menu runs across the top.
+opens on Home, a reload keeps the screen you were on, and it follows your
+device's light or dark setting. The menu is at the side in a wide window, and in
+two rows across the top below 900 pixels.
 
 The app is available only through Home Assistant ingress, and only to administrators. **This needs
 Supervisor 2026.10.2 or later:** an older Supervisor hides the app from other users but doesn't stop
 them opening it. After an administrator loses that role, a session they already have open can keep
 its access until it expires.
 
-The header on every screen shows the operating mode and says in words when a
-mode change is in progress, fallback charging is active (and why), writes are
-blocked, or the daemon isn't running.
+The menu shows the operating mode and fallback state on every screen. A warning
+above the content says in words when a mode change is in progress, fallback
+charging is active (and why), writes are blocked, or the daemon isn't running.
+If the status can't be read, the mode and fallback state are hidden until
+**Refresh status** works.
 
 ### Home
 

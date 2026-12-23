@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
+from tests.test_ui_guard import shoot
 from tests.ui_preview import FIXED_TIME, HOST, TIMEZONE, preview_server
 
 pytestmark = pytest.mark.ui
@@ -150,8 +151,7 @@ def test_replan_outcome_card(
         page.locator(".plan-outcome-card").wait_for()
         page.wait_for_load_state("networkidle")
         shot = SHOTS / f"{state}-{width}.png"
-        shot.parent.mkdir(parents=True, exist_ok=True)
-        page.screenshot(path=shot, full_page=True)
+        shoot(page, shot)
     finally:
         context.close()
         assert not errors, "\n".join(errors)

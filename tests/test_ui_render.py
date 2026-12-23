@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from tests.test_ui_guard import assert_no_dumps
+from tests.test_ui_guard import assert_no_dumps, shoot
 from tests.ui_preview import FIXED_TIME, HOST, PREVIOUS_WEEK, TIMEZONE, preview_server, scenarios
 
 pytestmark = pytest.mark.ui
@@ -35,19 +35,26 @@ def assert_navigation(page: pw.Page, width: int) -> None:
     assert links.evaluate_all("links => links.map(link => link.hash)") == [
         f"#/{screen}" for screen in SCREENS
     ]
-    box = nav.bounding_box()
+    # The banner holds the brand, the links and the status line (#1079).
+    box = page.get_by_role("banner").bounding_box()
     workspace = page.locator(".workspace").bounding_box()
     assert box is not None and workspace is not None
-    if width < 768:
+    tops = links.evaluate_all("links => links.map(link => link.getBoundingClientRect().top)")
+    heights = links.evaluate_all("links => links.map(link => link.offsetHeight)")
+    assert min(heights) >= 44
+    if width < 900:
+        # Two rows of three.
+        assert len(set(tops[:3])) == len(set(tops[3:])) == 1 and tops[0] < tops[3]
         assert box["x"] == workspace["x"] == 0 and box["width"] == width
         assert workspace["y"] == box["y"] + box["height"]
         assert links.evaluate_all("""links => links.every(link => {
             const range = document.createRange();
-            range.selectNodeContents(link);
+            range.selectNodeContents(link.lastChild);  // The name, after its icon.
             return range.getClientRects().length === 1;
         })""")
     else:
-        assert box["y"] == workspace["y"] == 0 and box["width"] == 160
+        assert len(set(tops)) == 6
+        assert box["y"] == workspace["y"] == 0 and box["width"] == 224
         assert workspace["x"] == box["x"] + box["width"]
 
 
@@ -55,7 +62,10 @@ def assert_header(page: pw.Page, scenario: str) -> None:
     header = page.get_by_role("banner")
     mode = {"header-fallback": "Optimise", "header-unknown": "Unknown"}.get(scenario, "Observe")
     assert header.locator(".header-bar strong").inner_text() == mode
-    notice = header.locator(".header-notice p").all_inner_texts()
+    # Warnings are above the content, never in the rail.
+    assert not header.locator(".header-notice").count()
+    notice = page.locator(".notices .header-notice p").all_inner_texts()
+    assert ("Fallback active" in header.inner_text()) == (scenario == "header-fallback")
     if scenario in {"header-fallback", "header-unknown"}:
         assert "Fallback off" not in header.inner_text()
     else:
@@ -68,7 +78,7 @@ def assert_header(page: pw.Page, scenario: str) -> None:
             "header-unknown": ["No changes are applied until the operating mode is known.",
                                "The authority store could not be saved, so writes are blocked."],
         }.get(scenario, [])
-    assert "canary" not in header.text_content()
+    assert "canary" not in header.text_content() + page.locator(".notices").text_content()
 
 
 @pytest.fixture(scope="module")
@@ -224,12 +234,7 @@ def test_render(
                     "- el.clientWidth + 25; }",
                 )
         shot = SHOTS / scenario / f"{screen}-{width}.png"
-        shot.parent.mkdir(parents=True, exist_ok=True)
-        page.screenshot(path=shot, full_page=True)
-        if scenario == "soc-full" and width == 390 and screen in {"plan", "activity"}:
-            page.emulate_media(color_scheme="dark")
-            page.screenshot(path=shot.with_name(f"{screen}-{width}-dark.png"), full_page=True)
-            page.emulate_media(color_scheme="light")
+        shoot(page, shot)
         if screen == "plan":
             page.get_by_role("button", name="Ledger", exact=True).click()
             ledger = page.locator(".why-ledger")
@@ -240,11 +245,11 @@ def test_render(
                 assert "The native preview is for display only; it is not applied." in (
                     ledger.inner_text()
                 )
-            page.screenshot(path=shot.with_name(f"plan-ledger-{width}.png"), full_page=True)
+            shoot(page, shot.with_name(f"plan-ledger-{width}.png"))
         if (scenario, screen, width) == ("base", "plan", 1024):
             # Switching views can scroll the page; the layout check measures from the top.
             page.evaluate("window.scrollTo(0, 0)")
-            for boundary in (767, 768):
+            for boundary in (899, 900):
                 page.set_viewport_size({"width": boundary, "height": 900})
                 assert_navigation(page, boundary)
     finally:
@@ -726,10 +731,14 @@ def test_failed_health_read_hides_previous_authority(
         health = f"{origin}/api/health"
         page.route(health, lambda route: route.fulfill(status=503, json={"error": "unavailable"}))
         page.get_by_role("link", name="Settings").click()
-        refresh = header.get_by_role("button", name="Refresh status")
+        notices = page.locator(".notices")
+        refresh = notices.get_by_role("button", name="Refresh status")
         refresh.wait_for()
-        assert "Could not load current authority" in header.inner_text()
-        assert "Observe" not in header.text_content()
+        assert "Could not load current authority" in notices.inner_text()
+        assert not header.locator(".header-bar").count()
+        # No old mode or fallback anywhere on the page, not only in the header.
+        shown = page.locator("body").text_content()
+        assert "Observe" not in shown and "Fallback" not in shown
         assert not page.locator("main").text_content().strip()
         assert page.locator("main > *").count() == 0
         assert_no_dumps(page, "settings")
@@ -995,8 +1004,7 @@ def test_meter_pull_runs_and_polls_until_failed(settings_page, width):
     pw.expect(card.get_by_role("button", name="Pulling…")).to_be_disabled()
     pw.expect(card.get_by_text("You can leave this page.", exact=False)).to_be_visible()
     pw.expect(page.get_by_role("button", name="Repair data", exact=True)).to_be_visible()
-    SHOTS.mkdir(parents=True, exist_ok=True)
-    page.screenshot(path=SHOTS / f"meter-history-running-{width}.png", full_page=True)
+    shoot(page, SHOTS / f"meter-history-running-{width}.png")
 
     history.update(
         running=False, outcome="request_failed",
@@ -1010,7 +1018,7 @@ def test_meter_pull_runs_and_polls_until_failed(settings_page, width):
     )).to_be_visible()
     pw.expect(pull_button).to_be_enabled()
     assert "supplier-key-canary" not in page.locator("main").inner_text()
-    page.screenshot(path=SHOTS / f"meter-history-failed-{width}.png", full_page=True)
+    shoot(page, SHOTS / f"meter-history-failed-{width}.png")
     page.clock.fast_forward(10001)
     assert len(reads) == 3
     assert writes == [("POST", "meter_pull", {})]

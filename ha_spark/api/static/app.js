@@ -3,16 +3,15 @@ import {html, render, useState, useEffect, useCallback}
 import {Activity} from "./activity.js";
 import {apiClientNavigationLocked} from "./api_clients.js";
 import {dateFormat, formatDateTime, utcToHousehold} from "./dates.js";
-import {HeaderStatus} from "./header.js";
+import {StatusLine, StatusNotices} from "./header.js";
 import {Home} from "./home.js";
 import {Mode} from "./mode.js";
+import {Navigation, screens} from "./nav.js";
 import {Controls, OutcomeCard} from "./plan/controls.js";
 import {PlanParts} from "./plan/registry.js";
 import {PlanForecast, WhyAnswer, WhyLedger, WhyTimeline, WhyToggle} from "./plan/why.js";
 import {SettingsScreen} from "./settings.js";
 import {Statistics} from "./statistics.js";
-
-const screens = ["home", "plan", "activity", "mode", "statistics", "settings"];
 
 function screenFromHash() {
     const screen = location.hash.slice(2);
@@ -173,22 +172,20 @@ function App() {
         return () => removeEventListener("hashchange", navigate);
     }, []);
     return html`<div class="shell">
-        <nav aria-label="Main navigation">
-            <strong>ha-spark</strong>
-            <a href="#/home" aria-current=${screen === "home" ? "page" : null}>Home</a>
-            <a href="#/plan" aria-current=${screen === "plan" ? "page" : null}>Plan</a>
-            <a href="#/activity" aria-current=${screen === "activity" ? "page" : null}>Activity</a>
-            <a href="#/mode" aria-current=${screen === "mode" ? "page" : null}>Mode</a>
-            <a href="#/statistics" aria-current=${screen === "statistics" ? "page" : null}>Statistics</a>
-            <a href="#/settings" aria-current=${screen === "settings" ? "page" : null}>Settings</a>
-        </nav>
+        <header class="rail"><div class="rail-inner">
+            <${Navigation} screen=${screen}/>
+            <div class="rail-status" aria-live="polite">
+                ${!failed && health ? html`<${StatusLine} health=${health}/>` : null}
+            </div>
+        </div></header>
         <div class="workspace">
-            <header aria-live="polite">
-                ${failed ? html`<p>Could not load current authority. Refresh before requesting a change.
-                    <button onClick=${refresh}>Refresh status</button></p>`
-                    : health ? html`<${HeaderStatus} health=${health}/>`
+            <div class="notices" aria-live="polite">
+                ${failed ? html`<div class="header-notice">
+                    <p>Could not load current authority. Refresh before requesting a change.</p>
+                    <button onClick=${refresh}>Refresh status</button></div>`
+                    : health ? html`<${StatusNotices} health=${health}/>`
                         : html`<p>Loading status…</p>`}
-            </header>
+            </div>
             <main>${screen === "mode" && health
                 ? html`<${Mode} health=${health} healthFailed=${failed} refresh=${refresh} dates=${dates}/>`
                 : !failed && health ? screen === "home"

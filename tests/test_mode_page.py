@@ -41,6 +41,8 @@ def planted_hold(*, cause: str = "dispatch") -> HoldRecord:
 
 ASSET_PATHS = [
     "/", "/static/index.html", "/static/app.js", "/static/mode.js", "/static/app.css",
+    "/static/home.css", "/static/plan.css", "/static/activity.css", "/static/mode.css",
+    "/static/statistics.css", "/static/settings.css", "/static/nav.js",
     "/static/header.js", "/static/home.js", "/static/activity.js", "/static/dates.js",
     "/static/plan/controls.js",
     "/static/vendor/htm-3.1.1-preact-standalone.module.js",

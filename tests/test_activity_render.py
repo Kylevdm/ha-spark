@@ -3,7 +3,7 @@
 import pytest
 
 from tests import test_ui_render as render
-from tests.test_ui_guard import assert_no_dumps
+from tests.test_ui_guard import assert_no_dumps, shoot
 from tests.test_ui_preview import fixture_payload
 from tests.ui_preview import PREVIOUS_DAY
 
@@ -124,8 +124,7 @@ def test_activity_glance_spine_and_filters(browser, preview_origin, width):
         chips.get_by_role("button", name="Plan asks").click()
         assert_no_dumps(page, "activity")
         shot = render.SHOTS / scenario / f"activity-plan-asks-{width}.png"
-        shot.parent.mkdir(parents=True, exist_ok=True)
-        page.screenshot(path=shot, full_page=True)
+        shoot(page, shot)
         if scenario in {"base", "native"}:
             assert page.get_by_role("button", name="Newer").is_disabled()
             with page.expect_response(f"{origin}/api/activity?day={PREVIOUS_DAY}"):
@@ -196,8 +195,7 @@ def test_activity_mode_cards_rows_and_filters(browser, preview_origin, width):
         assert "activity_canary" not in page.locator("main").inner_text()
         assert_no_dumps(page, "activity")
         shot = render.SHOTS / scenario / f"activity-mode-rows-{width}.png"
-        shot.parent.mkdir(parents=True, exist_ok=True)
-        page.screenshot(path=shot, full_page=True)
+        shoot(page, shot)
 
         chips = spine.get_by_role("group", name="Filter activity")
         chips.get_by_role("button", name="Mode", exact=True).click()
@@ -272,8 +270,7 @@ def test_activity_export_command_and_notification_cards(browser, preview_origin,
         assert "future_notice" not in page.locator("main").inner_text()
         assert_no_dumps(page, "activity")
         shot = render.SHOTS / scenario / f"activity-events-{width}.png"
-        shot.parent.mkdir(parents=True, exist_ok=True)
-        page.screenshot(path=shot, full_page=True)
+        shoot(page, shot)
         for label, kind in (("Export", "export"), ("Commands", "command"),
                             ("Notifications", "notification")):
             spine.get_by_role("button", name=label, exact=True).click()
