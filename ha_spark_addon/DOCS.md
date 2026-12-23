@@ -674,16 +674,18 @@ The same event is refused as `tripped` until the window ends, even after a resta
 new supervision. A trip notice is **not** confirmation of cleanup. Every discharge-window clear
 needs exact read-back and five further matching zero reads a second apart. Failed clears are
 retried outside Observe; verify cleanup before walking away. **Export bound**, **Export
-supervision** and **Export record** show the rating, event and cleanup status. **Stop pending**
-means cleanup is still owed.
+supervision** and **Export record** show the rating, event, cleanup status and how the
+supervision was made. **Stop pending** means cleanup is still owed.
 
 #### Export during events
 
 This site-wide opt-in is off by default. It grants the same supervision as the manual procedure
 for each export flexibility event. The [supervision checks](#native-supervised-export) still apply.
 Nobody needs to be present for an export it supervises. Stay with any export that you or another
-administrator armed by hand, even while the opt-in is on. ha-spark doesn't show which kind a
-supervision is ([#1040](https://github.com/Kylevdm/ha-spark/issues/1040)), so stay if you can't tell.
+administrator armed by hand, even while the opt-in is on. The Mode screen's **Active
+supervisions** says whether each supervision is automatic or made by hand, the **Export
+supervision** sensor has the same as an attribute, and `ha-spark mode show` lists it. If
+ha-spark can't tell how a supervision was made, stay with it as if made by hand.
 
 **Risk: an export can repeat every day.** The export window in the inverter has a time but no date.
 ha-spark can set it up to a day before the event and clears it afterwards. If Home Assistant or the

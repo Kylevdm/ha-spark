@@ -99,3 +99,14 @@ def test_a_move_to_observe_says_it_waits_on_a_hold():
 ])
 def test_other_moves_do_not_claim_to_wait_on_a_hold(changes):
     assert deck(waiting_on_hold(**changes))["waiting"] is None
+
+
+@pytest.mark.parametrize(("provenance", "words"), [
+    ("manual", "Made by hand. Someone must stay with it."),
+    ("automatic", "Automatic (Export during events)."),
+    (None, "ha-spark can't tell how this was made. Stay with it as if made by hand."),
+    ("unknown_canary", "ha-spark can't tell how this was made. Stay with it as if made by hand."),
+    ("__proto__", "ha-spark can't tell how this was made. Stay with it as if made by hand."),
+])
+def test_supervision_provenance_words(provenance, words):
+    assert evaluate("mode.js", "supervisionProvenanceWords", provenance) == words

@@ -320,16 +320,39 @@ def pack_link():
     raw["authority"].update(transition=None, manual_session=None)
     raw["authority"]["fallback"] = {"active": False, "causes": []}
 
-    def link_at(now, *, mode="observe", fault=None, pack_id="pack_a", read_at=None):
+    def cell_entry(kind, now):
+        if kind == "stop":
+            return {"state": "stopped", "reason": "cell_high",
+                    "since": (now - MINUTE).isoformat(), "end": None,
+                    "pack_id": "pack_a", "cell_v": 3.651}
+        reason = None if kind == "watching" else (
+            "no_cell_voltages" if kind == "no_cells" else kind)
+        return {"state": "unavailable" if reason else "watching", "reason": reason,
+                "since": None, "end": None, "pack_id": None, "cell_v": None}
+
+    def link_at(now, *, mode="observe", fault=None, pack_id="pack_a", read_at=None,
+                version=None, cells="watching", pack_updates=None):
         raw["sent_at"] = (
             now - 6 * MINUTE if fault == "stale-sent" else
             now + MINUTE if fault == "future-sent" else now
         ).isoformat()
-        raw["api_version"] = 8 if fault == "v8" else 9
+        raw["api_version"] = 8 if fault == "v8" else (version or 9)
         raw["authority"]["mode"] = mode
         if read_at is None:
             read_at = now - MINUTE if fault == "stale-pack" else now
-        block["packs"] = {pack_id: dict(pack, read_at=read_at.isoformat())}
+        block["packs"] = {pack_id: dict(pack, read_at=read_at.isoformat(),
+                                        **(pack_updates or {}))}
+        if raw["api_version"] >= 10:
+            if cells is None:
+                raw.pop("cell_safety", None)
+            elif cells == "missing":
+                raw["cell_safety"] = {}
+            elif cells == "malformed":
+                raw["cell_safety"] = {"bank": {"state": "watching", "reason": "cell_high",
+                                               "since": None, "end": None,
+                                               "pack_id": None, "cell_v": None}}
+            else:
+                raw["cell_safety"] = {"bank": cell_entry(cells, now)}
         v4 = parse_snapshot_v4(raw, topology)
         if fault == "v8":
             assert v4.pack_telemetry is None
@@ -337,6 +360,11 @@ def pack_link():
         if fault == "v8-envelope":
             assert v4.pack_telemetry is not None
             assert v4.pack_telemetry_reason is None
+        if cells == "malformed" and raw["api_version"] >= 10:
+            assert v4.cell_safety is None
+            assert v4.cell_safety_reason == "invalid_cell_safety"
+        elif raw["api_version"] >= 10 and cells is not None:
+            assert v4.cell_safety is not None and v4.cell_safety_reason is None
         if fault == "reason":
             v4 = replace(v4, pack_telemetry_reason="invalid_pack_telemetry")
         if fault == "owner":
@@ -550,3 +578,171 @@ async def test_pack_exception_records_nothing_and_breaks_streak(
     assert save.call_args_list == []
     assert "Balancing charge observation failed" in caplog.text
     assert "private pack data" not in caplog.text
+
+
+# --- the v10 cell safety proof (#996 D8) -----------------------------------------
+
+
+@pytest.mark.parametrize("cells", ["watching", "no_cells"], ids=["watching", "no-cells-mapped"])
+async def test_v10_pack_full_needs_the_cell_safety_proof(
+    site, monkeypatch, pack_link, cells,
+):
+    """End to end, from a posted snapshot to the saved balancing record."""
+    settings, stored, _, _ = site
+    stored = with_charge(stored, amps=30, balancing=False)
+    evaluator, monitor = FullChargeEvaluator(), SocMonitor()
+    record = BalancingRecord(first_seen_at=DUE)
+    save = Mock(wraps=scheduler.record_full)
+    monkeypatch.setattr(scheduler, "record_full", save)
+
+    for minute in range(11):
+        now = WINDOW + minute * MINUTE
+        result = await scheduler._balancing_tick(
+            settings, evaluator, record, now, None, monitor, stored, True,
+            pack_link(now, version=10, cells=cells), EvHoldState(),
+        )
+        if minute < 10:
+            assert result is record
+            assert save.call_args_list == []
+    full_at = WINDOW + 10 * MINUTE
+    save.assert_called_once_with(settings, record, full_at, "pack_telemetry")
+    assert result.last_full_at == full_at
+    assert result.evidence == "pack_telemetry"
+    assert load_record(settings, full_at) == result
+
+
+@pytest.mark.parametrize(("cells", "why"), [
+    ("stop", "a stop, with a positive pack current from another source"),
+    ("gate_closed", "the gate closed"),
+    ("missing", "the sample's bank missing from the block"),
+    ("malformed", "a malformed block, dropped at parse"),
+    (None, "no block at all"),
+], ids=["stop", "gate-closed", "bank-missing", "malformed", "no-block"])
+async def test_v10_the_proof_fails_closed(site, monkeypatch, pack_link, cells, why):
+    settings, stored, _, _ = site
+    stored = with_charge(stored, amps=30, balancing=False)
+    evaluator, monitor = FullChargeEvaluator(), SocMonitor()
+    record = BalancingRecord(first_seen_at=DUE)
+    save = Mock()
+    monkeypatch.setattr(scheduler, "record_full", save)
+
+    for minute in range(11):
+        now = WINDOW + minute * MINUTE
+        assert await scheduler._balancing_tick(
+            settings, evaluator, record, now, None, monitor, stored, True,
+            pack_link(now, version=10, cells=cells), EvHoldState(),
+        ) is record
+    assert save.call_args_list == []
+
+
+async def test_v10_a_stale_block_fails_closed(site, monkeypatch, pack_link):
+    """The 300 s send-time window is the proof's, kept from the v9 conditions."""
+    settings, stored, _, _ = site
+    stored = with_charge(stored, amps=30, balancing=False)
+    evaluator, monitor = FullChargeEvaluator(), SocMonitor()
+    record = BalancingRecord(first_seen_at=DUE)
+    save = Mock()
+    monkeypatch.setattr(scheduler, "record_full", save)
+
+    for minute in range(11):
+        now = WINDOW + minute * MINUTE
+        assert await scheduler._balancing_tick(
+            settings, evaluator, record, now, None, monitor, stored, True,
+            pack_link(now, version=10, fault="stale-sent"), EvHoldState(),
+        ) is record
+    assert save.call_args_list == []
+
+
+async def test_v10_a_stop_during_a_streak_resets_it(site, monkeypatch, pack_link):
+    settings, stored, _, _ = site
+    stored = with_charge(stored, amps=30, balancing=False)
+    evaluator, monitor = FullChargeEvaluator(), SocMonitor()
+    record = BalancingRecord(first_seen_at=DUE)
+    save = Mock(wraps=scheduler.record_full)
+    monkeypatch.setattr(scheduler, "record_full", save)
+
+    for minute in range(25):
+        now = WINDOW + minute * MINUTE
+        cells = "stop" if minute in (5, 6) else "watching"
+        record = await scheduler._balancing_tick(
+            settings, evaluator, record, now, None, monitor, stored, True,
+            pack_link(now, version=10, cells=cells), EvHoldState(),
+        )
+    # Without the stops at minutes 5 and 6 the streak completes at minute 10; the
+    # reset makes it start again at minute 7, so the full lands seven minutes later.
+    save.assert_called_once_with(settings, BalancingRecord(first_seen_at=DUE),
+                                  WINDOW + 17 * MINUTE, "pack_telemetry")
+    assert record.last_full_at == WINDOW + 17 * MINUTE
+
+
+async def test_v10_a_proof_complete_before_a_stop_stays(site, monkeypatch, pack_link):
+    settings, stored, _, _ = site
+    stored = with_charge(stored, amps=30, balancing=False)
+    evaluator, monitor = FullChargeEvaluator(), SocMonitor()
+    record = BalancingRecord(first_seen_at=DUE)
+    save = Mock(wraps=scheduler.record_full)
+    monkeypatch.setattr(scheduler, "record_full", save)
+
+    for minute in range(16):
+        now = WINDOW + minute * MINUTE
+        cells = "stop" if minute > 10 else "watching"
+        record = await scheduler._balancing_tick(
+            settings, evaluator, record, now, None, monitor, stored, True,
+            pack_link(now, version=10, cells=cells), EvHoldState(),
+        )
+    full_at = WINDOW + 10 * MINUTE
+    save.assert_called_once_with(settings, BalancingRecord(first_seen_at=DUE),
+                                  full_at, "pack_telemetry")
+    # The proof was already complete: the stop after it changes nothing, and the
+    # record already saved stays.
+    assert record.last_full_at == full_at
+    assert load_record(settings, now) == record
+
+
+async def test_v10_a_pack_with_no_lowest_cell_can_still_be_full(site, monkeypatch, pack_link):
+    """The 3.40 V lowest-cell rule is gone from v10; a watching block is the proof."""
+    settings, stored, _, _ = site
+    stored = with_charge(stored, amps=30, balancing=False)
+    evaluator, monitor = FullChargeEvaluator(), SocMonitor()
+    record = BalancingRecord(first_seen_at=DUE)
+    save = Mock(wraps=scheduler.record_full)
+    monkeypatch.setattr(scheduler, "record_full", save)
+
+    for minute in range(11):
+        now = WINDOW + minute * MINUTE
+        result = await scheduler._balancing_tick(
+            settings, evaluator, record, now, None, monitor, stored, True,
+            pack_link(now, version=10, pack_updates={"min_cell_v": None}), EvHoldState(),
+        )
+        if minute < 10:
+            assert result is record
+    save.assert_called_once_with(settings, record, WINDOW + 10 * MINUTE, "pack_telemetry")
+
+
+@pytest.mark.parametrize(("version", "full_minute"), [
+    (9, 10),   # An older add-on: the block is out of scope, and v9 behaves exactly as today.
+    (10, None),  # From v10 a stop never reads as full, whatever the pack current says.
+])
+async def test_v9_behaves_as_today_and_v10_never_falls_back(
+    site, monkeypatch, pack_link, version, full_minute,
+):
+    settings, stored, _, _ = site
+    stored = with_charge(stored, amps=30, balancing=False)
+    evaluator, monitor = FullChargeEvaluator(), SocMonitor()
+    record = BalancingRecord(first_seen_at=DUE)
+    save = Mock(wraps=scheduler.record_full)
+    monkeypatch.setattr(scheduler, "record_full", save)
+
+    for minute in range(11):
+        now = WINDOW + minute * MINUTE
+        record = await scheduler._balancing_tick(
+            settings, evaluator, record, now, None, monitor, stored, True,
+            pack_link(now, version=version, cells="stop"), EvHoldState(),
+        )
+    if full_minute is None:
+        assert save.call_args_list == []
+        assert record.last_full_at is None
+    else:
+        save.assert_called_once_with(settings, BalancingRecord(first_seen_at=DUE),
+                                      WINDOW + full_minute * MINUTE, "pack_telemetry")
+        assert record.last_full_at == WINDOW + full_minute * MINUTE

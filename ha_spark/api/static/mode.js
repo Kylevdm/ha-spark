@@ -26,6 +26,12 @@ const REPAIR = "configuration_repair";
 const HOLD_CAUSES = new Map([
     ["ev", "Car charging"], ["dispatch", "Energy supplier dispatch"], ["other", "Other cause"],
 ]);
+export function supervisionProvenanceWords(provenance) {
+    if (provenance === "manual") return "Made by hand. Someone must stay with it.";
+    if (provenance === "automatic") return "Automatic (Export during events).";
+    return "ha-spark can't tell how this was made. Stay with it as if made by hand.";
+}
+
 export const REQUESTERS = new Map([
     ["cli", "command line"], ["ingress", "Home Assistant"], ["system", "ha-spark"], ["other", "other"],
     ["unknown", "unknown"],
@@ -201,6 +207,7 @@ function StatusDeck({view, readOnly, disabled, arm, end, dates, startManual, cho
                     <h3>${item.inverter_id}</h3>
                     <p>Export event: ${windowWords(item.event?.start, item.event?.end, dates)}.</p>
                     <p>Supervision ends at ${when(item.ends_at, dates)}.</p>
+                    <p>${supervisionProvenanceWords(item.provenance)}</p>
                     <button type="button" disabled=${disabled} onClick=${() => end(item)}>
                         End supervision</button>
                 </li>`)}</ul>` : html`<p>${deck.mode === "Unknown"

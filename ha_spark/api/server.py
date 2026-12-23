@@ -356,7 +356,8 @@ class AppState:
                  "event": supervision.event.model_dump(mode="json", include={
                      "direction", "start", "end",
                  }),
-                 "ends_at": supervision.ends_at.isoformat()}
+                 "ends_at": supervision.ends_at.isoformat(),
+                 "provenance": supervision.provenance}
                 for entry in link.v4.export
                 if (supervision := entry.supervision) is not None
             ]
@@ -488,7 +489,12 @@ class AppState:
             if self.settings_service.repair is not None
             else snapshot_soc(self.integration_link, now, self.settings)
         )
-        view = {**link_view(self.integration_link, now),
+        try:
+            timezone = self.settings.timezone
+        except RuntimeError:
+            # Configuration repair has only the bootstrap snapshot loaded.
+            timezone = self.settings_service.bootstrap.timezone
+        view = {**link_view(self.integration_link, now, timezone=timezone),
                 "refused_site_id": self.refused_site,
                 "native_soc_status": measurement.status.value,
                 "native_soc_pct": measurement.value,
@@ -1644,6 +1650,7 @@ def build_app(
                 )
                 if st.plan is not None else None
             )
+            result["cell_safety"] = st.integration_link_view()["cell_safety"]
         return result
 
     return app

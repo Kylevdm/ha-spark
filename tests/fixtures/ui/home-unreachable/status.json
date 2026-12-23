@@ -40,6 +40,7 @@
     "evidence": null,
     "flexibility_events": null,
     "pack_telemetry": null,
+    "cell_safety": null,
     "topology_source": "native",
     "topology_revision": 1,
     "topology_reason": null,

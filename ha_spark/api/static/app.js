@@ -19,6 +19,17 @@ function screenFromHash() {
     return location.hash === `#/${screen}` && screens.includes(screen) ? screen : "home";
 }
 
+function CellSafety({banks}) {
+    const entries = Object.entries(banks ?? {}).filter(([, bank]) => bank != null);
+    if (entries.length === 0) return null;
+    return html`<section class="plan-cell-safety" aria-label="Cell safety">
+        <h2>Cell safety</h2>
+        <ul>${entries.map(([bankId, bank]) => html`<li key=${bankId}>
+            ${entries.length > 1 ? html`<strong>${bankId}</strong> ` : null}${bank.sentence}
+        </li>`)}</ul>
+    </section>`;
+}
+
 function Plan({health, config, onConfig, configFailed, dates}) {
     const [payload, setPayload] = useState(null);
     const [failed, setFailed] = useState(false);
@@ -66,7 +77,9 @@ function Plan({health, config, onConfig, configFailed, dates}) {
         <p>Plan unavailable. Reload to try again.</p></section>`;
     if (!payload) return html`<section><h1>Plan</h1>${outcomeCard}<p>Loading plan…</p></section>`;
     const timeline = payload.timeline;
-    if (!timeline) return html`<section><h1>Plan</h1><p>no plan yet</p>
+    if (!timeline) return html`<section><h1>Plan</h1>
+        <${CellSafety} banks=${payload.cell_safety}/>
+        <p>no plan yet</p>
         <${Controls} health=${health} reload=${() => setReloadCount(reloadCount + 1)}
             outcome=${outcome} onOutcome=${setOutcome}/>
         <${PlanParts} health=${health} timeline=${null} config=${config} onConfig=${onConfig}
@@ -83,6 +96,7 @@ function Plan({health, config, onConfig, configFailed, dates}) {
     }
     return html`<section class=${ledger ? "plan-with-ledger" : null}>
         <h1>Plan</h1>
+        <${CellSafety} banks=${payload.cell_safety}/>
         <${Controls} health=${health} reload=${() => setReloadCount(reloadCount + 1)}
             outcome=${outcome} onOutcome=${setOutcome}/>
         <section class=${whyView === "Answer" ? "why-answer" : "why-view"}

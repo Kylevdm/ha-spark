@@ -163,6 +163,42 @@ class BankPackTelemetry(FrozenModel):
     packs: dict[SafeId, PackTelemetry] = Field(max_length=16)
 
 
+class BankCellSafety(FrozenModel):
+    """One bank's cell safety verdict (#996 D8); fixed codes only, never a raw state.
+
+    A stop state carries its since and reason, the pack and its reading cell when the
+    reason has one, and an end that may still be unknown (null). An unavailable bank
+    carries only its reason; a watching bank nothing at all.
+    """
+
+    state: Literal["stopped", "not_cut", "stopping", "unavailable", "watching"]
+    reason: Literal[
+        "cell_high", "pack_lost", "no_reading", "record_lost", "mapping_invalid",
+        "no_cell_voltages", "gate_closed",
+    ] | None = None
+    since: Instant | None = None
+    end: Instant | None = None
+    pack_id: SafeId | None = None
+    cell_v: Annotated[float, Field(strict=True, gt=0, lt=5, allow_inf_nan=False)] | None = None
+
+    @model_validator(mode="after")
+    def consistent(self) -> Self:
+        rest = (self.since, self.end, self.pack_id, self.cell_v)
+        if self.state == "watching":
+            ok = self.reason is None and all(value is None for value in rest)
+        elif self.state == "unavailable":
+            ok = (self.reason in ("mapping_invalid", "no_cell_voltages", "gate_closed")
+                  and all(value is None for value in rest))
+        else:  # a stop: since and a stop reason, a pack unless the record was lost
+            ok = (self.since is not None
+                  and self.reason in ("cell_high", "pack_lost", "no_reading", "record_lost")
+                  and (self.pack_id is None) == (self.reason == "record_lost")
+                  and (self.cell_v is None) == (self.reason in ("no_reading", "record_lost")))
+        if not ok:
+            raise ValueError("invalid_cell_safety")
+        return self
+
+
 class Device(FrozenModel):
     """Transport validation and capabilities, not an ownership handshake."""
 
@@ -201,6 +237,7 @@ class EvidenceSource(FrozenModel):
 EVIDENCE_SOURCES = ("ev_status", "battery_direction", "ev_plug", "ev_power",
                     "live_dispatch", "adjusted_rate", "dispatch_grid_power")
 _V7_EVIDENCE_FIELDS = {"dispatch_grid_invert", "ev_liveness_entity", "dispatch_liveness_entity"}
+_V10_SUPERVISION_FIELDS = {"provenance"}
 
 
 class Evidence(FrozenModel):
@@ -286,6 +323,8 @@ class Supervision(FrozenModel):
     user_id: SafeId
     epoch: int = Field(strict=True, ge=1)
     ends_at: Instant
+    # v10 (#1040): how the supervision came to be. An older add-on refuses the field.
+    provenance: Literal["manual", "automatic"] | None = None
 
 
 class ExportRecord(FrozenModel):
@@ -355,6 +394,11 @@ _PACK_TELEMETRY: TypeAdapter[dict[str, BankPackTelemetry]] = TypeAdapter(
 )
 
 
+_CELL_SAFETY: TypeAdapter[dict[str, BankCellSafety]] = TypeAdapter(
+    Annotated[dict[SafeId, BankCellSafety], Field(max_length=6)],
+)
+
+
 @dataclass(frozen=True)
 class SnapshotV4:
     """Accepted inert v4 facts, kept separately from legacy intake."""
@@ -375,10 +419,13 @@ class SnapshotV4:
     flexibility_events_reason: str | None = None
     pack_telemetry: dict[str, BankPackTelemetry] | None = None
     pack_telemetry_reason: str | None = None
+    cell_safety: dict[str, BankCellSafety] | None = None
+    cell_safety_reason: str | None = None
 
 
 def parse_snapshot_v4(raw: dict[str, object], topology: Topology | None) -> SnapshotV4:
     """Fatal identity/authority/device errors raise; optional facts degrade locally."""
+    version = raw.get("api_version")
     owner = _OWNER.validate_python(raw.get("authority_owner"))
     authority = None
     holds: tuple[Hold, ...] = ()
@@ -409,7 +456,13 @@ def parse_snapshot_v4(raw: dict[str, object], topology: Topology | None) -> Snap
         try:
             exports = _EXPORT.validate_python(raw["export"])
             ids = [e.inverter_id for e in exports]
-            if len(ids) != len(set(ids)) or not set(ids) <= known:
+            if (len(ids) != len(set(ids)) or not set(ids) <= known
+                    # #1040: a supervision's provenance is a v10 field; below it the
+                    # whole export block is refused, as an older peer would refuse it.
+                    or (not isinstance(version, int) or version < 10) and any(
+                        e.supervision is not None
+                        and e.supervision.model_fields_set & _V10_SUPERVISION_FIELDS
+                        for e in exports)):
                 raise ValueError
         except (ValidationError, ValueError, TypeError):
             exports, export_reason = (), "invalid_export"
@@ -422,8 +475,8 @@ def parse_snapshot_v4(raw: dict[str, object], topology: Topology | None) -> Snap
         except (ValidationError, ValueError, TypeError):
             flexibility_events = None
             flexibility_events_reason = "invalid_flexibility_events"
-    version = raw.get("api_version")
     v9 = isinstance(version, int) and version >= 9
+    v10 = isinstance(version, int) and version >= 10
     banks: list[BankSoc] = []
     bank_raw = raw.get("banks")
     for bank in topology.banks if topology else ():
@@ -450,6 +503,17 @@ def parse_snapshot_v4(raw: dict[str, object], topology: Topology | None) -> Snap
             pack_telemetry = block
         except (ValidationError, ValueError, TypeError):
             pack_telemetry_reason = "invalid_pack_telemetry"
+    cell_safety, cell_safety_reason = None, None
+    if "cell_safety" in raw and not (owner == "integration" and v10):
+        cell_safety_reason = "cell_safety_out_of_scope"
+    elif "cell_safety" in raw:
+        try:
+            safety = _CELL_SAFETY.validate_python(raw["cell_safety"])
+            if not safety.keys() <= {b.id for b in banks}:
+                raise ValueError
+            cell_safety = safety
+        except (ValidationError, ValueError, TypeError):
+            cell_safety_reason = "invalid_cell_safety"
     evidence, evidence_reason = None, None
     if raw.get("evidence") is not None:
         try:
@@ -482,4 +546,4 @@ def parse_snapshot_v4(raw: dict[str, object], topology: Topology | None) -> Snap
     return SnapshotV4(owner, authority, holds, devices, devices_reason, tuple(banks), evidence,
                       evidence_reason, exports, export_reason, writers, writers_reason,
                       flexibility_events, flexibility_events_reason,
-                      pack_telemetry, pack_telemetry_reason)
+                      pack_telemetry, pack_telemetry_reason, cell_safety, cell_safety_reason)
