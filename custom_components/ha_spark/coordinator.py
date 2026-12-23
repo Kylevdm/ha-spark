@@ -129,6 +129,7 @@ class SparkCoordinator(CommandDispatch, ExportSupervisor, DataUpdateCoordinator[
         self.holds = NativeHolds(self)
         self.fallback = NativeFallback(self)
         self.native.held_remapped = self.holds.remapped
+        self.native.current_polled = self.writes.current_read
         self.control.writer = NativeTransitionWriter(self)
         self.control.manual_resumed = self.writes.async_reverify_windows
         self.control.return_notice = self._return_notice

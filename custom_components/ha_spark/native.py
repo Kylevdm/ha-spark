@@ -79,6 +79,8 @@ class NativeDevices:
         self.hass, self.entry = hass, entry
         self.owned, self.overlay, self.changed = owned, overlay, changed
         self.held_remapped: Callable[[], bool] = lambda: False
+        # Told of every polled charge current (tenths of an amp), while ``lock`` is held.
+        self.current_polled: Callable[[Inverter, int], None] = lambda inverter, tenths: None
         topology = validate_topology(entry.options.get("topology"))
         self.inverters = {i.id: i for i in topology.inverters if i.transport == "native"} if (
             isinstance(topology, Topology)) else {}
@@ -312,6 +314,8 @@ class NativeDevices:
             settling = count <= SOC_SETTLE_FRAMES
         self.readings[inverter.id][frame.key] = Reading(
             dt_util.utcnow(), registers, transport.connection_epoch, settling)
+        if frame.key == "holding_43141" and registers is not None:
+            self.current_polled(inverter, registers[0])
 
     def reading(self, inverter: Inverter, frame_key: str) -> Reading | None:
         """A frame read on the current connection; nothing from before a reconnect."""

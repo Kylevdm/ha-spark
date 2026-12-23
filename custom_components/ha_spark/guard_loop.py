@@ -656,7 +656,11 @@ class SupplyGuardLoop:
                     controllable=any(driver_capabilities(i.driver_kind).setpoint_step_a is not None
                                      for i in inverters), household_day=now.date(),
                     observe_only=observe_only,
-                    restore_allowed=any(i.id in self.last_requested_a for i in inverters),
+                    # A cell stop defers a restore and changes nothing else here: the cut,
+                    # latch and budget wait as they are until it has ended (#959 D5).
+                    restore_allowed=(any(i.id in self.last_requested_a for i in inverters)
+                                     and not any(self.native_writer.cell_limited(b.id)
+                                                 for b in banks)),
                 ), now)
                 if non_writing:
                     can_clear = (display_only and not current.latched
@@ -726,11 +730,15 @@ class SupplyGuardLoop:
                     if restore is not None:
                         # Only this locked transaction may use the proposed allowance.
                         self.states[key] = restore
+                    # The guard keeps its own allowance during a cell stop, so there its
+                    # writes may only lower: they must not raise a stopped inverter.
+                    limited = {i.id for i in self.topology.inverters
+                               if self.native_writer.cell_limited(i.bank_id)}
                     try:
                         result = await self.native_writer.async_guard_locked(
                             selected, epoch=mirror.epoch or 0,
                             lower_only=bool(replay.intersection(selected)),
-                            cut_only=set(selected).difference(self.last_requested_a),
+                            cut_only=set(selected).difference(self.last_requested_a) | limited,
                             require_target=restore is not None)
                         failed = result.outcome not in ("applied", "unchanged")
                     except Exception:

@@ -171,6 +171,7 @@ class NativeDatedChargeWrites(NativeExportWrites):
             now = dt_util.utcnow()
             return (self._dated_write_reason(inverter, epoch, handover=True)
                     or c.holds.handover_refusal(inverter, state)
+                    or self.start_refusal(inverter)
                     or (None if native_handover.live(c, inverter, handover, now,
                                                      c.holds.evidence.read(now))
                         else "hold_active"))
@@ -340,7 +341,11 @@ class NativeDatedChargeWrites(NativeExportWrites):
         if resident is None or state is None:
             return IntentResult(outcome="failed")
         target = clock_face(request.start, request.end, zone) + resident[4:]
-        record = self._dated_record(inverter.id)
+        if (any(target[:4]) and target[:4] != resident[:4]
+                and (stopped := self.start_refusal(inverter)) is not None):
+            # Before the record is replaced: a refused arm leaves the old one to its clear.
+            return IntentResult(outcome="refused", reason=stopped)
+        previous = record = self._dated_record(inverter.id)
         # A record from another epoch or store is replaced, never re-armed as is:
         # the tick would clear it again and the next apply would re-arm it.
         same = (record is not None and record.start == request.start
@@ -358,6 +363,14 @@ class NativeDatedChargeWrites(NativeExportWrites):
         slots.soc_required = True
         slots.charge_check = lambda: self._dated_write_reason(inverter, epoch, handover=handover)
         result = await slots.block(SLOT2_REG, target)
+        if not same and result.outcome == "refused" and result.reason == "limits":
+            # The start check's last look, or limits edited since: nothing was written, so the
+            # old window's record and its end stand. If this save fails, the new record still
+            # owes Slot 2 a clear.
+            if previous is None:
+                await self._retire_dated(inverter.id, now)
+            else:
+                await self._save_dated(inverter.id, previous, now)
         if result.outcome not in ("applied", "unchanged"):
             return result
         if record.state != "armed" and not await self._save_dated(

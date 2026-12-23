@@ -105,6 +105,22 @@ class NativeFallback:
         verified = self.verified.get(inverter_id)
         return verified is not None and verified[0] == epoch
 
+    def forget_verified(self, bank_id: str) -> None:
+        """A cell stop began or ended on this bank: fallback applies its schedule again.
+
+        The caller holds guard.lock. This takes no fallback lock, because the fallback
+        evaluator waits for guard.lock while it holds that one. Nothing here awaits, and
+        an apply still in flight publishes only what the boundary's map holds.
+        """
+        state = self.coordinator.authority.state
+        writes = self.coordinator.writes
+        for inverter in self.coordinator.native.inverters.values():
+            if inverter.bank_id != bank_id:
+                continue
+            self.verified.pop(inverter.id, None)
+            if writes.verified_fallback.pop(inverter.id, None) is not None and state is not None:
+                writes.fallback_forgotten[inverter.id] = state.epoch
+
     # --- notifications -------------------------------------------------------
 
     def _identifier(self, kind: str) -> str:
@@ -332,12 +348,21 @@ class NativeFallback:
         if all(result.outcome in ("applied", "unchanged") for result in results):
             self._dismiss("skipped")
             return True
+        # In a cell stop this step writes 0 A, and Observe doesn't wait for one that fails: the
+        # release then leaves a held switch Off (#959 D5). One failed zero also fails its peers
+        # on the connection, because their currents are written in one transaction.
+        topology = self._topology()
+        connections = {b.id: b.connection_id for b in topology.banks} if topology else {}
+        unproven = {connections.get(i.bank_id) for i in native
+                    if self.coordinator.writes.start_refusal(i) is not None}
         if target != "observe" or not all(
-                result.outcome in ("applied", "unchanged", "refused") for result in results):
+                result.outcome in ("applied", "unchanged", "refused")
+                or connections.get(inverter.bank_id) in unproven
+                for inverter, result in zip(native, results, strict=True)):
             return False
         self._skipped(", ".join(
-            f"{inverter.id}: {result.reason or 'refused'}"
+            f"{inverter.id}: {result.reason or result.outcome}"
             for inverter, result in zip(native, results, strict=True)
-            if result.outcome == "refused"))
+            if result.outcome not in ("applied", "unchanged")))
         return True
 

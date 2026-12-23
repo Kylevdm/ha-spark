@@ -71,6 +71,9 @@ class NativeExportWrites:
                           ) -> WriteReason | None:
             ...
 
+        def start_refusal(self, inverter: Inverter) -> WriteReason | None:
+            ...
+
         async def _async_held(self, guard: "SupplyGuardLoop",
                               request: ChargeCurrentLimit | ChargeWindow | ExportNone,
                               epoch: int, mismatches: set[str], *,
@@ -96,8 +99,8 @@ class NativeExportWrites:
         ) -> int | None:
             ...
 
-        @staticmethod
-        async def read_charge_current(transport: Transport, inverter: Inverter) -> int | None:
+        async def read_charge_current(self, transport: Transport, inverter: Inverter
+                                      ) -> int | None:
             ...
 
         async def async_commit_current_locked(
