@@ -186,7 +186,10 @@ async def async_remove_entry(hass: HomeAssistant, entry: SparkConfigEntry) -> No
     """Removal can follow unloading; reload durable authority for that case."""
     clear_pack_issues(hass, entry.entry_id, set())
     clear_cell_issues(hass, entry.entry_id)
-    await CellStore(hass, entry.entry_id).async_remove()
+    try:
+        await CellStore(hass, entry.entry_id).async_remove()
+    except Exception:  # noqa: BLE001 - the Observe handover below must still run
+        _LOGGER.warning("Cell safety record could not be deleted")
     control = hass.data.setdefault(f"{DOMAIN}.unloaded_authority", {}).pop(entry.entry_id, None)
     if control is None:
         coordinator = SparkCoordinator(hass, entry, "unknown")

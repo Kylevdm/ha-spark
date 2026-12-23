@@ -16,10 +16,13 @@ from freezegun.api import FrozenDateTimeFactory
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.storage import Store
 
+from custom_components.ha_spark import cell_loop, owner_services
 from custom_components.ha_spark.cell_loop import CellSafety
+from custom_components.ha_spark.cell_store import CellStore
 from custom_components.ha_spark.const import DOMAIN
 from custom_components.ha_spark.pack_options import BankPacks
 from custom_components.ha_spark.pack_trust import PackView
+from custom_components.ha_spark.solis_frames import FRAMES
 from tests_ha.test_cell_charge_path import (
     CURRENT,
     NIGHT,
@@ -34,6 +37,7 @@ from tests_ha.test_cell_charge_path import (
     fault,
     manual,
     site,
+    two_banks,
     window,
 )
 from tests_ha.test_cell_start_check import hold, power
@@ -243,6 +247,87 @@ async def test_a_hot_cell_stops_the_charge_when_a_window_opens(bench: Bench) -> 
     assert bench.state == "stopped" and bench.site.writes() == [("inv1", CURRENT, (0,))]
 
 
+async def test_a_trigger_waits_for_a_gate_that_closed_while_the_look_waited(
+    bench: Bench,
+) -> None:
+    guard = bench.c.guard
+    assert guard is not None
+    async with guard.lock:
+        bench.cell(3.7)
+        waiting = asyncio.create_task(bench.look())
+        await asyncio.sleep(0)
+        bench.c.ownership.verified = False
+    await waiting
+    assert bench.cells.stops == {} and bench.site.one.traffic == []
+    bench.c.ownership.verified = True
+    bench.cell(3.3)
+    await bench.look()
+    assert bench.state == "stopped" and bench.cells.stops["bank"].trigger.volts == 3.7
+
+
+@pytest.fixture
+async def twin(bench: Bench) -> Bench:
+    """The same check on two banks, each with one pack."""
+    packs = PACK.model_copy(update={
+        "id": "pack_b", "soc_entity": "sensor.b_soc", "voltage_entity": "sensor.b_voltage",
+        "current_entity": "sensor.b_current", "max_cell_entity": "sensor.b_high",
+        "min_cell_entity": None, "link_entity": None, "link_good": None})
+    second = BankPacks(bank_id="bank2", packs=(packs,))
+    bench.site.devices["inv2"].set_holding(SLOT1, DAY)
+    bench.c.hass.states.async_set("sensor.b_high", "3.3", {"unit_of_measurement": "V"})
+    await bench.start({"banks": [b.model_dump(mode="json") for b in (BANK, second)]})
+    bench.site.one.traffic.clear()
+    return bench
+
+
+@two_banks
+async def test_every_stopped_bank_is_cut(twin: Bench) -> None:
+    twin.cell(3.7)
+    twin.c.hass.states.async_set("sensor.b_high", "3.8", {"unit_of_measurement": "V"})
+    await twin.look()
+    assert set(twin.site.writes()) == {("inv1", CURRENT, (0,)), ("inv2", CURRENT, (0,))}
+    assert twin.cells.status("bank2").pack_id == "pack_b" and len(twin.site.notices) == 2
+
+
+@two_banks
+@pytest.mark.parametrize("step", ["_start", "_follow", "cut"])
+async def test_one_banks_exception_skips_nothing_and_keeps_its_trigger(
+    twin: Bench, monkeypatch: pytest.MonkeyPatch, step: str, caplog: pytest.LogCaptureFixture,
+) -> None:
+    owner: Any = twin.c.writes if step == "cut" else twin.cells
+    name = "async_cell_cut_locked" if step == "cut" else step
+    real, failing = getattr(owner, name), True
+
+    async def sometimes(bank_id: str, *args: Any) -> Any:
+        if failing and bank_id == "bank":
+            raise RuntimeError(SECRET)
+        return await real(bank_id, *args)
+
+    monkeypatch.setattr(owner, name, sometimes)
+    twin.cell(3.7)
+    twin.c.hass.states.async_set("sensor.b_high", "3.8", {"unit_of_measurement": "V"})
+    await twin.looks(2)
+    assert twin.cells.status("bank2").state == "stopped"
+    failing = False
+    twin.cell(3.3)
+    await twin.look()
+    assert twin.state == "stopped" and twin.cells.stops["bank"].trigger.volts == 3.7
+    assert SECRET not in caplog.text
+
+
+async def test_a_bus_read_that_raises_reads_as_unreadable(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def broken(inverter: Any) -> Any:
+        raise RuntimeError(SECRET)
+
+    monkeypatch.setattr(bench.c.writes, "_read_slot1", broken)
+    bench.freezer.tick(timedelta(minutes=3))
+    bench.cell(3.7)
+    await bench.look()
+    assert bench.cells.stops["bank"].known is False
+
+
 # --- a condition that lasts outside a window ---------------------------------------
 
 
@@ -389,6 +474,61 @@ async def test_fallback_goes_to_zero_and_back_with_the_stop(bench: Bench) -> Non
     assert bench.c.writes.verified_fallback == {}
     await bench.c.fallback.async_evaluate(datetime.now(UTC))
     assert site.one.holding[CURRENT] == 200
+
+
+async def test_a_trigger_older_than_its_window_starts_nothing(bench: Bench) -> None:
+    guard = bench.c.guard
+    assert guard is not None
+    bench.freezer.move_to(END - timedelta(seconds=6))
+    async with guard.lock:
+        bench.cell(3.7)
+        waiting = asyncio.create_task(bench.look())
+        await asyncio.sleep(0)
+        bench.cell(3.3)
+        await bench.look(10)
+    await waiting
+    assert bench.cells.stops == {} and bench.site.writes() == [] and bench.site.notices == []
+
+
+async def test_an_end_not_known_waits_for_the_gate_and_is_never_shown(unread: Bench) -> None:
+    bench = unread
+    bench.c.ownership.verified = False
+    bench.site.one.traffic.clear()
+    await bench.looks(3)
+    assert bench.site.one.traffic == [] and bench.cells.stopped("bank")
+    status = bench.cells.status("bank")
+    assert (status.state, status.end) == ("not_cut", None)
+
+
+@pytest.fixture
+async def unread(bench: Bench) -> Bench:
+    """A stop that began with its inverter unreadable."""
+    bench.freezer.tick(timedelta(minutes=3))
+    slot = bench.site.one.holding.pop(SLOT1)
+    fault(bench.site.one, CURRENT, times=999)
+    bench.cell(3.7)
+    await bench.look()
+    bench.site.one.set_holding(SLOT1, [slot])
+    assert bench.state == "stopping"
+    return bench
+
+
+async def test_fallback_verified_at_zero_before_the_first_look_is_applied_again(
+    bench: Bench,
+) -> None:
+    c = bench.c
+    c.hass.config_entries.async_update_entry(c.entry, options={**c.entry.options, "fallback": {
+        "window_start": "11:00", "window_end": "14:00", "currents": {"inv1": 20}}})
+    c.ownership.verified = False
+    await bench.restart()
+    assert not bench.cells.ready and bench.state == "unavailable"
+    c.ownership.verified = True
+    await bench.site.lose_addon()
+    assert bench.site.one.holding[CURRENT] == 0 and "inv1" in c.writes.verified_fallback
+    await bench.look()
+    assert bench.state == "watching"
+    await c.fallback.async_evaluate(datetime.now(UTC))
+    assert bench.site.one.holding[CURRENT] == 200
 
 
 # --- restarts and the record -----------------------------------------------------------
@@ -659,6 +799,63 @@ async def test_a_failing_start_still_opens_the_guard_and_keeps_the_bank_limited(
     assert entry.runtime_data.guard.boundary_open and entry.runtime_data.cells.stopped("bank")
 
 
+async def test_a_hung_load_reads_as_lost_and_still_opens_the_guard(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def hang(self: CellStore, now: datetime) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(cell_loop, "LOAD_WAIT_S", -1)  # the frozen clock never gets to 10 s
+    monkeypatch.setattr(CellStore, "async_load", hang)
+    entry = bench.c.entry
+    assert await bench.c.hass.config_entries.async_reload(entry.entry_id)
+    for _ in range(5):  # the timeout, the cancelled load, then the look and the guard's own load
+        await asyncio.sleep(0)
+        await bench.c.hass.async_block_till_done(wait_background_tasks=True)
+    assert entry.runtime_data.guard.boundary_open
+    assert entry.runtime_data.cells.status("bank").reason == "record_lost"
+
+
+async def test_nothing_is_saved_or_looked_at_after_the_stop_of_a_session(bench: Bench) -> None:
+    ready, read = asyncio.Event(), bench.cells._blocks
+
+    async def slow(bank_id: str, now: datetime) -> Any:
+        await ready.wait()
+        return await read(bank_id, now)
+
+    bench.cells._blocks = slow  # type: ignore[method-assign]
+    bench.cell(3.7)
+    waiting = asyncio.create_task(bench.look())
+    await asyncio.sleep(0)
+    await bench.cells.async_stop()
+    ready.set()
+    await waiting
+    assert bench.cells._save_task is None and (await bench.saved())["stops"] == {}
+    traffic = len(bench.site.one.traffic)
+    await bench.looks(2, 3.7)
+    assert len(bench.site.one.traffic) == traffic
+
+
+async def test_unloading_the_entry_stops_the_check(bench: Bench) -> None:
+    cells = bench.cells
+    assert await bench.c.hass.config_entries.async_unload(bench.c.entry.entry_id)
+    assert cells._closed and cells._unsub is None
+
+
+async def test_a_stop_that_ended_while_down_in_protect_says_0_a(bench: Bench) -> None:
+    bench.cell(3.7)
+    await bench.look()
+    await bench.saved()
+    await bench.site.set(committed_mode="protect")
+    bench.freezer.move_to(END + timedelta(minutes=1))
+    bench.cell(3.3)
+    await bench.restart()
+    assert bench.site.notices == []  # no poll yet
+    await bench.poll()
+    await bench.looks(2, 3.3)
+    assert len(bench.site.notices) == 1 and "is at 0 A now" in bench.site.notices[0]
+
+
 # --- the gate and the mapping -------------------------------------------------------------
 
 
@@ -776,7 +973,13 @@ async def test_a_permission_that_is_off_is_no_failure_and_an_unreadable_one_is(
     bench.cell(3.7)
     await bench.looks(26)
     assert bench.state == "stopped" and bench.issues() == set()
+    # A recent poll that read it as off never hides a read that fails now.
+    await bench.c.native.async_refresh(
+        bench.c.native.inverters["inv1"], tuple(f for f in FRAMES if f.key == "input_33132"),
+        datetime.now(UTC), 0)
     word = bench.site.one.input.pop(33132)
+    await bench.look()
+    assert bench.state == "stopping"
     await bench.looks(26)
     assert bench.state == "stopping" and bench.issues() == {"cell_stop_not_zero"}
     bench.site.one.set_input(33132, [word])
@@ -831,6 +1034,64 @@ async def test_a_charge_with_a_wide_gap_sends_and_saves_one_summary(bench: Bench
         bench.cells._summarise("bank", gap)
     await bench.look()
     assert len((await bench.saved())["summaries"]) == 60
+
+
+async def test_a_stale_cell_never_counts_as_low(bench: Bench) -> None:
+    bench.site.one.set_holding(SLOT1, NIGHT)
+    for _ in range(25):
+        await bench.poll()
+        await bench.looks(1, 3.7)
+    assert bench.issues() == {"cell_still_high"}
+    bench.cell(3.3)
+    await bench.looks(80)  # fresh and low for its first minute only
+    assert bench.issues() == {"cell_still_high"}
+
+
+async def test_the_still_high_notice_is_withdrawn_with_its_repair(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    withdrawn: list[str] = []
+    monkeypatch.setattr("custom_components.ha_spark.notify_target.async_dismiss",
+                        lambda hass, notification_id: withdrawn.append(notification_id))
+    bench.site.one.set_holding(SLOT1, NIGHT)
+    for _ in range(25):
+        await bench.poll()
+        await bench.looks(1, 3.7)
+    assert withdrawn == []
+    await bench.looks(61, 3.3)
+    assert bench.issues() == set() and withdrawn == ["ha_spark_cell_high_bank"]
+
+
+async def test_repairs_end_with_a_reload_and_with_the_entry(bench: Bench) -> None:
+    fault(bench.site.one, CURRENT, times=999)
+    bench.cell(3.7)
+    await bench.looks(26)
+    assert bench.issues() == {"cell_stop_not_zero"}
+    await bench.restart()
+    assert bench.issues() == set() and bench.state == "stopping"
+    await bench.looks(26)
+    assert bench.issues() == {"cell_stop_not_zero"}
+    assert await bench.c.hass.config_entries.async_remove(bench.c.entry.entry_id)
+    assert bench.issues() == set()
+
+
+async def test_removal_hands_over_even_when_the_record_cannot_be_deleted(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    called: list[str] = []
+    handover = owner_services.async_handover
+
+    async def recorded(*args: Any, **kwargs: Any) -> Any:
+        called.append("handover")
+        return await handover(*args, **kwargs)
+
+    async def broken(self: CellStore) -> None:
+        raise OSError(SECRET)
+
+    monkeypatch.setattr("custom_components.ha_spark.async_handover", recorded)
+    monkeypatch.setattr(CellStore, "async_remove", broken)
+    await bench.c.hass.config_entries.async_remove(bench.c.entry.entry_id)
+    assert called == ["handover"] and SECRET not in caplog.text
 
 
 async def test_a_planted_token_appears_nowhere(

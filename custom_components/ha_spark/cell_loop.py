@@ -16,7 +16,8 @@ numbers; never a raw state or an exception's text.
 
 import asyncio
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
@@ -64,6 +65,8 @@ POLL_MAX_AGE = timedelta(minutes=2)
 REPAIR_AFTER = timedelta(minutes=2)
 STILL_HIGH_CLEAR = timedelta(minutes=5)
 SAVE_WAIT_S = 2.0
+LOAD_WAIT_S = 10.0
+MAX_PENDING = 720  # an hour of looks
 _KEYS = ("cell_stop_not_zero", "cell_stop_not_cut", "cell_stop_not_saved", "cell_still_high")
 
 CheckState = Literal["stopped", "not_cut", "stopping", "unavailable", "watching"]
@@ -118,6 +121,7 @@ class CellSafety:
         self._idle: dict[str, tuple[object, object]] = {}
         self._cuts: dict[str, dict[str, CellCut]] = {}
         self._told: set[str] = set()
+        self._ended_down: set[str] = set()  # over at load; an inverter may be left at 0 A
         self._charging_since: dict[tuple[str, str], datetime] = {}
         self._high_since: dict[str, datetime] = {}
         self._still_high: dict[str, datetime | None] = {}  # raised; low since
@@ -191,7 +195,11 @@ class CellSafety:
         """Load the record and look once. Runs before the supply guard opens."""
         clear_cell_issues(self.coordinator.hass, self.coordinator.entry.entry_id)
         now = dt_util.utcnow()
-        saved = await self.store.async_load(now)
+        try:
+            async with asyncio.timeout(LOAD_WAIT_S):
+                saved = await self.store.async_load(now)
+        except TimeoutError:
+            saved = None  # a hung disk must not keep the supply guard closed
         if self._closed:
             return
         if saved is None:
@@ -202,6 +210,7 @@ class CellSafety:
                     {b: s for b, s in saved.stops.items() if b in self.checked})
             self.stops = {b: s for b, s in kept.items() if not stop_over(s, now)}
             self._told = set(self.stops)
+            self._ended_down = kept.keys() - self.stops.keys()
         self._memory = {b: Memory(now, {}) for b in self.checked}
         self._unsub = async_track_time_interval(
             self.coordinator.hass,
@@ -254,7 +263,7 @@ class CellSafety:
             self._memory[bank_id], trigger = judge(
                 self._memory.setdefault(bank_id, Memory(now, {})), sample)
             if trigger is not None:
-                self._pending.setdefault(bank_id, []).append(trigger)
+                self._keep(bank_id, [*self._pending.get(bank_id, []), trigger])
             window = resolve_window(self._polled(bank_id, now), now, zone)
             self._gaps[bank_id], summary = watch_gap(
                 self._gaps.get(bank_id, GapState()), sample, window.end)
@@ -262,6 +271,9 @@ class CellSafety:
                 self._summarise(bank_id, summary)
             self._watch_still_high(bank_id, sample, now,
                                    idle=window.known and not window.running)
+
+    def _keep(self, bank_id: str, triggers: list[Trigger]) -> None:
+        self._pending[bank_id] = triggers[-MAX_PENDING:]
 
     def _read_bank(self, bank: BankPacks, now: datetime) -> BankSample:
         states = self.coordinator.hass.states.get
@@ -304,33 +316,54 @@ class CellSafety:
         try:
             if self._closed:
                 return
-            # Nothing above may await after the lock, or a newer judgement would be lost.
             # The last sample's time, not the clock: a stop whose end falls between the two
             # waits for the next look, whose own sample then judges a new window.
-            now, pending, self._pending = self._sampled_at, self._pending, {}
-            gate = owned(c)
+            now, gate = self._sampled_at, owned(c)
             if gate and self._lost:
                 self._lost = False
                 lost = Stop(Trigger("record_lost", now, None, None), None)
                 self.stops.update({b: lost for b in self.checked if b not in self.stops})
             started: list[str] = []
             for bank_id in tuple(self.stops):
-                await self._follow(bank_id, now, gate)
-            for bank_id, triggers in pending.items():
-                if gate and bank_id not in self.stops and await self._start(bank_id, triggers, now):
-                    started.append(bank_id)
-            if gate:
+                with self._isolated():
+                    await self._follow(bank_id, now, gate)
+            # A trigger waits for the gate, and outlives an exception.
+            for bank_id in tuple(self._pending) if gate else ():
+                triggers = self._pending.pop(bank_id)
+                if bank_id in self.stops:
+                    continue
+                taken = False
+                with self._isolated():
+                    if await self._start(bank_id, triggers, now):
+                        started.append(bank_id)
+                    taken = True
+                if not taken:
+                    self._keep(bank_id, [*triggers, *self._pending.get(bank_id, [])])
+            if gate and not self.ready:
                 self.ready = True
+                # Fallback may have verified its schedule at 0 A while every bank was limited.
+                for bank_id in self.checked:
+                    c.fallback.forget_verified(bank_id)
             self._save(now)
             if started and self._save_task is not None:
                 await asyncio.wait({self._save_task}, timeout=SAVE_WAIT_S)
             for bank_id in started:
                 c.fallback.forget_verified(bank_id)
             for bank_id in self.stops:
-                self._cuts[bank_id] = (
-                    await c.writes.async_cell_cut_locked(bank_id) if gate else {})
+                self._cuts[bank_id] = {}
+                with self._isolated():
+                    if gate:
+                        self._cuts[bank_id] = await c.writes.async_cell_cut_locked(bank_id)
         finally:
             guard.lock.release()
+
+    @contextmanager
+    def _isolated(self) -> Iterator[None]:
+        """One bank's failure never skips the next bank, the save or a cut."""
+        try:
+            yield
+        except Exception:
+            _LOGGER.warning("A cell safety look failed for a battery bank")
 
     async def _follow(self, bank_id: str, now: datetime, gate: bool) -> None:
         """Resolve an end that is not known yet, and drop a stop that is over."""
@@ -428,6 +461,8 @@ class CellSafety:
             return
         if self._unsaved_since is None:
             self._unsaved_since = now
+        if self._closed:
+            return  # a later session, or a removal, owns the file now
         if self._save_task is not None and not self._save_task.done():
             return
         data = self._data()
@@ -444,12 +479,13 @@ class CellSafety:
 
     def _cutting(self) -> bool:
         state = self.coordinator.authority.state
-        return state is not None and self.coordinator.writes._cell_cut_mode(state)
+        return (state is not None and owned(self.coordinator)
+                and self.coordinator.writes._cell_cut_mode(state))
 
     def _mode_words(self) -> str:
         state = self.coordinator.authority.state
-        if state is None:
-            return "while its operating mode is unknown"
+        if state is None or not owned(self.coordinator):
+            return "while its authority isn't confirmed"
         if state.manual_session is not None:
             return "in Temporary manual control"
         if state.committed_mode == "optimise":
@@ -492,6 +528,13 @@ class CellSafety:
             if bank_id not in self._told:
                 self._told.add(bank_id)
                 self._tell_stop(bank_id, stop)
+        for bank_id in tuple(self._ended_down):
+            if bank_id in self.stops:
+                self._ended_down.discard(bank_id)
+            elif (self.coordinator.authority.state is not None
+                    and all(block is not None for block in self._polled(bank_id, now))):
+                self._ended_down.discard(bank_id)
+                self._tell_left_at_zero(bank_id, now)
         self._watch_uncut(now)
         stops = self._saved.get("stops") if self._saved is not None else {}
         unsaved = self._unsaved_since if self._data()["stops"] != stops else None
