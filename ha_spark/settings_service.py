@@ -38,7 +38,7 @@ import httpx
 from pydantic import StringConstraints, TypeAdapter, ValidationError
 
 from ha_spark import __version__
-from ha_spark.authority import AuthorityStore, load_authority, resolve_data_dir
+from ha_spark.authority import AuthorityStore, load_authority, resolve_data_dir, retirement_status
 from ha_spark.config import (
     _OPTION_KEYS,
     _SECRET_OPTION_KEYS,
@@ -976,6 +976,17 @@ class SettingsService:
             )
         ):
             reason = fallback_schedule_problem(candidate)
+            # Only a live save against the running store can use retirement evidence.
+            if (
+                reason is not None
+                and unknown
+                and not startup
+                and store is not None
+                and not store.save_failed
+                and resolve_data_dir(self.settings) == store.store_path.parent
+                and retirement_status(self.settings) == "retired"
+            ):
+                return
             if reason == NO_FALLBACK_PLATFORM:
                 raise ConfigError("Invalid fallback charging schedule: inverter configuration")
             if reason is not None:

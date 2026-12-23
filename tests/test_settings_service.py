@@ -6,12 +6,14 @@ import json
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 
+from ha_spark import authority as authority_module
 from ha_spark.api.server import AppState, build_app
-from ha_spark.authority import Transition
+from ha_spark.authority import AuthorityStore, Transition, retirement_status
 from ha_spark.config import ConfigError, Settings, field_metadata
 from ha_spark.devices.execution import execution_context
 from ha_spark.settings_service import SettingsService
@@ -220,6 +222,110 @@ def test_fallback_refusal_preserves_file_and_snapshot(service, authority, change
     assert pair(service) == before
     assert service.settings is settings
     assert (store.store_path.read_bytes() if store.store_path.exists() else None) == authority_bytes
+
+
+@pytest.fixture
+def retired_authority(service):
+    # Use the same directory resolution as a running standalone daemon.
+    settings = Settings(
+        ha_url="http://ha.test", ha_token="test",
+        db_path=str(service.data_dir / "ha_spark.db"),
+    )
+    service = seed_settings(service.data_dir, {"solis_fallback_current_a": 20}, settings=settings)
+    store = seed_authority(service.settings, "observe")
+    assert store.handover("pending_integration") == "retired"
+    assert retirement_status(service.settings) == "retired"
+    assert not store.known
+    return service, store
+
+
+@pytest.mark.parametrize("field,value", [
+    ("solis_fallback_current_a", None),
+    ("max_charge_current_a", 10),
+    ("charge_window_start", "05:30"),  # Equal to the end: no fallback window.
+])
+def test_retired_authority_allows_fallback_edits(retired_authority, monkeypatch, field, value):
+    service, store = retired_authority
+    writes = []
+    monkeypatch.setattr(authority_module, "_durable_write", lambda *args: writes.append(args))
+    before = store.store_path.read_bytes(), store.marker_path.read_bytes()
+    assert save(service, {field: value})["status"] == "live"
+    assert getattr(service.settings, field) == value
+    fresh = SettingsService(
+        service.options_path, settings=service.settings, data_dir=service.data_dir,
+    )
+    assert getattr(fresh.load(), field) == value
+    assert (store.store_path.read_bytes(), store.marker_path.read_bytes()) == before
+    assert writes == []
+
+
+@pytest.mark.parametrize("evidence", [
+    "missing_store", "missing_marker", "corrupt_store", "corrupt_marker", "unreadable_store",
+    "unreadable_marker", "other_store_id", "rollback", "failed", "different_directory",
+])
+def test_invalid_retirement_evidence_preserves_fallback(retired_authority, monkeypatch, evidence):
+    service, store = retired_authority
+    if evidence == "missing_store":
+        store.store_path.unlink()
+    elif evidence == "missing_marker":
+        store.marker_path.unlink()
+    elif evidence == "corrupt_store":
+        store.store_path.write_text("{invalid", encoding="utf-8")
+    elif evidence == "corrupt_marker":
+        store.marker_path.write_text("{invalid", encoding="utf-8")
+    elif evidence.startswith("unreadable_"):
+        unreadable = store.store_path if evidence == "unreadable_store" else store.marker_path
+        read_text = Path.read_text
+
+        def refuse_read(path, *args, **kwargs):
+            if path == unreadable:
+                raise PermissionError
+            return read_text(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", refuse_read)
+    elif evidence == "other_store_id":
+        marker = json.loads(store.marker_path.read_text())
+        marker["store_id"] = str(uuid4())
+        store.marker_path.write_text(json.dumps(marker), encoding="utf-8")
+    elif evidence == "rollback":
+        assert store.handover("pending_addon") == "active"
+        assert retirement_status(service.settings) == "active"
+    elif evidence == "failed":
+        # A failed rollback write can leave the retired marker intact.
+        def fail_write(*args):
+            raise OSError
+
+        with monkeypatch.context() as patch:
+            patch.setattr(authority_module, "_durable_write", fail_write)
+            assert store.handover("pending_addon") is None
+        assert store.save_failed
+        assert retirement_status(service.settings) == "retired"
+    elif evidence == "different_directory":
+        execution_context().authority = AuthorityStore(service.settings.model_copy(update={
+            "db_path": str(service.data_dir / "other" / "ha_spark.db"),
+        }))
+    before, settings = pair(service), service.settings
+    with pytest.raises(ConfigError, match="solis_fallback_current_a"):
+        save(service, {"solis_fallback_current_a": None})
+    assert pair(service) == before
+    assert service.settings is settings
+
+
+def test_fallback_guard_ignores_retirement_in_candidate_directory(retired_authority, tmp_path):
+    service, store = retired_authority
+    other_dir = tmp_path / "other"
+    other_dir.mkdir()
+    candidate = service.settings.model_copy(update={
+        "db_path": str(other_dir / "ha_spark.db"), "solis_fallback_current_a": None,
+    })
+    assert retirement_status(candidate) is None
+    service._guard(candidate)
+    for path in (store.store_path, store.marker_path):
+        (other_dir / path.name).write_bytes(path.read_bytes())
+    store.marker_path.unlink()
+    assert retirement_status(candidate) == "retired"
+    with pytest.raises(ConfigError, match="solis_fallback_current_a"):
+        service._guard(candidate)
 
 
 @pytest.mark.parametrize("mode", ["observe", "protect"])
