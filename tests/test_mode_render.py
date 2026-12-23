@@ -83,6 +83,8 @@ def test_mode_deck_details(mode_page, preview_origin, width):
         assert main.get_by_role("button", name="End supervision", exact=True).count() == 2
         assert "supervision_a" not in main.inner_text()
         assert "inverter_a" in main.inner_text()
+        assert "Made by hand. Someone must stay with it." in main.inner_text()
+        assert "Automatic (Export during events)." in main.inner_text()
     elif scenario == "mode-holds":
         assert "Energy supplier dispatch" in main.inner_text()
         assert "Trusted end:" in main.inner_text()

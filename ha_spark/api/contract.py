@@ -23,6 +23,7 @@ from zoneinfo import ZoneInfo
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
 from ha_spark import __version__
+from ha_spark.api.cell_safety_view import cell_safety_sentence
 from ha_spark.api.plan_status import PlanStatus, resolve
 from ha_spark.api.snapshot_v4 import EVIDENCE_SOURCES, Evidence, SnapshotV4
 from ha_spark.api.topology_intake import MajorLoadReading, SupplyGuardBlock
@@ -200,7 +201,31 @@ def _pack_telemetry_view(link: IntegrationLink, now: datetime) -> dict[str, obje
     return banks
 
 
-def link_view(link: IntegrationLink, now: datetime) -> dict[str, object]:
+def _cell_safety_view(
+    link: IntegrationLink, timezone: str,
+) -> dict[str, object] | None:
+    """Allowlisted cell safety wording (#996 D8); display only, never planner input."""
+    v4 = link.v4
+    if v4 is None or v4.owner != "integration" or v4.cell_safety_reason is not None:
+        return None
+    if v4.cell_safety is None:
+        return None
+    authority = v4.authority
+    mode = authority.mode if authority is not None else None
+    manual = authority is not None and authority.manual_session is not None
+    return {
+        bank_id: {
+            "state": bank.state,
+            "sentence": cell_safety_sentence(bank, timezone, mode, manual),
+            "warn": bank.state != "watching" and bank.reason != "no_cell_voltages",
+        }
+        for bank_id, bank in v4.cell_safety.items()
+    }
+
+
+def link_view(
+    link: IntegrationLink, now: datetime, *, timezone: str = "UTC",
+) -> dict[str, object]:
     """Allowlisted read-only diagnostics; liveness grants no authority."""
     snapshot = link.snapshot
     age = (now - link.received_at).total_seconds() if link.received_at is not None else None
@@ -242,6 +267,8 @@ def link_view(link: IntegrationLink, now: datetime) -> dict[str, object]:
             and link.v4.flexibility_events_reason is None
         ) else None,
         "pack_telemetry": _pack_telemetry_view(link, now),
+        # An old stop, or an old "watching", is never shown as current.
+        "cell_safety": _cell_safety_view(link, timezone) if state == "connected" else None,
         "topology_source": link.topology.kind,
         "topology_revision": link.topology.revision,
         "topology_reason": link.topology.reason,

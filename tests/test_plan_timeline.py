@@ -58,6 +58,7 @@ def test_ingress_timeline_contract_and_household_dst(tmp_path, slots, monkeypatc
         body = client.get("/api/plan").json()
         mode = client.get("/api/health").json()["operating_mode"]
     timeline = body.pop("timeline")
+    assert body.pop("cell_safety") is None
     assert set(timeline) == {
         "model", "operating_mode", "strategy", "headline", "costs", "lines",
         "horizon_start", "today_start", "slot_minutes", "now", "slots", "soc", "why",
@@ -100,6 +101,7 @@ def test_ingress_timeline_contract_and_household_dst(tmp_path, slots, monkeypatc
     with TestClient(build_app(state)) as client:
         response = client.get("/api/plan")
     assert response.json() == body
+    assert set(response.json()) == {"plan", "generated_at"}
     # The existing response's encoding and key order also stay unchanged.
     with TestClient(build_app(state)) as client:
         assert response.content == client.get("/api/plan").content
@@ -162,7 +164,7 @@ def test_ingress_timeline_null_without_stored_run(tmp_path):
     state = _state(tmp_path)
     with owner_client(state) as client:
         assert client.get("/api/plan").json() == {
-            "plan": None, "generated_at": None, "timeline": None,
+            "plan": None, "generated_at": None, "timeline": None, "cell_safety": None,
         }
         state.set_plan(stored_run().run.plan)
         assert client.get("/api/plan").json()["timeline"] is None
@@ -364,3 +366,61 @@ def test_ingress_slots_preserve_remaining_numbers_and_household_offsets(tmp_path
         }
     assert timeline["slots"][0]["actions"] == ["charge"]
     assert timeline["slots"][0]["start"][-6:] != timeline["slots"][6]["start"][-6:]
+
+
+@pytest.mark.parametrize("connected", [True, False])
+def test_ingress_plan_cell_safety_matches_the_link_and_outside_is_unchanged(
+    tmp_path, monkeypatch, connected,
+):
+    from ha_spark.api.snapshot_v4 import BankCellSafety
+    from tests.native_helpers import native_link
+
+    state = _state(tmp_path)
+    record = stored_run()
+    state.set_plan(record.run.plan, record)
+    state.soc_observation_ok = True
+    state.executor = Mock()
+    state.executor.authority_status.return_value = {"mode": "protect"}
+    state.settings = state.settings.model_copy(update={"timezone": "Asia/Tokyo"})
+    settings = state.settings
+    link = native_link(settings)
+    now = datetime(2026, 10, 25, 1, 10, tzinfo=UTC)
+    received = now if connected else now - timedelta(seconds=200)
+    state.integration_link = replace(
+        link,
+        received_at=received,
+        snapshot=link.snapshot.model_copy(update={
+            "api_version": 10, "sent_at": received,
+            "household_time_zone": "Asia/Tokyo",
+        }),
+        v4=replace(link.v4, cell_safety={
+            "bank": BankCellSafety(
+                state="stopped", reason="cell_high", since=now.isoformat(),
+                end="2026-10-25T20:35:00+00:00", pack_id="pack_a", cell_v=3.66,
+            ),
+        }),
+    )
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz) if tz is not None else now
+
+    monkeypatch.setattr("ha_spark.api.server.datetime", Clock)
+    monkeypatch.setattr("ha_spark.energy.publish.datetime", Clock)
+    with owner_client(state) as client:
+        body = client.get("/api/plan").json()
+    with TestClient(build_app(state)) as client:
+        outside = client.get("/api/plan").json()
+    if connected:
+        assert body["cell_safety"] == {
+            "bank": {
+                "state": "stopped",
+                "sentence": "Charging stopped until 05:35: a cell in pack pack_a reached 3.66 V.",
+                "warn": True,
+            },
+        }
+    else:
+        assert body["cell_safety"] is None
+        assert "Charging stopped" not in json.dumps(body)
+    assert outside == {"plan": body["plan"], "generated_at": body["generated_at"]}
+    assert "cell_safety" not in outside and "timeline" not in outside

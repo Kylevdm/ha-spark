@@ -69,3 +69,14 @@ def test_native_checks_ignore_reports_but_addon_checks_preserve_them():
         {"target": target, "result": "checked by the integration when you ask", "reasons": []}
         for target in reports
     ]
+
+
+@pytest.mark.parametrize(("provenance", "words"), [
+    ("manual", "Made by hand. Someone must stay with it."),
+    ("automatic", "Automatic (Export during events)."),
+    (None, "ha-spark can't tell how this was made. Stay with it as if made by hand."),
+    ("unknown_canary", "ha-spark can't tell how this was made. Stay with it as if made by hand."),
+    ("__proto__", "ha-spark can't tell how this was made. Stay with it as if made by hand."),
+])
+def test_supervision_provenance_words(provenance, words):
+    assert evaluate("mode.js", "supervisionProvenanceWords", provenance) == words

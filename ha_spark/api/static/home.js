@@ -353,6 +353,18 @@ function packLine(id, pack) {
         ${packFigure(pack.current_a)} A${cells}.`;
 }
 
+function cellSafetyRows(rows, safety) {
+    // One row per bank after the pack rows. The server builds every sentence.
+    const entries = Object.entries(safety ?? {}).filter(([, bank]) => bank != null);
+    for (const [bankId, bank] of entries) {
+        rows.push(html`<${Row}
+            label=${`Cell safety${entries.length > 1 ? ` (${bankId})` : ""}`}
+            warn=${bank.warn}>
+            ${bank.sentence}
+        <//>`);
+    }
+}
+
 function packRows(rows, packs) {
     // One row per bank: the source in use and each pack's own readings, never
     // a bank figure from packs (the SoC row keeps the bank's measurement).
@@ -392,6 +404,7 @@ function SiteRows({status}) {
         // Pack rows follow the native SoC figure's rule: the payload carries
         // the block only while the link is connected.
         packRows(rows, link.pack_telemetry);
+        cellSafetyRows(rows, link.cell_safety);
     }
     const devices = (link.devices ?? []).filter(device => device.validation === "read_only");
     if (devices.length > 0) {

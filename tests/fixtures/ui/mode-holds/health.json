@@ -9,6 +9,7 @@
     "evidence": null,
     "flexibility_events": null,
     "pack_telemetry": null,
+    "cell_safety": null,
     "topology_source": "legacy",
     "topology_revision": null,
     "topology_reason": null,

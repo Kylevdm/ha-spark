@@ -40,7 +40,10 @@ async def build_preview_fixture(tmp_path, monkeypatch):
     assert run.plan.limits_source == "legacy"
     assert run.plan.limits_preview.limits_source == "native (preview only)"
     timeline = timeline_payload(StoredPlanRun(run, False), "observe", at)
-    return fixture_numbers({"plan": [], "generated_at": at.isoformat(), "timeline": timeline})
+    return fixture_numbers({
+        "plan": [], "generated_at": at.isoformat(), "timeline": timeline,
+        "cell_safety": None,
+    })
 
 
 async def test_legacy_with_native_preview_fixture_matches_builder(tmp_path, monkeypatch):

@@ -19,6 +19,7 @@ from ha_spark.api.native_apply import snapshot_soc
 from ha_spark.api.server import AppState
 from ha_spark.api.snapshot_v4 import (
     Authority,
+    BankCellSafety,
     BankPackTelemetry,
     BankSoc,
     Fallback,
@@ -153,6 +154,27 @@ def pack_state(
     link = state.integration_link
     state.integration_link = replace(
         link, v4=replace(link.v4, pack_telemetry={"bank": block or pack_block()}),
+    )
+    return state
+
+
+def cell_state(
+    tmp_path: Path, *, received: datetime = NOW,
+    block: dict[str, BankCellSafety] | None = None,
+    reason: str | None = None,
+) -> AppState:
+    """An integration-owned site carrying v10 cell safety."""
+    state = native_state(tmp_path, received=received)
+    link = state.integration_link
+    safety = block if block is not None else {
+        "bank": BankCellSafety(
+            state="stopped", reason="cell_high", since=NOW.isoformat(),
+            end="2026-10-24T23:35:00+00:00", pack_id="pack_a", cell_v=3.66,
+        ),
+        "bank_b": BankCellSafety(state="watching"),
+    }
+    state.integration_link = replace(
+        link, v4=replace(link.v4, cell_safety=safety, cell_safety_reason=reason),
     )
     return state
 
@@ -464,6 +486,54 @@ def test_pack_rows_are_null_when_the_link_is_not_connected(tmp_path: Path) -> No
     assert payload["soc"]["pct"] is None
 
 
+# --- cell safety rows (#996 D8) ------------------------------------------------------------------
+
+
+def test_cell_safety_rows_show_each_bank_sentence(tmp_path: Path) -> None:
+    payload = get_status(cell_state(tmp_path))
+    safety = payload["link"]["cell_safety"]
+    assert safety == {
+        "bank": {
+            "state": "stopped",
+            "sentence": "Charging stopped until 00:35: a cell in pack pack_a reached 3.66 V.",
+            "warn": True,
+        },
+        "bank_b": {"state": "watching", "sentence": "Watching the battery cells.", "warn": False},
+    }
+    for bank in safety.values():
+        assert set(bank) == {"state", "sentence", "warn"}
+    assert "pack_id" not in json.dumps(payload) and "cell_v" not in json.dumps(payload)
+
+
+def test_cell_safety_uses_the_household_clock(tmp_path: Path) -> None:
+    state = cell_state(tmp_path)
+    state.settings = state.settings.model_copy(update={"timezone": "Asia/Tokyo"})
+    payload = get_status(state)
+    assert payload["link"]["cell_safety"]["bank"]["sentence"] == (
+        "Charging stopped until 08:35: a cell in pack pack_a reached 3.66 V."
+    )
+
+
+def test_cell_safety_is_null_when_the_link_is_not_connected(tmp_path: Path) -> None:
+    payload = get_status(cell_state(tmp_path, received=NOW - timedelta(seconds=200)))
+    assert payload["link"]["state"] == "unreachable"
+    assert payload["link"]["cell_safety"] is None
+    assert "Charging stopped" not in json.dumps(payload)
+    assert "Watching the battery cells" not in json.dumps(payload)
+
+
+def test_a_rejected_cell_block_hides_only_its_row(tmp_path: Path) -> None:
+    state = cell_state(tmp_path, reason="invalid_cell_safety")
+    link = state.integration_link
+    state.integration_link = replace(
+        link, v4=replace(link.v4, cell_safety=None,
+                         pack_telemetry={"bank": pack_block()}),
+    )
+    payload = get_status(state)
+    assert payload["link"]["cell_safety"] is None
+    assert payload["link"]["pack_telemetry"]["bank"]["packs"]["pack_a"]["soc_pct"] == 31.0
+
+
 # --- applied and fallback -------------------------------------------------------------------------
 
 
@@ -558,6 +628,15 @@ def test_status_fixtures_are_self_consistent(scenario: str) -> None:
     if not (link["authority_owner"] == "integration" and link["state"] == "connected"):
         # Pack rows follow the native SoC figure's rule: never while out of touch.
         assert packs is None
+    safety = link.get("cell_safety")
+    if not (link["authority_owner"] == "integration" and link["state"] == "connected"):
+        assert safety is None
+    if safety is not None:
+        assert set(safety) <= {"bank", "bank_b"}
+        for bank in safety.values():
+            assert set(bank) == {"state", "sentence", "warn"}
+            assert bank["state"] in ("stopped", "not_cut", "stopping", "unavailable", "watching")
+            assert isinstance(bank["sentence"], str) and bank["sentence"]
     if packs is not None:
         readings = ("soc_pct", "voltage_v", "current_a", "max_cell_v", "min_cell_v")
         for bank in packs.values():

@@ -130,6 +130,7 @@ async def test_export_supervision_provenance_from_v10(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """#1040: the supervision's provenance rides the wire from v10, never below it."""
+    await writer.async_stop_ticks()  # moving the clock would make the entry's own ticks due
     freezer.move_to(NOW)
     await optimise(writer)
     result = await writer._async_dispatch_command(command(writer))

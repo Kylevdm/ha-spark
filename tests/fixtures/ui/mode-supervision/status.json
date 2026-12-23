@@ -34,6 +34,7 @@
     "evidence": null,
     "flexibility_events": null,
     "pack_telemetry": null,
+    "cell_safety": null,
     "topology_source": "native",
     "topology_revision": 1,
     "topology_reason": null,
@@ -100,7 +101,8 @@
             "start": "2026-01-16T12:00:00Z",
             "end": "2026-01-16T13:00:00Z"
           },
-          "ends_at": "2026-01-16T13:00:00+00:00"
+          "ends_at": "2026-01-16T13:00:00+00:00",
+          "provenance": "manual"
         },
         {
           "inverter_id": "inverter_b",
@@ -110,7 +112,8 @@
             "start": "2026-01-16T12:00:00Z",
             "end": "2026-01-16T13:00:00Z"
           },
-          "ends_at": "2026-01-16T13:00:00+00:00"
+          "ends_at": "2026-01-16T13:00:00+00:00",
+          "provenance": "automatic"
         }
       ]
     }

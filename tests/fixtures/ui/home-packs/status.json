@@ -64,6 +64,18 @@
         }
       }
     },
+    "cell_safety": {
+      "bank": {
+        "state": "stopped",
+        "sentence": "Charging stopped until 05:35: a cell in pack pack_a reached 3.66 V.",
+        "warn": true
+      },
+      "bank_b": {
+        "state": "unavailable",
+        "sentence": "No cell safety check: no cell voltages mapped.",
+        "warn": false
+      }
+    },
     "topology_source": "native",
     "topology_revision": 1,
     "topology_reason": null,

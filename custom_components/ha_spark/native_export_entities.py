@@ -89,7 +89,8 @@ class ExportSupervisionSensor(ExportEntity):
             return None
         return {"supervision_id": str(supervision.id),
                 "event_start": supervision.event.start.isoformat(),
-                "event_end": supervision.event.end.isoformat()}
+                "event_end": supervision.event.end.isoformat(),
+                "provenance": supervision.provenance}
 
 
 class ExportRecordSensor(ExportEntity):
