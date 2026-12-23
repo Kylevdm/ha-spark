@@ -71,6 +71,36 @@ def test_native_checks_ignore_reports_but_addon_checks_preserve_them():
     ]
 
 
+def waiting_on_hold(**changes):
+    return {
+        "mode": "protect", "authority_owner": "integration", "holds": [],
+        "fallback": {"active": False}, "transition_state": "pending",
+        "transition": {"target": "observe", "steps": ["release_holds"],
+                       "failing_actions": ["release_holds"]},
+        "failing_actions": ["release_holds"], **changes,
+    }
+
+
+def test_a_move_to_observe_says_it_waits_on_a_hold():
+    words = deck(waiting_on_hold())["waiting"]
+    assert "Waiting to release a battery hold" in words
+    assert "request Observe again" in words
+    assert "The battery can then feed the car." in words
+
+
+@pytest.mark.parametrize("changes", [
+    {"authority_owner": "addon"},
+    {"mode": "authority_unknown"},
+    {"failing_actions": []},
+    {"transition": None},
+    {"transition": {"target": "protect", "steps": ["release_holds"]}},
+    {"transition": {"target": "observe", "steps": ["cancel_export", "release_holds"]},
+     "failing_actions": ["cancel_export"]},
+])
+def test_other_moves_do_not_claim_to_wait_on_a_hold(changes):
+    assert deck(waiting_on_hold(**changes))["waiting"] is None
+
+
 @pytest.mark.parametrize(("provenance", "words"), [
     ("manual", "Made by hand. Someone must stay with it."),
     ("automatic", "Automatic (Export during events)."),

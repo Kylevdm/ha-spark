@@ -455,6 +455,9 @@ class NativeHolds:
             if not state.holds:
                 return True
             evidence = self.evidence.read(now)
+            # The owner asked again after a failed release; a retry always passes removal.
+            asked_again = (not removal and state.transition is not None
+                           and "release_holds" in state.transition.failing_actions)
             success = True
             for inverter in c.native.inverters.values():
                 records = [h for h in state.holds if h.device == hold_device(inverter)]
@@ -470,11 +473,12 @@ class NativeHolds:
                 ):
                     success = False
                     continue
-                success = await self._release(inverter, state, now, handover=True) and success
+                success = await self._release(inverter, state, now, handover=True,
+                                              asked_again=asked_again) and success
             return success
 
     async def _release(self, inverter: Inverter, expected: AuthorityState, now: datetime,
-                       *, handover: bool = False) -> bool:
+                       *, handover: bool = False, asked_again: bool = False) -> bool:
         c = self.coordinator
         state = c.authority.state
         if state is None:
@@ -489,8 +493,10 @@ class NativeHolds:
                       and expected.transition.target == "observe")
         backoff = self.backoff.get(inverter.id)
         if (backoff and backoff[0] >= RELEASE_BACKOFF_AFTER and now - backoff[1] < RELEASE_BACKOFF
-                # Older failures must not hold up a move to Observe that leaves the switch Off.
-                and not (to_observe and c.writes.start_refusal(inverter) is not None)):
+                # Older failures must not hold up an owner who asks for Observe again (#1042),
+                # or a move to Observe that leaves the switch Off.
+                and not (to_observe
+                         and (asked_again or c.writes.start_refusal(inverter) is not None))):
             return False
         mismatch = False
         reason: Literal["switch_unreadable", "schedule_unverified"] | None = None

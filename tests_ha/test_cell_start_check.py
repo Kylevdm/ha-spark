@@ -653,6 +653,22 @@ async def test_a_move_to_observe_does_not_wait_for_an_old_backoff(site: Site) ->
     assert len(site.notices) == 1 and site.c.holds.backoff == {}
 
 
+async def test_asking_for_observe_again_during_a_cell_stop_leaves_the_switch_off(
+    site: Site,
+) -> None:
+    """The owner's second request (#1042) meets the same start check as the first."""
+    await stop(site, "verified")
+    await hold(site, ended=False, committed_mode="protect")
+    word = site.one.holding.pop(POWER)
+    await site.request("observe")
+    assert mode(site) == ("protect", True)
+    site.one.set_holding(POWER, [word])
+    site.c.writes.zero_contradicted.add("inv1")
+    await site.request("observe")
+    assert mode(site) == ("observe", False) and holds(site) == ()
+    assert site.writes() == [] and site.one.holding[POWER] == OFF
+
+
 async def test_an_old_backoff_still_holds_every_other_release(site: Site) -> None:
     await stop(site, "verified")
     await hold(site, ended=False, committed_mode="protect")

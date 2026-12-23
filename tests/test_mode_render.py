@@ -313,6 +313,31 @@ def test_manual_session_timeline_and_resume(mode_page, preview_origin, timed):
 
 
 @pytest.mark.parametrize("preview_origin", ["mode-supervision"], indirect=True)
+def test_a_move_waiting_on_a_hold_says_so_and_takes_another_request(mode_page, preview_origin):
+    scenario, origin = preview_origin
+    view = fixture_payload(scenario, "mode")
+    view.update(
+        mode="protect", supervisions=[], failing_actions=["release_holds"],
+        transition={"target": "observe", "started_at": "2026-01-16T12:00:00Z",
+                    "steps": ["release_holds"], "failing_actions": ["release_holds"]},
+    )
+    requests = []
+
+    def route_mode(route):
+        if route.request.method == "GET":
+            route.fulfill(json=view)
+        else:
+            record_post(route, requests)
+
+    mode_page.route("**/api/mode", route_mode)
+    main = open_mode(mode_page, origin)
+    assert main.get_by_text("Waiting to release a battery hold", exact=False).is_visible()
+    main.get_by_role("button", name="Request Observe").click()
+    main.get_by_text("Request accepted.", exact=False).wait_for()
+    assert [json.loads(body)["target"] for _, _, body in requests] == ["observe"]
+
+
+@pytest.mark.parametrize("preview_origin", ["mode-supervision"], indirect=True)
 def test_end_supervision_confirms_the_selected_id_without_prompt(mode_page, preview_origin):
     _, origin = preview_origin
     requests = []
