@@ -233,6 +233,34 @@ class BankSocTrust(BankEntity):
                 "source": self.coordinator.soc.source_in_use(self.bank_id)}
 
 
+class BankCellSafety(BankEntity):
+    """The cell safety check (#959 D8); "unavailable" is a state here, with its reason."""
+
+    _attr_translation_key = "cell_safety"
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_native_unit_of_measurement = None
+    _attr_state_class = None
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_options = ["stopped", "not_cut", "stopping", "unavailable", "watching"]
+
+    def __init__(self, coordinator: SparkCoordinator, bank_id: str) -> None:
+        super().__init__(coordinator, bank_id)
+        assert self._attr_unique_id is not None
+        self._attr_unique_id = self._attr_unique_id.removesuffix("input_33139") + "cell_safety"
+
+    @property
+    def native_value(self) -> str:
+        return self.coordinator.cells.status(self.bank_id).state
+
+    @property
+    def available(self) -> bool:
+        return True
+
+    @property
+    def extra_state_attributes(self) -> dict[str, str | float | None]:
+        return self.coordinator.cells.attributes(self.bank_id)
+
+
 def native_sensors(coordinator: SparkCoordinator) -> list[SensorEntity]:
     entities: list[SensorEntity] = []
     for inverter in coordinator.native.inverters.values():
@@ -243,6 +271,7 @@ def native_sensors(coordinator: SparkCoordinator) -> list[SensorEntity]:
     if isinstance(topology, Topology) and coordinator.native.inverters:
         entities.extend(BankSoC(coordinator, bank.id) for bank in topology.banks)
         entities.extend(BankSocTrust(coordinator, bank.id) for bank in topology.banks)
+        entities.extend(BankCellSafety(coordinator, bank.id) for bank in topology.banks)
     return entities
 
 

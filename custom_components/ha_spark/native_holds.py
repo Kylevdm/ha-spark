@@ -571,9 +571,10 @@ class NativeHolds:
         # One notice for each move: it isn't a condition that persists.
         self.notices.pop("left_off:" + inverter.id, None)
         self._notice("left_off:" + inverter.id, now,
-                     f"Inverter {inverter.id} was left Off. A battery cell stopped its charge "
-                     "and its charge current isn't confirmed at 0 A. You can turn it on again "
-                     "once this charge window has ended.")
+                     f"Inverter {inverter.id} was left Off. The cell safety check stopped its "
+                     "charge and its charge current isn't confirmed at 0 A. ha-spark won't turn "
+                     f"it on, even if you ask, {self.coordinator.cells.until(inverter.bank_id)}. "
+                     "You can turn it on after that.")
         return True
 
     async def _restoration(self, inverter: Inverter, expected: AuthorityState, *,

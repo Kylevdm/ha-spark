@@ -206,7 +206,8 @@ class PackView:
         # Packs with a good report since this load. A reload (any options save) resets it.
         self._seen: set[str] = set()
 
-    def _open(self) -> bool:
+    def is_open(self) -> bool:
+        """The pack gate: a valid mapping, a policy and a verified integration owner."""
         return (self.mapping is not None and bool(self.mapping.banks)
                 and self.policy is not None and owned(self.coordinator))
 
@@ -218,7 +219,7 @@ class PackView:
 
     def observe(self, now: datetime) -> None:
         """Minute tick only: remember packs that have reported well."""
-        if not self._open():
+        if not self.is_open():
             self._seen.clear()
             return
         assert self.mapping is not None
@@ -229,7 +230,7 @@ class PackView:
 
     def banks(self, now: datetime) -> dict[str, BankPackEvidence]:
         """Live evidence per mapped bank; empty when the gate is closed."""
-        if not self._open():
+        if not self.is_open():
             return {}
         assert self.mapping is not None
         return {b.bank_id: bank_evidence(b, self._judge(b, now)) for b in self.mapping.banks}

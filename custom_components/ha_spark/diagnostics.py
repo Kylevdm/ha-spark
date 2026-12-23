@@ -105,6 +105,7 @@ async def async_get_config_entry_diagnostics(
             "supply_guard": None,
             "native_links": None,
             "evidence": None,
+            "cell_safety": None,
             "flexibility_events": events,
             "last_refusal": None,
         }
@@ -128,5 +129,6 @@ async def async_get_config_entry_diagnostics(
         "supply_guard": _guard_health(coordinator),
         "native_links": _native_links(coordinator),
         "evidence": _evidence_health(coordinator),
+        "cell_safety": coordinator.cells.diagnostics(),
         "flexibility_events": events,
     }

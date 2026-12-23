@@ -140,7 +140,7 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
         self.handovers: dict[str, native_handover.Handover] = {}
         self.reclaimed: dict[str, set[datetime]] = {}  # window ends never handed over again
         self.off_owed: set[str] = set()  # a failed take-back or contrary read: not live
-        # Does a cell stop last on this bank? #995 connects it; until then none ever does.
+        # Does a cell stop last on this bank? The cell safety check connects it.
         # It is asked inside the write path: it must not raise, wait or do I/O.
         self.cell_stopped: Callable[[str], bool] = lambda bank_id: False
         # Inverters whose verified 0 A a later read contradicted. ``written_a`` stays: the
