@@ -173,7 +173,8 @@ security and prefer the safe default. Hard rules:
   are charge-only and have no default current, and AlphaESS never gets
   either. A hold
   starts only on fresh evidence and ends on fresh clear evidence, a
-  dispatch's last trusted end, or an explicit owner handover (on a native
+  dispatch's last trusted end, an explicit owner handover or, on an
+  integration-owned site in Optimise, the window-start release of ADR-0020 (on a native
   site an add-on Kraken window counts as dispatch evidence only with the
   integration's own fresh positive car evidence, can only add or extend a
   dispatch hold, and is remembered in memory only, ADR-0016); `On` is written
@@ -185,7 +186,7 @@ security and prefer the safe default. Hard rules:
   `native_export_write.py`, `native_export_supervision.py`, `native_tripwire.py`,
   `native_dated_write.py`, `native_handover.py`, `native_slots.py`, `native_soc.py`,
   `soc_trust.py`, `pack_trust.py`, `cell_safety.py`, `cell_loop.py`, `cell_store.py`,
-  `native_entity_write.py`, `native_power_seam.py`).
+  `native_entity_write.py`, `native_power_seam.py`, `native_evidence.py`).
 - **Parameterised SQL only**; no `eval`/`exec`/`shell=True`/shell interpolation
   of external data.
 - **Network:** outbound only to configured endpoints; any inbound network
