@@ -125,8 +125,18 @@ security and prefer the safe default. Hard rules:
     Every SoC-gated write still reads one bank view (`NativeSoc.bank`). Packs
     never bypass a non-SoC refusal, including a disconnected, unvalidated or
     fenced inverter, and do not change mode, authority, limits, guard, read-back
-    or the ADR-0014 override. Pack telemetry never causes a write by itself.
+    or the ADR-0014 override. Pack telemetry causes no write by itself, except a cell
+    stop's 0 A (below).
     Below `api_version` 9 the add-on gets the inverter's SoC.
+  - *Cell safety check (ADR-0019):* a cell above 3.65 V, or a pack silent near full or
+    since load, stops a bank's charge until its charge window has ended. The check only
+    lowers: its one write is a verified 0 A, in Optimise only (fallback included).
+    While a stop lasts, every charge current is clamped to 0 A, supply-guard restores
+    wait, and no write may start a charge (On, a dated window, a new charge time)
+    until that inverter's 0 A is verified; the power select refuses On in Observe
+    regardless. Off, clears and discharge edits are never refused. A move to Observe
+    may drop the hold and leave the switch Off. Only a manual session with protection
+    off is exempt. A lost or invalid stop record stops every checked bank.
 
   Under either authority owner, Observe, unknown authority and a failed
   authority save write nothing, with two exceptions on an integration-owned
@@ -142,7 +152,8 @@ security and prefer the safe default. Hard rules:
   restores. Under either owner, a move from Optimise to Protect or Observe
   (not from manual control) cancels export, then writes the fallback schedule as the
   owner's starting schedule; on an integration-owned site a move to Observe
-  completes without it if the schedule is missing or refused. Optimise runs the plan. An invalid SoC blocks every SoC-derived write (except, in a manual session
+  completes without it if the schedule is missing or refused, or if its write fails
+  during a cell stop. Optimise runs the plan. An invalid SoC blocks every SoC-derived write (except, in a manual session
   started with protection off and `override_soc_trust`, the owner's own charge
   edits and guard restores up to the owner's edited current on that inverter,
   ADR-0014; owner discharge edits are not SoC-gated);
@@ -173,7 +184,8 @@ security and prefer the safe default. Hard rules:
   `native_fallback_control.py`, `guard_loop.py`, `native_export.py`,
   `native_export_write.py`, `native_export_supervision.py`, `native_tripwire.py`,
   `native_dated_write.py`, `native_handover.py`, `native_slots.py`, `native_soc.py`,
-  `soc_trust.py`, `pack_trust.py`).
+  `soc_trust.py`, `pack_trust.py`, `cell_safety.py`, `cell_loop.py`, `cell_store.py`,
+  `native_entity_write.py`, `native_power_seam.py`).
 - **Parameterised SQL only**; no `eval`/`exec`/`shell=True`/shell interpolation
   of external data.
 - **Network:** outbound only to configured endpoints; any inbound network

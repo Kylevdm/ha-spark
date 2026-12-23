@@ -119,8 +119,8 @@ integration-owned site, if that release fails, automatic retries wait until the 
 finished. To try once more without waiting, request Observe again.
 
 On an integration-owned site, a move from Optimise to Observe goes ahead even if the
-[fallback charging](#soc-integrity-and-fallback) schedule is missing or its write is refused. You
-get a notice with the reason. Check the inverter's own charging schedule then: ha-spark hasn't
+[fallback charging](#soc-integrity-and-fallback) schedule is missing, its write is refused, or its
+write fails during a [cell stop](#cell-safety-check). You get a notice with the reason. Check the inverter's own charging schedule then: ha-spark hasn't
 restored it.
 
 **Mode** shows the authority owner, mode, fallback, holds and their ends, planned export and any
@@ -175,7 +175,8 @@ reason. On integration-owned sites with [pack telemetry](#pack-telemetry) mapped
 Home names the SoC source in use and lists each battery pack with its trust, SoC,
 current and cell voltages; an untrusted pack shows its reason and how old its
 last report is. Pack rows appear only while the integration link is connected,
-like the native SoC figure.
+like the native SoC figure. Each mapped bank also gets a line for its
+[cell safety check](#cell-safety-check).
 
 **Battery savings** shows this week (from Monday), this month and since the ledger began,
 with coverage and any estimated Axle earnings. Do not add the Free sessions figure to it.
@@ -557,13 +558,14 @@ with no mapped packs behave exactly as before.
 - **bms-flux preset** lists the bms-flux packs Home Assistant reports but ha-spark hasn't
   mapped. Select the packs that belong to each battery bank, review the suggested entities and
   enter each pack's full capacity. The preset needs bms-flux's reported SoC sensor to have
-  `force_update` on (bms-flux 0.1.3 or later): without it a resting pack's report time stops
+  `force_update` on (bms-flux 0.1.3 or later; the [cell safety check](#cell-safety-check) needs 0.1.5): without it a resting pack's report time stops
   advancing, the pack goes stale and the inverter leads, as before.
 - **Add or edit a pack manually** maps any BMS reader: an id, SoC (%), voltage (V) and current
   (A) entities, the current's sign convention, full capacity in Ah (over 0 and at most 2000),
   a per-pack SoC freshness limit (10 to 86400 seconds; the preset proposes 60) and, optionally,
   highest and lowest cell voltage entities, a link entity with its good value, and problem
-  entities. Without the cell voltages the cell checks planned for 0.52.0 can't run. An entity
+  entities. Map every pack's highest cell voltage to get the
+  [cell safety check](#cell-safety-check); the lowest is only for its gap summary. An entity
   mapped twice, or a pack in two banks, fails validation. At the bank level, an optional bus
   problem entity and finding entities can be mapped.
 - **Clear the mapping** removes every pack. Any change to the mapping restarts the packs'
@@ -593,6 +595,72 @@ mapped (its fix lists the packs to map in **Options → Pack telemetry**; it doe
 options flow), when the mapping is invalid or names a bank that no
 longer exists (cleared when it validates), and when a mapped problem entity reports a finding
 (held until a fresh `off`; it doesn't block pack trust) or is unavailable.
+
+#### Cell safety check
+
+On an integration-owned site, the integration watches the highest cell of every pack in a bank
+and stops the charge if one runs high. It backs up the battery's BMS and doesn't replace it. It has
+no setting: it runs for each bank whose packs **all** have a highest cell voltage mapped in
+[Pack telemetry](#pack-telemetry).
+
+**Before you update, install bms-flux 0.1.5 or later.** Older versions report bus problems that
+aren't real, and each of those near full would stop a charge. Any other source must report unchanged
+values too (`force_update`), and its bus problem entity must mean that readings are missing.
+
+**The first start with this check stops a charge that is running at that moment, once**, because
+there is no saved record yet. Update outside the cheap window. If you map the cell voltages
+later, the same happens then, so do that outside the cheap window too.
+
+While a charge window is running, any of these stops the charge at 0 A:
+
+- a cell above 3.65 V;
+- a pack whose highest cell was last at 3.45 V or more and that stops reporting, loses its link or
+  has a bus problem;
+- a pack with no cell reading for 2 minutes after a start, or for its freshness limit if that is
+  shorter;
+- a missing or damaged record of earlier stops, or one that takes over 10 seconds to load.
+
+The stop lasts until 5 minutes after the charge window ends, across restarts, and nothing resumes
+inside the window. The next plan or fallback then raises the current as usual. To end a stop early,
+remove the bank's cell voltages from the mapping. That also ends the check for that bank until you
+map them again.
+
+| Mode | During a stop |
+|---|---|
+| Optimise, fallback included | ha-spark cuts the charge to 0 A and retries every 5 seconds until that is confirmed |
+| Protect, Observe, Temporary manual control | ha-spark makes no cut. You get a notice, and a repair if the inverter stays above 0 A for 2 minutes |
+
+Your own edits are limited too. A charge current you set is written as 0 A, a new charge time is
+refused until 0 A is confirmed, and in Observe the power switch can't be turned on. A stop never
+blocks turning something off. In Temporary manual control started with protection off, none of these limits
+apply, to automations either.
+
+If you choose Observe while a hold has the inverter switched off and 0 A isn't confirmed, the
+inverter stays off. A notice says when you can turn it on; ha-spark won't.
+
+**What you see:**
+
+- **Notices:** at once for a stop. After a charge in which the gap between a pack's highest and
+  lowest cell was above 50 mV for a minute near full, one summary when the window ends. If an
+  inverter is left at 0 A in a mode where nothing raises it, a notice says so.
+- **Repairs:** when an inverter isn't at 0 A 2 minutes into a stop, when a stop can't be saved, and
+  when a cell stays high although ha-spark isn't charging.
+- **Home and Plan:** a sentence for each mapped bank. Both show nothing while the integration is out of
+  touch, so that an old stop never looks current. This needs API version 10 in both halves.
+- **Cell safety check sensor:** one diagnostic sensor for each bank on a site with a native inverter.
+  Its attributes give the reason, the pack, the end of the stop and the last gap summary.
+
+| Sensor state | Meaning |
+|---|---|
+| Watching | No stop |
+| Stopping | A stop, and 0 A isn't confirmed yet |
+| Stopped | A stop, with every inverter confirmed at 0 A or its grid charging off |
+| Not cut | A stop in a mode where ha-spark makes no cut |
+| No check | The cell voltages aren't mapped, the mapping isn't valid or the packs can't be used right now |
+
+The check looks every 5 seconds, but a cut waits for a write that is already running. Nothing is
+checked while Home Assistant is down. [ADR-0019](../docs/adr/0019-cell-safety-check.md) lists the
+risks that remain.
 
 #### Native protection evidence
 
@@ -881,8 +949,9 @@ current and site budget. Match the add-on battery capacity, minimum SoC and targ
 ### Balancing charge
 
 `balancing_charge_enabled` is off by default on all sites. Owners can opt in without a restart.
-ha-spark has no high-cell-voltage cut-off yet (#959). Rely on the battery's BMS and other
-installed protection.
+On an integration-owned site, map every pack's highest cell voltage first, so that the
+[cell safety check](#cell-safety-check) can stop the charge if a cell runs high. Without it, only
+the battery's BMS and other installed protection do that.
 
 The charge comes due at the start of an overnight window if at least 7 days have passed since
 the last recorded full. With no full on record, the clock starts when the daemon first runs with
@@ -925,7 +994,8 @@ uses Slot 1, not a dated Slot 2 window, and does not hand over a hold.
 - **Integration-owned:** Pack telemetry needs API version 9 or later and each pack's highest
   cell voltage mapped. The same packs must qualify for 10 minutes with no gap over 90 seconds
   between checks. Every pack must be trusted, each pack's highest cell must be at or above 3.50 V,
-  and each bank's net current must be charging at no more than 0.05 C. This can record a full
+  and each bank's net current must be charging at no more than 0.05 C. From API version 10
+  nothing counts during a [cell stop](#cell-safety-check). This can record a full
   outside the balancing window and with the setting off. During the overnight window the plan
   must request positive current. Each pack's report time comes from its SoC entity's last
   report. The age limit is 90 seconds, or the configured SoC report age limit if shorter.
@@ -1605,7 +1675,7 @@ verified, and 2 on a non-Solis legacy install.
 ### Integration and ingress connections
 
 The companion integration uses Supervisor discovery and a per-boot credential on internal port
-8099, not the owner's read API. Do not publish it. The two halves support API versions 1 through 9;
+8099, not the owner's read API. Do not publish it. The two halves support API versions 1 through 10;
 newer features need the versions stated with their setup steps. If a repair reports version
 skew, update the mismatched half and restart it. A compatible heartbeat clears the repair.
 The add-on reports the link unreachable after 90 seconds without a snapshot; this is separate
