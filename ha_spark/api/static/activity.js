@@ -267,23 +267,25 @@ export function listEntries(payload, filter) {
 export function dayPartList(payload, filter) {
     const parts = DAY_PARTS.map(({key, title, range}) => ({key, title, range, entries: []}));
     for (const entry of listEntries(payload, filter)) {
-        const hour = Number(entry.at.slice(11, 13));
+        // An Axle event that began the day before opens this day.
+        const hour = Date.parse(entry.at) < Date.parse(payload.day.start) ? 0
+            : Number(entry.at.slice(11, 13));
         parts[hour >= 17 ? 0 : hour >= 12 ? 1 : hour >= 6 ? 2 : 3].entries.push(entry);
     }
     return parts.filter(part => part.entries.length > 0);
 }
 
 // When the clocks go back the same wall-clock hour happens twice: show the offset on
-// the times that repeat, and only on those.
+// the times in that hour, and only on those.
 function repeatedHourMarks(instants) {
     const offsets = new Map();
     for (const instant of instants) {
-        const label = clock(instant);
+        const label = clock(instant).slice(0, 2);
         if (!offsets.has(label)) offsets.set(label, new Set());
         offsets.get(label).add(instant.match(/[+-]\d\d:\d\d$/)?.[0] ?? "");
     }
     return instant => {
-        const seen = offsets.get(clock(instant));
+        const seen = offsets.get(clock(instant).slice(0, 2));
         return seen != null && seen.size > 1 ? ` (${instant.match(/[+-]\d\d:\d\d$/)?.[0] ?? ""})` : "";
     };
 }
@@ -383,7 +385,7 @@ function Entry({entry, open, onToggle, dates, day, mark}) {
         return html`<${PlanEntry} run=${entry} open=${open} onToggle=${onToggle} mark=${mark}/>`;
     }
     const head = html`<p class="activity-entry-head">
-        <time datetime=${entry.at}>${clock(entry.at)}${mark(entry.at)}</time>
+        <time datetime=${entry.at}>${dateAndClock(entry.at, day, dates)}${mark(entry.at)}</time>
         <strong class="activity-tag is-recorded">${T.recorded}</strong>
     </p>`;
     if (entry.kind === "mode") {
@@ -397,7 +399,7 @@ function Entry({entry, open, onToggle, dates, day, mark}) {
         return html`<li class="activity-row" data-kind="export">${head}
             <p class="activity-words">${T.exportWindow} ${dateAndClock(start, day, dates)}–${dateAndClock(end, day, dates)}</p>
             <ul class="activity-steps">${entry.events.map(event => html`<li key=${event.at}>
-                <time datetime=${event.at}>${clock(event.at)}</time> ${eventSummary(event)}</li>`)}</ul>
+                <time datetime=${event.at}>${clock(event.at)}${mark(event.at)}</time> ${eventSummary(event)}</li>`)}</ul>
         </li>`;
     }
     if (entry.kind === "axle") {

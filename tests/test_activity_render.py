@@ -392,6 +392,9 @@ def test_activity_equal_half_hours_make_one_entry_that_opens(browser, preview_or
         assert "Charge 12 A" in entries.nth(1).inner_text()
         assert heads[2].startswith("10:00") and "2 half-hours" in heads[2]
         assert "Charge 24 A" in entries.nth(0).inner_text()
+        # Opening one entry leaves the others closed.
+        entries.nth(0).get_by_role("button").click()
+        assert page.locator(".activity-halves li").count() == 3
         shoot(page, render.SHOTS / "activity-six" / f"activity-six-split-{width}.png")
         assert page.evaluate("document.documentElement.scrollWidth") == width
         assert not errors, "\n".join(errors)
@@ -436,12 +439,15 @@ def test_events_in_the_same_second_and_the_repeated_hour(browser, preview_origin
     starts = ["2026-10-25T00:30:00+01:00", "2026-10-25T01:00:00+01:00",
               "2026-10-25T01:30:00+01:00", "2026-10-25T01:00:00+00:00"]
     same = {"at": "2026-10-25T09:00:00+00:00", "kind": "notification", "code": "x"}
+    odd = {"at": "2026-10-25T01:12:00+01:00", "kind": "command", "code": "x", "outcome": "done"}
+    began = fixture_payload("base", "activity")["axle_events"][0] | {
+        "start": "2026-10-24T23:45:00+01:00", "end": "2026-10-25T00:15:00+01:00"}
     payload = fixture_payload("base", "activity") | {
         "day": {"date": "2026-10-25", "start": "2026-10-25T00:00:00+01:00",
                 "end": "2026-10-26T00:00:00+00:00", "older": None, "newer": None},
         "slots": [slot | {"slot_start": at, "charge_current_a": amps}
                   for at, amps in zip(starts, (24.0, 24.0, 12.0, 24.0), strict=True)],
-        "axle_events": [], "events": [same, same, same],
+        "axle_events": [began], "events": [same, same, same, odd],
     }
     page = browser.new_page(service_workers="block")
     page.route(f"{origin}/api/activity", lambda route: route.fulfill(json=payload))
@@ -457,5 +463,11 @@ def test_events_in_the_same_second_and_the_repeated_hour(browser, preview_origin
         spans = page.locator(".activity-entry-head > span").all_inner_texts()
         assert spans == ["01:00 (+00:00)–01:30 (+00:00)", "01:30 (+01:00)–01:00 (+00:00)",
                          "00:30–01:30 (+01:00)"]
+        chips.get_by_role("button", name="Commands").click()
+        pw.expect(page.locator(".activity-entry-head time")).to_have_text("01:12 (+01:00)")
+        # An event that began the day before comes last and says its date.
+        chips.get_by_role("button", name="All").click()
+        assert part_titles(page) == ["Morning", "Night"]
+        assert row_starts(page)[-1] == "24-10-2026 23:45"
     finally:
         page.close()

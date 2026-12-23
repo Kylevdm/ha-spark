@@ -316,6 +316,13 @@ const filtered = activity.dayPartList(payload, 'notification');
 assert.deepEqual(filtered.map(part => [part.title, part.entries.map(entry => entry.at)]),
     [['Evening', ['2026-01-16T21:00:00+00:00']]]);
 assert.deepEqual(activity.dayPartList({...payload, slots: [], events: []}, 'all'), []);
+// Each part starts exactly on its hour.
+const edges = ['05:59', '06:00', '11:59', '12:00', '16:59', '17:00'].map(time =>
+    ({kind: 'notification', at: `2026-01-16T${time}:00+00:00`, code: 'v2l_request'}));
+assert.deepEqual(activity.dayPartList({...payload, slots: [], events: edges}, 'all')
+    .map(part => [part.title, part.entries.map(entry => entry.at.slice(11, 16))]),
+    [['Evening', ['17:00']], ['Afternoon', ['16:59', '12:00']], ['Morning', ['11:59', '06:00']],
+     ['Night', ['05:59']]]);
 """)
 
 
