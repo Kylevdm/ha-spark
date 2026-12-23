@@ -170,6 +170,8 @@ def test_unavailable_states(browser, preview_origin, screen, state):
             status=503 if state == "failed" else 200, json=health,
         ))
         page.goto(f"{origin}/#/{screen}", wait_until="networkidle")
+        # A mocked reply can arrive after the network looks idle.
+        pw.expect(page.locator(".notices")).not_to_contain_text("Loading status")
         notices = page.locator(".notices").inner_text()
         if state == "failed":
             assert "Could not load current authority" in notices
