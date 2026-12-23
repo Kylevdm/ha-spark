@@ -128,11 +128,11 @@ dialog { max-width: min(36rem, 95vw); background: var(--surface); color: var(--t
     .shell > nav {
         display: flex;
         align-items: center;
-        /* #858: keep all six links in view at 390 px. */
+        /* #858: keep all six links in view at 390 px; a wide font wraps them. */
+        flex-wrap: wrap;
         gap: 0;
         width: auto;
         padding: .35rem .15rem;
-        overflow-x: auto;
         border-bottom: 1px solid var(--border);
     }
     .shell > nav > :is(strong, a) {

@@ -1,0 +1,75 @@
+name: Browser tests
+
+# The Playwright screenshot suite (pytest -m ui, #1064). It skips without a
+# message when Playwright is missing, so a plain quality-gates run can't catch
+# a broken ingress UI; this job runs it only when the files it covers change.
+on:
+  pull_request:
+    paths:
+      - ha_spark/api/static/**
+      - tests/fixtures/**
+      - tests/conftest.py
+      - tests/ui_preview.py
+      - tests/test_ui_*.py
+      - tests/test_*_render.py
+      - .github/workflows/browser-tests.yml
+  push:
+    branches: [master]
+    paths:
+      - ha_spark/api/static/**
+      - tests/fixtures/**
+      - tests/conftest.py
+      - tests/ui_preview.py
+      - tests/test_ui_*.py
+      - tests/test_*_render.py
+      - .github/workflows/browser-tests.yml
+
+permissions:
+  contents: read
+
+jobs:
+  browser-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        # test_ui_render.py is most of the 20 minutes; everything else shares
+        # the second worker. "rest" selects by marker (--ignore), so a new
+        # browser test file is picked up without editing this file.
+        suite: [render, rest]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install
+        run: pip install -e ".[dev,ui]"
+
+      - name: Install Chromium
+        run: playwright install --with-deps chromium
+
+      # Without this the suite would skip silently on a missing Playwright and
+      # the job would pass having tested nothing (#1064).
+      - name: Launch Chromium
+        run: |
+          python - <<'PY'
+          from playwright.sync_api import sync_playwright
+
+          with sync_playwright() as pw:
+              browser = pw.chromium.launch()
+              browser.close()
+          PY
+
+      - name: Pytest (render)
+        if: matrix.suite == 'render'
+        run: pytest -m ui tests/test_ui_render.py
+
+      - name: Pytest (rest)
+        if: matrix.suite == 'rest'
+        run: pytest -m ui --ignore=tests/test_ui_render.py
