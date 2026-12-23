@@ -193,6 +193,29 @@ async def test_supervision_sensor_reads_end_and_event_attributes(
     assert attrs["supervision_id"] == str(supervision.id)
     assert attrs["event_start"] == event.start.isoformat()
     assert attrs["event_end"] == event.end.isoformat()
+    assert attrs["provenance"] == "manual"
+
+
+async def test_supervision_sensor_reports_automatic_provenance(
+    export_site: SparkCoordinator,
+) -> None:
+    """ExportSupervisionSensor says when Export during events made the supervision."""
+    c = export_site
+    inverter = _first_inverter(c)
+    now = dt_util.utcnow()
+    event = EventIdentity(direction="export", start=now + timedelta(minutes=1),
+                          end=now + timedelta(minutes=5))
+    supervision = ExportSupervision(
+        inverter_id=inverter.id, id=uuid4(), event=event,
+        confirming_user_id="user", epoch=_state(c).epoch,
+        ends_at=event.end, rating_w=1500.0, provenance="automatic",
+        identity=_identity(), claim=_claim(c.entry.options))
+    await c.authority.async_save(_state(c).model_copy(update={
+        "export_supervisions": (supervision,)}))
+    sensor = ExportSupervisionSensor(c, inverter, "native_export_supervision")
+    attrs = sensor.extra_state_attributes
+    assert attrs is not None
+    assert attrs["provenance"] == "automatic"
 
 
 async def test_record_sensor_reads_state_and_window_attributes(

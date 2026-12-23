@@ -152,9 +152,9 @@ def test_flexibility_events_never_changes_snapshot_acceptance(client, state, cha
 
 def test_shared_versions():
     contract = fixture("contract")
-    assert API_VERSION == contract["api_version"] == 9
+    assert API_VERSION == contract["api_version"] == 10
     assert sorted(SUPPORTED_API_VERSIONS) == contract["supported_api_versions"] == [
-        1, 2, 3, 4, 5, 6, 7, 8, 9]
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
 
 
 def test_v3_refusal_envelope_is_backward_compatible() -> None:
@@ -594,6 +594,34 @@ def test_max_v9_pack_snapshot_and_heartbeat_body_limit(client, state):
     assert refused.status_code == 400
     assert refused.json() == {"error": "invalid heartbeat"}
     assert state.integration_link is accepted
+
+
+@pytest.mark.usefixtures("retired_addon")
+def test_v10_cell_safety_block_is_accepted(client, state):
+    body = fixture("site_snapshot_v4_max") | {"api_version": 10}
+    entry = fixture("cell_safety_v10")["bank"]
+    body["cell_safety"] = {bank["id"]: entry for bank in body["banks"]}
+    assert post(client, body).status_code == 200
+    accepted = state.integration_link
+    assert accepted.snapshot.api_version == 10
+    assert accepted.v4.cell_safety is not None and accepted.v4.cell_safety_reason is None
+    assert len(accepted.v4.cell_safety) == 6
+
+
+@pytest.mark.usefixtures("retired_addon")
+def test_a_bad_cell_safety_block_never_rejects_the_heartbeat(client, state):
+    body = fixture("site_snapshot_v4_max") | {"api_version": 10}
+    body["cell_safety"] = {
+        bank["id"]: {"state": "stopped", "reason": "gate_closed"} for bank in body["banks"]
+    }
+    assert post(client, body).status_code == 200
+    v4 = state.integration_link.v4
+    assert v4.cell_safety is None
+    assert v4.cell_safety_reason == "invalid_cell_safety"
+    # The bad block degrades alone: banks, pack telemetry and export are untouched.
+    assert len(v4.banks) == 6
+    assert v4.export and v4.export_reason is None
+    assert v4.authority is not None
 
 
 @pytest.mark.usefixtures("retired_addon")

@@ -349,8 +349,20 @@ function packLine(id, pack) {
     }
     const cells = pack.max_cell_v != null && pack.min_cell_v != null
         ? `, cells ${packFigure(pack.min_cell_v, 2)}–${packFigure(pack.max_cell_v, 2)} V` : "";
-    return html`<strong>${id}</strong> — Trusted: ${packFigure(pack.soc_pct)}%,
-        ${packFigure(pack.current_a)} A${cells}.`;
+    return html`<strong>${id}</strong> — Trusted: ${packFigure(pack.soc_pct)}%, ${
+        packFigure(pack.current_a)} A${cells}.`;
+}
+
+function cellSafetyRows(rows, safety) {
+    // One row per bank after the pack rows. The server builds every sentence.
+    const entries = Object.entries(safety ?? {}).filter(([, bank]) => bank != null);
+    for (const [bankId, bank] of entries) {
+        rows.push(html`<${Row}
+            label=${`Cell safety${entries.length > 1 ? ` (${bankId})` : ""}`}
+            warn=${bank.warn}>
+            ${bank.sentence}
+        <//>`);
+    }
 }
 
 function packRows(rows, packs) {
@@ -392,6 +404,7 @@ function SiteRows({status}) {
         // Pack rows follow the native SoC figure's rule: the payload carries
         // the block only while the link is connected.
         packRows(rows, link.pack_telemetry);
+        cellSafetyRows(rows, link.cell_safety);
     }
     const devices = (link.devices ?? []).filter(device => device.validation === "read_only");
     if (devices.length > 0) {

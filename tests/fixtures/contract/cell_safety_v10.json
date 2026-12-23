@@ -1,0 +1,10 @@
+{
+  "bank": {
+    "state": "watching",
+    "reason": null,
+    "since": null,
+    "end": null,
+    "pack_id": null,
+    "cell_v": null
+  }
+}

@@ -108,6 +108,14 @@ def test_v9_refusal_golden() -> None:
     )
 
 
+def test_v10_refusal_golden() -> None:
+    body = fixture("version_refusal_v10")
+    assert wire.parse_refusal(body) == wire.VersionEnvelope(
+        api_version=10, release_version=body["release_version"],
+        supported_api_versions=frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9, 10}),
+    )
+
+
 async def test_v4_negotiates_to_030_and_counts(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker,
 ) -> None:
@@ -122,7 +130,7 @@ async def test_v4_negotiates_to_030_and_counts(
     aioclient_mock.post(URL, side_effect=respond)
     entry = await setup(hass)
     bodies = [call[2] for call in aioclient_mock.mock_calls]
-    assert [body["api_version"] for body in bodies] == [9, 3]
+    assert [body["api_version"] for body in bodies] == [10, 3]
     assert bodies[0]["authority_owner"] == "addon"
     assert "authority_owner" not in bodies[1]
     assert state_value(hass) == "on"
@@ -133,10 +141,10 @@ async def test_v4_negotiates_to_030_and_counts(
     assert state_value(hass) == "on"
 
 
-async def test_v9_falls_back_to_a_v4_addon(
+async def test_v10_falls_back_to_a_v4_addon(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker,
 ) -> None:
-    # A 0.33 add-on refuses v9; the v4 retry keeps the ownership projection.
+    # A 0.33 add-on refuses v10; the v4 retry keeps the ownership projection.
     async def respond(_method: str, _url: Any, data: Any) -> AiohttpClientMockResponse:
         if data["api_version"] >= 5:
             return AiohttpClientMockResponse("post", YarlURL(URL), status=409,
@@ -148,7 +156,7 @@ async def test_v9_falls_back_to_a_v4_addon(
     aioclient_mock.post(URL, side_effect=respond)
     entry = await setup(hass)
     bodies = [call[2] for call in aioclient_mock.mock_calls]
-    assert [body["api_version"] for body in bodies] == [9, 4]
+    assert [body["api_version"] for body in bodies] == [10, 4]
     assert "authority_owner" in bodies[1]
     assert entry.runtime_data.api_version == 4
 
@@ -169,7 +177,7 @@ async def test_v6_falls_back_to_a_v5_addon_without_the_handover_flag(
     aioclient_mock.post(URL, side_effect=respond)
     entry = await setup(hass)
     bodies = [call[2] for call in aioclient_mock.mock_calls]
-    assert [body["api_version"] for body in bodies] == [9, 5]
+    assert [body["api_version"] for body in bodies] == [10, 5]
     assert bodies[0]["dispatch_handover"] is False
     assert "dispatch_handover" not in bodies[1]
     assert entry.runtime_data.api_version == 5
@@ -196,14 +204,14 @@ async def test_v7_evidence_options_are_omitted_on_v6_retry(
     aioclient_mock.clear_requests()
     aioclient_mock.post(URL, side_effect=respond)
     await c.async_refresh()
-    v9, v6 = [call[2] for call in aioclient_mock.mock_calls if call[0] == "POST"]
-    assert (v9["api_version"], v6["api_version"]) == (9, 6)
-    assert v9["authority_owner"] == v6["authority_owner"] == "integration"
+    v10, v6 = [call[2] for call in aioclient_mock.mock_calls if call[0] == "POST"]
+    assert (v10["api_version"], v6["api_version"]) == (10, 6)
+    assert v10["authority_owner"] == v6["authority_owner"] == "integration"
     assert c.api_version == 6 and c.connected
     extras = {key: value for key, value in golden.items() if not isinstance(value, dict)}
-    assert {key: v9["evidence"][key] for key in extras} == extras
+    assert {key: v10["evidence"][key] for key in extras} == extras
     assert v6["evidence"] == {
-        key: value for key, value in v9["evidence"].items() if key not in extras
+        key: value for key, value in v10["evidence"].items() if key not in extras
     }
     for key, value in v6["evidence"].items():
         assert {field: value[field] for field in golden[key]} == golden[key]
@@ -226,7 +234,7 @@ async def test_retry_sends_nothing_once_ownership_is_unverified(
     aioclient_mock.post(URL, side_effect=respond)
     await c.async_refresh()
     posts = [call[2] for call in aioclient_mock.mock_calls if call[0] == "POST"]
-    assert [body["api_version"] for body in posts] == [9]
+    assert [body["api_version"] for body in posts] == [10]
 
 
 async def test_v9_falls_back_to_a_v7_addon_without_the_manual_clock(
@@ -244,9 +252,10 @@ async def test_v9_falls_back_to_a_v7_addon_without_the_manual_clock(
 
     aioclient_mock.post(URL, side_effect=respond)
     entry = await setup(hass)
-    v9, v7 = [call[2] for call in aioclient_mock.mock_calls]
-    assert (v9["api_version"], v7["api_version"]) == (9, 7)
-    assert (v9["household_time_zone"], v9["manual_until_time"]) == ("Europe/London", "07:00")
+    v10, v7 = [call[2] for call in aioclient_mock.mock_calls]
+    assert (v10["api_version"], v7["api_version"]) == (10, 7)
+    assert (v10["household_time_zone"], v10["manual_until_time"]) == (
+        "Europe/London", "07:00")
     assert not {"household_time_zone", "manual_until_time"} & v7.keys()
     assert entry.runtime_data.api_version == 7
 

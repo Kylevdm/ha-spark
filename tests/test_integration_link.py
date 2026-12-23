@@ -21,7 +21,7 @@ NOW = datetime(2026, 10, 24, 12, tzinfo=UTC)
 KEYS = {"state", "site_id", "integration_release_version", "api_version", "sent_at",
         "snapshot_age_s", "solar_source", "topology_source", "topology_revision",
         "topology_reason", "major_loads_reason", "supply_guard_reason", "devices",
-        "authority_owner", "evidence", "flexibility_events", "pack_telemetry"}
+        "authority_owner", "evidence", "flexibility_events", "pack_telemetry", "cell_safety"}
 TOKEN = "TOKEN-CANARY-480"
 SESSION = "SESSION-CANARY-480"
 
@@ -49,6 +49,7 @@ def test_link_view(age: int | None, skew: bool, expected: str) -> None:
         "evidence": None,
         "flexibility_events": None,
         "pack_telemetry": None,
+        "cell_safety": None,
         "topology_source": "legacy",
         "topology_revision": None,
         "topology_reason": None,
@@ -177,7 +178,7 @@ def test_heartbeat_health_and_skew_recovery(
         initial = client.get("/api/health").json()
         assert initial["integration_link"]["state"] == "never_connected"
         body = snapshot().model_dump(mode="json")
-        for version, status, expected in [(1, 200, "connected"), (10, 409, "version_skew"),
+        for version, status, expected in [(1, 200, "connected"), (11, 409, "version_skew"),
                                            (1, 200, "connected")]:
             body["api_version"] = version
             assert client.post("/integration/heartbeat", json=body, headers={

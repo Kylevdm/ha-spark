@@ -122,6 +122,13 @@ def test_home_renders_each_scenario(
                     "last report 1 min ago.") in soc
             # Pack reason codes never render raw.
             assert "report_time_future" not in soc and "no_reading" not in soc
+            # One cell safety row per bank after the pack rows; only the stop warns.
+            assert "Cell safety (bank)" in soc and "Cell safety (bank_b)" in soc
+            assert "Charging stopped until 05:35: a cell in pack pack_a reached 3.66 V." in soc
+            assert "No cell safety check: no cell voltages mapped." in soc
+            warnings = page.locator(".home-row-warn").all_inner_texts()
+            assert any("Cell safety (bank)" in row for row in warnings)
+            assert not any("Cell safety (bank_b)" in row for row in warnings)
         elif scenario == "home-packs-recovering":
             assert NOTHING_APPLIED not in main.inner_text()
             # A recovering bank never says planning uses a source; it waits.
@@ -129,6 +136,9 @@ def test_home_renders_each_scenario(
             assert "Recovering — planning waits for the SoC to stay trusted." in soc
             assert ("pack_a — Trusted: 31%, 3 A, cells 3.2–3.3 V." in soc
                     and "pack_b — Untrusted: the pack's report is stale" in soc)
+            assert "Cell safety" in soc and "Watching the battery cells." in soc
+            assert not page.locator(".home-row-warn").filter(
+                has_text="Cell safety").count()
         elif scenario == "home-unreachable":
             assert NOTHING_APPLIED in main.inner_text()
             assert main.inner_text().count(MASKED) == 1

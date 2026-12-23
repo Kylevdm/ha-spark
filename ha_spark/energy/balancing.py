@@ -18,7 +18,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
-from ha_spark.api.snapshot_v4 import BankPackTelemetry, PackTelemetry
+from ha_spark.api.snapshot_v4 import BankCellSafety, BankPackTelemetry, PackTelemetry
 from ha_spark.config import Settings
 from ha_spark.energy.soc_integrity import SocMeasurement
 from ha_spark.energy.topology import Topology
@@ -31,7 +31,6 @@ FULL_HOLD = timedelta(hours=2)
 PACK_FULL_HOLD = timedelta(minutes=10)
 MAX_SAMPLE_GAP = timedelta(seconds=90)
 FULL_CELL_V = 3.50
-LIMITED_CELL_V = 3.40
 TAPER_C = 0.05
 RECORD_FILE = "ha_spark_balancing.json"
 
@@ -130,8 +129,6 @@ def pack_sample_full(
     topology: Topology | None,
     now: datetime,
     max_age_s: float,
-    *,
-    cell_check_limiting: bool,
 ) -> bool:
     """Require fresh high cells and a positive net taper in every accepted bank."""
     try:
@@ -159,14 +156,37 @@ def pack_sample_full(
                 lowest = pack.min_cell_v
                 if lowest is not None and (not isfinite(lowest) or lowest > highest):
                     return False
-                if cell_check_limiting and (lowest is None or lowest < LIMITED_CELL_V):
-                    return False
                 net += current
             # Ignore floating-point residue when signed currents cancel.
             if not (isfinite(c_ah) and isfinite(net) and round(net, 6) > 0
                     and net <= TAPER_C * c_ah):
                 return False
     except Exception:
+        return False
+    return True
+
+
+def cells_watched(
+    cell_safety: Mapping[str, BankCellSafety] | None,
+    telemetry: Mapping[str, BankPackTelemetry] | None,
+) -> bool:
+    """The v10 cell safety proof (#996 D8), for a snapshot already within 300 s.
+
+    A sample counts as full only when the block covers every bank whose telemetry the
+    sample uses, each watching, or unavailable only because no cell voltages are mapped.
+    No block (absent, invalid and dropped, or empty), a missing bank, a stop, a closed
+    gate or an invalid mapping fails the proof; it never falls back to an older rule.
+    """
+    if cell_safety is None or not telemetry:
+        return False
+    for bank_id in telemetry:
+        status = cell_safety.get(bank_id)
+        if status is None:
+            return False
+        if status.state == "watching":
+            continue
+        if status.state == "unavailable" and status.reason == "no_cell_voltages":
+            continue
         return False
     return True
 
