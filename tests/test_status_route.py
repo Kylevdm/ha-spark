@@ -195,16 +195,20 @@ def test_status_shape_and_field_names(tmp_path: Path) -> None:
     payload = get_status(state)
     assert payload.keys() == {"plan", "soc", "link", "mode"}
     assert payload["plan"].keys() == {
-        "now", "next", "applied", "fallback", "soc_trusted", "generated_at",
+        "now", "next", "later", "target_pct", "applied", "fallback", "soc_trusted", "generated_at",
     }
     assert payload["plan"]["now"].keys() == {"action", "sentence"}
     assert payload["plan"]["next"].keys() == {"at", "action", "sentence"}
+    assert payload["plan"]["later"].keys() == {"at", "action", "sentence"}
+    assert payload["plan"]["target_pct"] == 90.0
     assert payload["plan"]["applied"] is True
     assert payload["plan"]["fallback"] is None
     assert payload["plan"]["soc_trusted"] is True
     assert payload["plan"]["generated_at"] == NOW.isoformat()
-    assert payload["soc"].keys() == {"status", "pct", "age_s", "reason"}
-    assert payload["soc"] == {"status": "ok", "pct": 40.0, "age_s": 0, "reason": None}
+    assert payload["soc"].keys() == {"status", "pct", "age_s", "reason", "min_pct"}
+    assert payload["soc"] == {
+        "status": "ok", "pct": 40.0, "age_s": 0, "reason": None, "min_pct": 20.0,
+    }
     assert payload["mode"].keys() == {"operating_mode", "authority"}
     # The link view and mode facts are the same ones /api/health serves.
     with owner_client(state) as client:
@@ -215,9 +219,14 @@ def test_status_shape_and_field_names(tmp_path: Path) -> None:
 
 
 def test_status_null_plan_with_no_plan_yet(tmp_path: Path) -> None:
-    payload = get_status(status_state(tmp_path))
+    state = status_state(tmp_path)
+    state.settings = state.settings.model_copy(update={"min_soc": 15.0})
+    payload = get_status(state)
     assert payload["plan"] is None
-    assert payload["soc"] == {"status": None, "pct": None, "age_s": None, "reason": None}
+    # The minimum is the setting as it stands now, not a plan's figure.
+    assert payload["soc"] == {
+        "status": None, "pct": None, "age_s": None, "reason": None, "min_pct": 15.0,
+    }
 
 
 def test_status_reads_in_memory_state_only(tmp_path: Path) -> None:
@@ -290,6 +299,29 @@ def test_trusted_now_next_matches_plan_summary_for_the_stored_run(
         assert payload["plan"]["next"]["sentence"] == plan["next_change"]["reason"]
 
 
+def test_later_stays_out_of_the_plan_summary(tmp_path: Path) -> None:
+    state = charged_state(tmp_path)
+    assert get_status(state)["plan"]["later"] is not None
+    summary = plan_summary(
+        api_version=10, session_id="test", built_at=NOW, loop_tick=None,
+        plan=state.plan, plan_at=state.plan_at, soc_observation_ok=True,
+        settings=state.settings, authority=AuthorityInputs(None, False, False),
+    )
+    plan = summary["plan"]
+    assert plan.keys() == {
+        "computed_at", "soc_trusted", "charge_needed_kwh", "target_soc_pct",
+        "forecast_load_kwh", "solar_forecast_kwh", "deficit_kwh", "planned_cost_gbp",
+        "baseline_cost_gbp", "status", "next_change",
+    }
+    assert plan["status"].keys() == {
+        "action", "reason", "model", "strategy", "soc_status", "soc_reason",
+        "export_soc_needed_pct", "export_soc_needed_at",
+    }
+    assert plan["next_change"].keys() == {"at", "action", "reason"}
+    assert plan["status"]["reason"] == "Charging 9.6 kWh to reach 90% by 05:30."
+    assert plan["next_change"]["reason"] == "Nothing to charge, export or hold right now."
+
+
 # --- masking: untrusted SoC hides figures in the payload -----------------------------------------
 
 
@@ -310,6 +342,92 @@ def test_failed_observation_masks_the_trusted_plan_figures(tmp_path: Path) -> No
     assert "90%" not in text
 
 
+@pytest.mark.parametrize("untrusted", ["plan", "observation"])
+def test_untrusted_soc_masks_a_charge_in_later_and_the_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, untrusted: str,
+) -> None:
+    moment = datetime(2026, 10, 24, 12, tzinfo=UTC)
+    freeze_now(monkeypatch, moment)
+    state = charged_state(tmp_path)
+    state.plan_at = moment
+    state.soc_projection = SocProjection(SocStatus.OK, 40.0, moment)
+    # Held now, idle from 13:00, then the overnight charge.
+    state.plan = replace(state.plan, charge_intent=replace(
+        state.plan.charge_intent, holds=((moment, moment + timedelta(hours=1)),)))
+    trusted = get_status(state)["plan"]
+    assert [trusted[key]["action"] for key in ("now", "next", "later")] == [
+        "hold", "idle", "charge"]
+    assert trusted["later"]["sentence"] == "Charging 9.6 kWh to reach 90% by 05:30."
+    assert trusted["target_pct"] == 90.0
+    if untrusted == "plan":
+        state.plan = replace(state.plan, soc=replace(state.plan.soc, status=SocStatus.STALE))
+    else:
+        state.soc_observation_ok = False
+        state.soc_projection = SocProjection(SocStatus.STALE, None, moment)
+    payload = get_status(state)
+    plan = payload["plan"]
+    assert plan["target_pct"] is None
+    assert plan["later"] == {
+        "at": trusted["later"]["at"], "action": "charge", "sentence": MASKED,
+    }
+    text = json.dumps(payload)
+    assert "9.6" not in text and "90" not in text
+
+
+def with_reading(state: AppState, **update: object) -> None:
+    """Replace the current snapshot's bank reading; the last minute's check stays."""
+    link = state.integration_link
+    bank = link.v4.banks[0]
+    state.integration_link = replace(link, v4=replace(link.v4, banks=(
+        BankSoc(id=bank.id, soc=bank.soc.model_copy(update=update)),)))
+
+
+@pytest.mark.parametrize(("update", "status", "reason"), [
+    ({"trust": "untrusted", "reason": "disagreement"}, "disagreement", "SoC sources disagree"),
+    ({"trust": "untrusted", "reason": "stale"}, "stale", "SoC report is stale"),
+    ({"trust": "recovering"}, "implausible", "SoC disagrees with battery energy flow"),
+])
+def test_an_untrusted_current_snapshot_hides_the_last_good_figure(
+    tmp_path: Path, update: dict[str, object], status: str, reason: str,
+) -> None:
+    state = native_state(tmp_path)
+    with_reading(state, value=37.4)
+    state.soc_projection = SocProjection(SocStatus.OK, 37.4, NOW)
+    charged = charged_state(tmp_path)
+    state.plan, state.plan_at, state.soc_observation_ok = charged.plan, charged.plan_at, True
+    before = get_status(state)
+    assert before["soc"]["pct"] == 37.4
+    assert before["plan"]["target_pct"] == 90.0 and "9.6 kWh" in before["plan"]["now"]["sentence"]
+    with_reading(state, **update)
+    payload = get_status(state)
+    # The last check still says ok, so only the snapshot can hide the plan's figures.
+    assert state.soc_observation_ok is True
+    plan = payload["plan"]
+    assert plan["soc_trusted"] is False and plan["target_pct"] is None
+    assert {plan[key]["sentence"] for key in ("now", "next", "later") if plan[key]} == {MASKED}
+    assert "9.6" not in json.dumps(payload) and "90%" not in json.dumps(payload)
+    assert payload["soc"] == {
+        "status": status, "pct": None, "age_s": 0, "reason": reason, "min_pct": 20.0,
+    }
+    assert payload["link"]["native_soc_pct"] is None
+    assert "37.4" not in json.dumps(payload)
+
+
+def test_a_trusted_current_snapshot_never_shows_a_figure_the_check_hid(tmp_path: Path) -> None:
+    state = native_state(tmp_path)
+    state.soc_projection = SocProjection(SocStatus.STALE, None, NOW)
+    state.soc_observation_ok = False
+    soc = get_status(state)["soc"]
+    assert (soc["status"], soc["pct"], soc["reason"]) == ("stale", None, "SoC report is stale")
+
+
+def test_a_disconnected_link_keeps_the_last_checks_status(tmp_path: Path) -> None:
+    state = native_state(tmp_path, received=NOW - timedelta(seconds=200))
+    state.soc_projection = SocProjection(SocStatus.OK, 30.0, NOW)
+    soc = get_status(state)["soc"]
+    assert (soc["status"], soc["pct"], soc["reason"]) == ("ok", None, None)
+
+
 def test_native_untrusted_reading_with_a_value_is_never_shown(tmp_path: Path) -> None:
     state = native_state(tmp_path)
     reading = state.integration_link.v4.banks[0].soc
@@ -328,7 +446,7 @@ def test_native_untrusted_reading_with_a_value_is_never_shown(tmp_path: Path) ->
     payload = get_status(state)
     assert payload["soc"] == {
         "status": "implausible", "pct": None, "age_s": 0,
-        "reason": "SoC disagrees with battery energy flow",
+        "reason": "SoC disagrees with battery energy flow", "min_pct": 20.0,
     }
     assert payload["plan"]["soc_trusted"] is False
     assert payload["plan"]["now"]["sentence"] == MASKED
@@ -391,11 +509,14 @@ def test_unknown_soc_status_gets_one_fixed_sentence() -> None:
 def test_soc_block_gates_the_native_percentage_in_python() -> None:
     projection = SocProjection(SocStatus.OK, 55.0, NOW)
     assert soc_block(projection, now=NOW, authority_owner="integration",
-                    link_state="connected")["pct"] == 55.0
+                    link_state="connected", native_status="ok")["pct"] == 55.0
     assert soc_block(projection, now=NOW, authority_owner="integration",
-                     link_state="unreachable")["pct"] is None
+                     link_state="unreachable", native_status="ok")["pct"] is None
     assert soc_block(projection, now=NOW, authority_owner="addon",
-                     link_state="never_connected")["pct"] == 55.0
+                     link_state="never_connected", native_status="unavailable")["pct"] == 55.0
+    # A connected integration has no say on a site the add-on owns.
+    assert soc_block(projection, now=NOW, authority_owner="addon",
+                     link_state="connected", native_status="unavailable")["pct"] == 55.0
 
 
 # --- pack telemetry rows (#974) -------------------------------------------------------------------
@@ -611,6 +732,12 @@ def test_no_raw_state_or_entity_text_reaches_the_payload(tmp_path: Path) -> None
 def test_status_fixtures_are_self_consistent(scenario: str) -> None:
     status = fixture_payload(scenario, "status")
     soc, plan, link = status["soc"], status["plan"], status["link"]
+    assert soc["min_pct"] == 20
+    if plan is not None:
+        assert (plan["target_pct"] is not None) is plan["soc_trusted"]
+        if plan["later"] is not None:
+            assert plan["next"] is not None and plan["later"]["at"] > plan["next"]["at"]
+            assert plan["later"]["action"] != plan["next"]["action"]
     if soc["status"] != "ok":
         # An untrusted reading: no number, a one-source reason, a masked plan.
         assert soc["pct"] is None
@@ -619,6 +746,7 @@ def test_status_fixtures_are_self_consistent(scenario: str) -> None:
             assert plan["soc_trusted"] is False
             assert plan["now"]["sentence"] == MASKED
             assert plan["next"] is None or plan["next"]["sentence"] == MASKED
+            assert plan["later"] is None or plan["later"]["sentence"] == MASKED
             assert re.search(r"\d", plan["now"]["sentence"]) is None
     if link["authority_owner"] == "integration" and link["state"] != "connected":
         # Native SoC is shown only while connected and ok, in both blocks.

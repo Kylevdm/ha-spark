@@ -9,6 +9,12 @@
       "action": "charge",
       "sentence": "SoC is not trusted, so the plan's figures are hidden."
     },
+    "later": {
+      "at": "2026-01-17T05:30:00+00:00",
+      "action": "idle",
+      "sentence": "SoC is not trusted, so the plan's figures are hidden."
+    },
+    "target_pct": null,
     "applied": true,
     "fallback": null,
     "soc_trusted": false,
@@ -18,7 +24,8 @@
     "status": "stale",
     "pct": null,
     "age_s": 5400,
-    "reason": "SoC report is stale"
+    "reason": "SoC report is stale",
+    "min_pct": 20
   },
   "link": {
     "solar_source": "entities",

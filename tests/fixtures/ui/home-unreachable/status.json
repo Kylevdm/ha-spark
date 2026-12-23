@@ -9,6 +9,12 @@
       "action": "charge",
       "sentence": "SoC is not trusted, so the plan's figures are hidden."
     },
+    "later": {
+      "at": "2026-01-17T05:30:00+00:00",
+      "action": "idle",
+      "sentence": "SoC is not trusted, so the plan's figures are hidden."
+    },
+    "target_pct": null,
     "applied": false,
     "fallback": null,
     "soc_trusted": false,
@@ -18,7 +24,8 @@
     "status": "unavailable",
     "pct": null,
     "age_s": 45,
-    "reason": "SoC sensor unavailable"
+    "reason": "SoC sensor unavailable",
+    "min_pct": 20
   },
   "link": {
     "solar_source": "entities",
