@@ -9,11 +9,14 @@ from threading import Thread
 
 import pytest
 
-from tests.test_ui_guard import assert_no_dumps
+from tests.test_ui_guard import assert_no_dumps, shoot
+from tests.test_ui_preview import fixture_payload
 from tests.ui_preview import FIXED_TIME, HOST, TIMEZONE, preview_server
 
 pytestmark = pytest.mark.ui
 pw = pytest.importorskip("playwright.sync_api")
+
+from tests.test_ui_render import SHOTS  # noqa: E402
 
 MASKED = "SoC is not trusted, so the plan's figures are hidden."
 NOTHING_APPLIED = "The last plan is shown, but nothing is being applied right now."
@@ -27,7 +30,8 @@ SAVINGS_SCENARIOS = (
 )
 HOME_SCENARIOS = (
     "base", "native", "home-packs", "home-packs-recovering", "home-unreachable",
-    "home-untrusted", "home-fallback", "home-unknown", "home-noplan", *SAVINGS_SCENARIOS,
+    "home-untrusted", "home-fallback", "home-unknown", "home-noplan", "home-nolater",
+    *SAVINGS_SCENARIOS,
 )
 
 
@@ -93,6 +97,8 @@ def test_home_renders_each_scenario(
     try:
         main = page.locator("main")
         ledger = page.locator(".home-plan")
+        # The charge has its own place at the top; the site rows stay together below.
+        charge = page.get_by_role("region", name="Battery charge").inner_text()
         soc = page.locator(".home-site").inner_text()
         assert_no_dumps(page, "home")
         # The Refresh button shows on a healthy Home.
@@ -106,26 +112,32 @@ def test_home_renders_each_scenario(
             assert "Now\nNothing to charge, export or hold right now." in rows
             assert "Battery held for a smart-charge dispatch until 17:30." in rows
             assert "16:00 today" in rows
-            assert "30% — Trusted; checked 20 s ago." in soc
+            assert "17:30 today" in rows
+            assert "30%" in charge and "Trusted; checked 20 s ago." in charge
+            assert "Minimum SoC 20%" in charge and "Target 33%" in charge
             assert "Integration link" not in soc and "Devices" not in soc
         elif scenario == "native":
             assert NOTHING_APPLIED not in main.inner_text()
             assert "Connected" in soc and "Last snapshot 12 s old." in soc
-            assert "30% — Trusted; checked 12 s ago." in soc
+            assert "30%" in charge and "Trusted; checked 12 s ago." in charge
         elif scenario == "home-packs":
             assert NOTHING_APPLIED not in main.inner_text()
-            # The SoC row keeps the bank measurement; the pack rows are per pack.
-            assert "30% — Trusted; checked 12 s ago." in soc
+            # The charge keeps the bank measurement; the pack rows are per pack.
+            assert "30%" in charge and "Trusted; checked 12 s ago." in charge
             assert "Planning uses the inverter." in soc
             assert "pack_a — Trusted: 31%, 3 A, cells 3.2–3.3 V." in soc
             assert ("pack_b — Untrusted: the pack's report is stale, "
                     "last report 1 min ago.") in soc
             # Pack reason codes never render raw.
             assert "report_time_future" not in soc and "no_reading" not in soc
-            # One cell safety row per bank after the pack rows; only the stop warns.
-            assert "Cell safety (bank)" in soc and "Cell safety (bank_b)" in soc
-            assert "Charging stopped until 05:35: a cell in pack pack_a reached 3.66 V." in soc
-            assert "No cell safety check: no cell voltages mapped." in soc
+            # One cell safety row per bank; only the stop warns, directly under the charge.
+            stopped = page.locator(".home-hero + .home-cells").inner_text()
+            assert "Cell safety (bank)" in stopped
+            assert ("Charging stopped until 05:35: a cell in pack pack_a reached 3.66 V."
+                    in stopped)
+            unmapped = page.locator(".home-day + .home-cells").inner_text()
+            assert "Cell safety (bank_b)" in unmapped
+            assert "No cell safety check: no cell voltages mapped." in unmapped
             warnings = page.locator(".home-row-warn").all_inner_texts()
             assert any("Cell safety (bank)" in row for row in warnings)
             assert not any("Cell safety (bank_b)" in row for row in warnings)
@@ -136,13 +148,15 @@ def test_home_renders_each_scenario(
             assert "Recovering — planning waits for the SoC to stay trusted." in soc
             assert ("pack_a — Trusted: 31%, 3 A, cells 3.2–3.3 V." in soc
                     and "pack_b — Untrusted: the pack's report is stale" in soc)
-            assert "Cell safety" in soc and "Watching the battery cells." in soc
+            cells = page.locator(".home-day + .home-cells").inner_text()
+            assert "Cell safety" in cells and "Watching the battery cells." in cells
             assert not page.locator(".home-row-warn").filter(
                 has_text="Cell safety").count()
         elif scenario == "home-unreachable":
             assert NOTHING_APPLIED in main.inner_text()
             assert main.inner_text().count(MASKED) == 1
-            assert "Not trusted — SoC sensor unavailable." in soc
+            assert "Not trusted — SoC sensor unavailable." in charge
+            assert not page.locator(".home-cells").count()
             assert "Unreachable" in soc and "Last snapshot 2 min old." in soc
             assert "inverter_a is read-only: gateway caching is on." in soc
             assert "caching_on" not in soc
@@ -151,23 +165,36 @@ def test_home_renders_each_scenario(
             assert NOTHING_APPLIED not in main.inner_text()
             assert main.inner_text().count(MASKED) == 1
             assert "Now and next" in ledger.inner_text()
-            assert "Not trusted — SoC report is stale." in soc
+            assert "Not trusted — SoC report is stale." in charge
         elif scenario == "home-fallback":
             assert NOTHING_APPLIED not in main.inner_text()
             assert "Fallback charging is active: SoC reading not trusted." in ledger.inner_text()
             assert main.inner_text().count(MASKED) == 1
-            assert "Not trusted — SoC report is stale." in soc
+            assert "Not trusted — SoC report is stale." in charge
         elif scenario == "home-unknown":
             assert NOTHING_APPLIED in main.inner_text()
             rows = ledger.inner_text()
             assert "Now\nNothing to charge, export or hold right now." in rows
             assert "Charging 3.5 kWh to reach 33% by 05:30." in rows
             assert MASKED not in main.inner_text()
-            assert "64% — Trusted; checked 20 s ago." in soc
+            assert "64%" in charge and "Trusted; checked 20 s ago." in charge
         elif scenario == "home-noplan":
             rows = ledger.inner_text()
             assert "No plan yet." in rows and "The next plan will appear here." in rows
-            assert "58% — Trusted; checked 21 s ago." in soc
+            assert "58%" in charge and "Trusted; checked 21 s ago." in charge
+            assert "Minimum SoC 20%" in charge and "Target" not in charge
+            assert "Later" not in rows and not page.locator(".home-timeline").count()
+        elif scenario == "home-nolater":
+            rows = ledger.inner_text()
+            assert "Next" in rows and "Later" not in rows
+        # An untrusted reading leaves no figure anywhere, the drawing included (#1081).
+        if scenario in ("home-untrusted", "home-fallback", "home-unreachable"):
+            status = page.locator(".home-status")
+            assert "%" not in status.text_content()
+            assert not status.locator(".home-ring, .home-ring-arc, .home-ring-target").count()
+            hero = page.locator(".home-hero")
+            assert not hero.locator("svg").count()
+            assert "%" not in hero.evaluate("el => el.outerHTML")
         page.wait_for_load_state("networkidle")
     finally:
         page.close()
@@ -255,7 +282,7 @@ def test_failed_status_read_shows_a_fixed_line_not_the_last_payload(
 
         page.unroute(status)
         page.get_by_role("button", name="Refresh", exact=True).click()
-        page.get_by_text("Nothing to charge, export or hold right now.").wait_for()
+        page.get_by_text("Nothing to charge, export or hold right now.").first.wait_for()
     finally:
         page.close()
 
@@ -358,5 +385,280 @@ def test_empty_ledger_does_not_display_null_money_as_zero(browser, preview_origi
         assert savings.locator(".home-money").all_inner_texts() == ["unavailable"] * 3
         assert "Free sessions: value unavailable." in savings.inner_text()
         assert "£0.00" not in savings.inner_text()
+    finally:
+        page.context.close()
+
+
+def route_status(page, change) -> None:
+    """Serve the base status with `change` applied; the plan it names stays the fixture's."""
+    status = fixture_payload("base", "status")
+    change(status)
+    page.route("**/api/status", lambda route: route.fulfill(json=status))
+
+
+def new_page(browser, width: int = 1280):
+    context = browser.new_context(
+        viewport={"width": width, "height": 900}, timezone_id=TIMEZONE, locale="en-GB",
+        service_workers="block",
+    )
+    page = context.new_page()
+    page.clock.set_fixed_time(FIXED_TIME)
+    return page
+
+
+BASE = pytest.mark.parametrize("preview_origin", ["base"], indirect=True)
+
+
+@BASE
+@pytest.mark.parametrize("width", [390, 1280])
+@pytest.mark.parametrize("state", ["fallback", "not-applied"])
+def test_a_plan_that_is_not_running_says_so(browser, preview_origin, state, width):
+    _, origin = preview_origin
+
+    def change(status):
+        if state == "fallback":
+            status["plan"]["fallback"] = {"causes": ["addon_liveness"]}
+        else:
+            status["plan"]["applied"] = False
+
+    page = new_page(browser, width)
+    try:
+        route_status(page, change)
+        page.goto(f"{origin}/#/home", wait_until="networkidle")
+        page.locator(".home-update").wait_for()
+        rows = page.locator(".home-plan").inner_text()
+        assert "16:00 today" in rows and "17:30 today" in rows
+        if state == "fallback":
+            assert rows.index("Fallback charging is active") < rows.index("Nothing to charge")
+            assert page.locator(".home-plan .home-chip").inner_text().lower() == "paused"
+        else:
+            assert page.get_by_text(NOTHING_APPLIED).is_visible()
+            assert page.locator(".home-plan.is-greyed").count() == 1
+        # The charge is trusted; the target belongs to a plan that isn't running.
+        assert page.locator(".home-ring-arc").count() == 1
+        assert not page.locator(".home-ring-target").count()
+        assert "Target" not in page.locator(".home-hero").inner_text()
+        if width == 1280:
+            pw.expect(page.locator(".home-blocks")).to_be_visible()
+            heading = page.locator(".home-timeline h2").inner_text().lower()
+            assert ("paused" if state == "fallback" else "not applied") in heading
+            greyed = page.locator(".home-timeline.is-greyed").count()
+            assert greyed == (0 if state == "fallback" else 1)
+        shoot(page, SHOTS / "states" / f"home-{state}-{width}.png")
+    finally:
+        page.context.close()
+
+
+@BASE
+def test_ring_draws_the_charge_and_both_marks(browser, preview_origin):
+    _, origin = preview_origin
+    page = open_home(browser, origin, 390)
+    try:
+        ring = page.locator(".home-ring")
+        assert ring.locator(".home-ring-arc").get_attribute("stroke-dasharray") == "30 100"
+        assert ring.locator(".home-ring-min").get_attribute("transform") == "rotate(72 60 60)"
+        turn = ring.locator(".home-ring-target").get_attribute("transform")
+        assert float(turn[len("rotate("):].split()[0]) == pytest.approx(33 * 3.6)
+    finally:
+        page.context.close()
+
+
+@BASE
+def test_slow_refresh_after_a_failed_read_shows_loading(browser, preview_origin):
+    _, origin = preview_origin
+    page = open_home(browser, origin, 390)
+    try:
+        main = page.locator("main")
+        assert "30%" in main.inner_text() and "£4.38" in main.inner_text()
+        page.route("**/api/status", lambda route: route.fulfill(status=503))
+        page.get_by_role("button", name="Refresh", exact=True).click()
+        page.get_by_text("Status unavailable. Reload to try again.").wait_for()
+        for width in (390, 1280):
+            page.set_viewport_size({"width": width, "height": 900})
+            shoot(page, SHOTS / "states" / f"home-status-failed-{width}.png")
+
+        held, held_savings = [], []
+        page.unroute("**/api/status")
+        page.route("**/api/status", lambda route: held.append(route))
+        page.route("**/api/savings", lambda route: held_savings.append(route))
+        page.get_by_role("button", name="Refresh", exact=True).click()
+        pw.expect(main).to_have_text("HomeLoading status…")
+        page.wait_for_timeout(100)
+        held.pop().continue_()
+        page.locator(".home-update").wait_for()
+        # Old savings don't come back either while theirs are still on the way.
+        assert "Loading Battery savings…" in main.inner_text()
+        assert "£4.38" not in main.inner_text()
+        held_savings.pop().continue_()
+        page.get_by_text("£4.38").wait_for()
+    finally:
+        page.context.close()
+
+
+@BASE
+def test_a_late_reply_never_replaces_a_later_failure(browser, preview_origin):
+    _, origin = preview_origin
+    page = new_page(browser, 390)
+    try:
+        page.clock.install(time=FIXED_TIME)
+        page.goto(f"{origin}/#/home", wait_until="networkidle")
+        page.locator(".home-update").wait_for()
+        held = []
+        page.route("**/api/status", lambda route: route.fulfill(status=503) if held
+                   else held.append(route))
+        with page.expect_request("**/api/status"):
+            page.clock.fast_forward(60_000)
+        page.clock.fast_forward(60_000)
+        failed = page.get_by_text("Status unavailable. Reload to try again.")
+        failed.wait_for()
+        held.pop().fulfill(json=fixture_payload("base", "status"))
+        page.wait_for_timeout(200)
+        assert failed.is_visible() and "30%" not in page.locator("main").inner_text()
+    finally:
+        page.context.close()
+
+
+@BASE
+def test_what_was_read_before_the_daemon_stopped_does_not_come_back(browser, preview_origin):
+    _, origin = preview_origin
+    page = new_page(browser, 390)
+    try:
+        page.clock.install(time=FIXED_TIME)
+        page.goto(f"{origin}/#/home", wait_until="networkidle")
+        page.locator(".home-update").wait_for()
+        stopped = {**fixture_payload("base", "health"), "daemon": "unavailable"}
+        page.route("**/api/health", lambda route: route.fulfill(json=stopped))
+        page.clock.fast_forward(60_000)
+        page.get_by_text("daemon not running", exact=True).wait_for()
+        page.unroute("**/api/health")
+        held = []
+        page.route("**/api/status", lambda route: held.append(route))
+        page.evaluate("dispatchEvent(new HashChangeEvent('hashchange'))")
+        pw.expect(page.locator("main")).to_have_text("HomeLoading status…")
+    finally:
+        page.context.close()
+
+
+@BASE
+def test_refresh_of_an_old_plan_keeps_its_computed_time(browser, preview_origin):
+    _, origin = preview_origin
+    page = open_home(browser, origin, 390)
+    try:
+        computed = page.locator(".home-computed")
+        assert computed.inner_text() == "Computed at 16-01-2026 at 12:00"
+        page.clock.set_fixed_time(FIXED_TIME.replace(hour=15))
+        page.get_by_role("button", name="Refresh", exact=True).click()
+        page.get_by_text("Updated at 15:00.").wait_for()
+        assert computed.inner_text() == "Computed at 16-01-2026 at 12:00"
+    finally:
+        page.context.close()
+
+
+BLOCKS = ["Hold: 16:00 to 17:30", "Charge: 23:30 to midnight"]
+
+
+@BASE
+def test_timeline_reads_the_plan_once_and_only_when_wide(browser, preview_origin):
+    _, origin = preview_origin
+    page = new_page(browser, 390)
+    reads = []
+    page.on("request", lambda request: reads.append(request.url)
+            if request.url.endswith("/api/plan") else None)
+    try:
+        page.clock.install(time=FIXED_TIME)
+        page.goto(f"{origin}/#/home", wait_until="networkidle")
+        page.locator(".home-update").wait_for()
+        page.set_viewport_size({"width": 899, "height": 900})
+        page.wait_for_timeout(100)
+        assert not reads and not page.locator(".home-timeline").count()
+
+        page.set_viewport_size({"width": 900, "height": 900})
+        blocks = page.locator(".home-blocks li")
+        pw.expect(blocks).to_have_text(BLOCKS)
+        rows = page.locator(".home-plan").bounding_box()
+        timeline = page.locator(".home-timeline").bounding_box()
+        assert timeline["x"] >= rows["x"] + rows["width"] and timeline["y"] == rows["y"]
+        assert len(reads) == 1
+
+        # The same half-hours as the plan's own slots, and nothing from tomorrow.
+        assert page.locator(".home-timeline .action").count() == 2
+        with page.expect_response("**/api/status"):
+            page.clock.fast_forward(60_000)
+        page.set_viewport_size({"width": 390, "height": 900})
+        pw.expect(page.locator(".home-timeline")).to_have_count(0)
+        page.set_viewport_size({"width": 1280, "height": 900})
+        pw.expect(blocks).to_have_text(BLOCKS)
+        assert len(reads) == 1
+
+        # A new plan is read again.
+        later = "2026-01-16T12:01:00+00:00"
+        plan = {**fixture_payload("base", "plan"), "generated_at": later}
+        page.route("**/api/plan", lambda route: route.fulfill(json=plan))
+        route_status(page, lambda status: status["plan"].update(generated_at=later))
+        page.clock.fast_forward(60_000)
+        pw.expect(page.locator(".home-computed time")).to_have_attribute("datetime", later)
+        pw.expect(blocks).to_have_text(BLOCKS)
+        assert len(reads) == 2
+    finally:
+        page.context.close()
+
+
+@BASE
+@pytest.mark.parametrize("problem", ["failed", "mismatched"])
+def test_timeline_unavailable_leaves_the_rows(browser, preview_origin, problem):
+    _, origin = preview_origin
+    page = new_page(browser)
+    try:
+        other = {**fixture_payload("base", "plan"), "generated_at": "2026-01-16T11:30:00+00:00"}
+        page.route("**/api/plan", lambda route: route.fulfill(
+            status=503 if problem == "failed" else 200, json=other))
+        page.goto(f"{origin}/#/home", wait_until="networkidle")
+        pw.expect(page.locator(".home-timeline")).to_contain_text("Timeline unavailable")
+        assert not page.locator(".home-timeline svg").count()
+        assert "16:00 today" in page.locator(".home-plan").inner_text()
+        assert "30%" in page.locator(".home-hero").inner_text()
+        shoot(page, SHOTS / "states" / f"home-timeline-{problem}-1280.png")
+    finally:
+        page.context.close()
+
+
+@BASE
+def test_timeline_without_slots_is_not_shown(browser, preview_origin):
+    _, origin = preview_origin
+    plan = fixture_payload("base", "plan")
+    plan["timeline"]["slots"] = []
+    page = new_page(browser)
+    try:
+        page.route("**/api/plan", lambda route: route.fulfill(json=plan))
+        page.goto(f"{origin}/#/home", wait_until="networkidle")
+        page.locator(".home-update").wait_for()
+        pw.expect(page.locator(".home-timeline")).to_have_count(0)
+    finally:
+        page.context.close()
+
+
+@BASE
+def test_timeline_drops_charge_as_soon_as_the_plan_is_untrusted(browser, preview_origin):
+    """The blocks read while the SoC was trusted must not outlive that trust."""
+    _, origin = preview_origin
+    page = new_page(browser)
+    try:
+        page.clock.install(time=FIXED_TIME)
+        page.goto(f"{origin}/#/home", wait_until="networkidle")
+        blocks = page.locator(".home-blocks li")
+        pw.expect(blocks).to_have_text(BLOCKS)
+        with page.expect_response("**/api/plan"):
+            untrusted = fixture_payload("home-untrusted", "status")
+            page.route("**/api/status", lambda route: route.fulfill(json=untrusted))
+            page.clock.fast_forward(60_000)
+        pw.expect(blocks).to_have_text(BLOCKS[:1])
+        # No empty lane that would read as "no charge planned".
+        assert page.locator(".home-timeline .lane-label").all_text_contents() == ["Hold"]
+        assert "Only holds are shown" in page.locator(".home-timeline").inner_text()
+        # Trusted again: the masked reading isn't reused.
+        with page.expect_response("**/api/plan"):
+            page.unroute("**/api/status")
+            page.clock.fast_forward(60_000)
+        pw.expect(blocks).to_have_text(BLOCKS)
     finally:
         page.context.close()

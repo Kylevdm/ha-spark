@@ -1,5 +1,77 @@
-/* #854: Home, the status ledger. #857 places savings beside status above 64rem. */
+/* #1081: Home. The timeline sits beside Now, Next and Later from 900 px (home_timeline.js
+   uses the same width), and savings beside everything else above 64rem, so Home is wider
+   than the other screens. */
+.workspace:has(.home) > :is(main, .notices) { max-width: 80rem; }
 .home h1 { margin-top: 0; }
+.home-status { display: grid; gap: .75rem; }
+.home-status > *, .home-day > * { min-width: 0; margin: 0; }
+
+.home-hero {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) clamp(7.5rem, 26vw, 12rem);
+    align-items: center;
+    gap: .75rem 1rem;
+    padding: .25rem 0 .5rem;
+}
+.home-hero:is(.is-untrusted, .is-empty) {
+    display: block;
+    padding: .8rem 1rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: .5rem;
+}
+.home-hero.is-untrusted {
+    background: var(--warning-background);
+    border-inline-start: .3rem solid var(--warning);
+    color: var(--warning);
+}
+.home-hero h2, .home-timeline h2 { margin: 0; font-size: 1rem; }
+.home-hero p { margin: 0; }
+.home-hero h2 + p { margin-top: .25rem; }
+.home-hero .home-figure {
+    font: 400 clamp(4.75rem, 15vw, 7.5rem)/.9 var(--serif);
+    letter-spacing: -.05em;
+    font-variant-numeric: lining-nums tabular-nums;
+}
+.home-figure span { margin-inline-start: .08em; font: .36em system-ui, sans-serif; color: var(--muted); vertical-align: .95em; }
+.home-hero .home-trust { margin-top: .75rem; }
+.home-ring-key {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .2rem 1rem;
+    margin: .4rem 0 0;
+    padding: 0;
+    list-style: none;
+    color: var(--muted);
+    font-size: .9rem;
+}
+.home-ring-key li { display: flex; align-items: center; gap: .4rem; }
+.home-ring { display: block; width: 100%; }
+.home-ring-track, .home-ring-arc { fill: none; stroke-width: 10; }
+.home-ring-arc { stroke: var(--accent); }
+.home-ring-min { fill: none; stroke: var(--text); stroke-width: 2.5; }
+.home-ring-target { fill: var(--text); }
+
+.home-day { display: grid; gap: .75rem; align-items: start; }
+.home-computed { margin: .4rem 0 0; color: var(--muted); font-size: .9rem; }
+.home-when { display: block; margin-bottom: .1rem; }
+.home-when time { margin-inline-end: .4rem; color: var(--accent); font-weight: 600; }
+.home-timeline {
+    padding: .7rem 1rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: .5rem;
+    font-size: .9rem;
+}
+.home-timeline p { margin: .4rem 0; color: var(--muted); }
+.home-timeline-chart { display: block; margin-top: .7rem; font: 12px system-ui, sans-serif; }
+.home-timeline-chart .axis-label { font-size: 12px; }
+.home-blocks { margin: .6rem 0; padding: 0; list-style: none; }
+.home-timeline.is-greyed, .home-plan.is-greyed .home-when time { color: var(--muted); }
+.home-timeline.is-greyed .action { fill: var(--muted); }
+@media (width >= 900px) {
+    .home-day:has(.home-timeline) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .home-ledger {
     margin: 0;
     padding: 0 1rem;
@@ -7,7 +79,6 @@
     border: 1px solid var(--border);
     border-radius: .5rem;
 }
-.home-site { margin-top: .75rem; }
 .home-row {
     display: grid;
     grid-template-columns: 1fr;
@@ -19,9 +90,14 @@
 .home-row dt { color: var(--muted); font-weight: 600; }
 .home-row dd { margin: 0; overflow-wrap: anywhere; }
 .home-row-warn dd { color: var(--warning); }
+.home-ledger.is-warning {
+    background: var(--warning-background);
+    border-inline-start: .3rem solid var(--warning);
+    color: var(--warning);
+}
+.is-warning .home-row dt { color: inherit; }
 .home-plan.is-greyed, .home-plan.is-greyed dd { color: var(--muted); }
 .home-notice {
-    margin: 0 0 .6rem;
     padding: .6rem .8rem;
     background: var(--surface);
     border: 1px solid var(--border);
@@ -30,6 +106,8 @@
 }
 .home-muted { color: var(--muted); }
 .home-paused { display: block; margin-top: .35rem; color: var(--muted); }
+.home-paused .home-chip { margin-inline-end: .35rem; }
+.home > button { margin-inline: 0; }
 .home-chip {
     padding: 0 .35rem;
     border: 1px solid var(--border);
@@ -39,11 +117,12 @@
     letter-spacing: .03em;
 }
 .home-devices { margin: .2rem 0 0; padding-inline-start: 1.1rem; }
-.home-update { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.home-update { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: .75rem 0 0; }
 .home-update span { color: var(--muted); }
 .home-update button { margin: 0; }
 @media (width >= 30rem) {
-    .home-row { grid-template-columns: 7.5rem minmax(0, 1fr); gap: 1rem; }
+    /* Now, Next and Later stay stacked: beside the timeline their column is narrow. */
+    .home-ledger:not(.home-plan) .home-row { grid-template-columns: 7.5rem minmax(0, 1fr); gap: 1rem; }
 }
 /* #857: Home savings */
 .home-columns { display: grid; gap: 1rem; align-items: start; }
@@ -80,5 +159,6 @@
     white-space: nowrap;
 }
 @media (width > 64rem) {
-    .home-columns { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+    .home-columns { grid-template-columns: minmax(0, 1fr) 19rem; }
+    .home-savings-table :is(th, td) { padding-inline-end: .5rem; }
 }

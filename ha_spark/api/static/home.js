@@ -1,9 +1,11 @@
-// Home's status ledger and Battery savings are separate read-only views.
-// The header bar carries the mode, so there is no Mode row here.
+// Home (#1081): the charge, Now, Next and Later with the energy timeline, cell safety, the
+// rest of the site, and Battery savings. Everything here is read-only. The status line
+// carries the mode, so there is no Mode row.
 import {html, useEffect, useState}
     from "./vendor/htm-3.1.1-preact-standalone.module.js";
-import {formatDate, relativeDateTime, utcToHousehold} from "./dates.js";
+import {formatDate, formatDateTime, relativeDateTime, utcToHousehold} from "./dates.js";
 import {fallbackSentence} from "./header.js";
+import {EnergyTimeline} from "./home_timeline.js";
 import {BATTERY_SAVINGS_GLOSSARY} from "./statistics.js";
 
 // snapshot_v4.Device.reason codes.
@@ -46,6 +48,11 @@ const PACK_REASON_WORDS = {
     other: "an unlisted problem",
 };
 
+// plan_status.Action.
+const ACTION_WORDS = {
+    charge: "Charge", hold: "Hold", export: "Export", idle: "Idle", other: "Unknown",
+};
+
 function tableWords(table, code) {
     return Object.hasOwn(table, code) ? table[code] : table.other;
 }
@@ -55,6 +62,8 @@ export const HOME_TEXT = {
     noPlan: "No plan yet.",
     nextWillAppear: "The next plan will appear here.",
     noNext: "No further change is scheduled.",
+    notApplied: "Not applied",
+    paused: "Paused",
     nothingApplied: "The last plan is shown, but nothing is being applied right now.",
     noSocYet: "No battery reading yet.",
     socHiddenUntilConnected:
@@ -268,7 +277,7 @@ export function startVisibleRefresh({
     };
 }
 
-// The SoC row reads only the payload's `soc` block: the percentage appears
+// The charge reads only the payload's `soc` block: the percentage appears
 // only for a trusted reading (the server already withholds it otherwise).
 function socText(soc) {
     if (soc.pct != null) {
@@ -307,36 +316,85 @@ function Row({label, children, warn = false}) {
     </div>`;
 }
 
+const share = pct => pct == null ? null : Math.min(100, Math.max(0, pct));
+
+// The arc is the charge; the minimum's mark is inside the ring and the target's outside, so
+// they never cover each other. The words beside it say the same, so it has no label.
+function Ring({pct, min, target}) {
+    return html`<svg class="home-ring" viewBox="0 0 120 120" aria-hidden="true">
+        <circle class="lane-rule home-ring-track" cx="60" cy="60" r="46"/>
+        ${pct > 0 && html`<circle class="home-ring-arc" cx="60" cy="60" r="46" pathLength="100"
+            stroke-dasharray=${`${pct} 100`} transform="rotate(-90 60 60)"/>`}
+        ${min != null && html`<path class="home-ring-min" d="M60 22V32"
+            transform=${`rotate(${min * 3.6} 60 60)`}/>`}
+        ${target != null && html`<path class="home-ring-target" d="M53 0H67L60 10Z"
+            transform=${`rotate(${target * 3.6} 60 60)`}/>`}
+    </svg>`;
+}
+
+// Without a trusted reading there is only the reason: no ring, mark or percentage.
+function Charge({soc, target}) {
+    const {value, warn, detail} = socText(soc);
+    if (value == null) {
+        return html`<section class=${warn ? "home-hero is-untrusted" : "home-hero is-empty"}
+                aria-label="Battery charge">
+            <h2>Battery charge</h2><p>${detail}</p>
+        </section>`;
+    }
+    const min = soc.min_pct;
+    return html`<section class="home-hero" aria-label="Battery charge">
+        <div class="home-charge">
+            <p class="home-figure">${value}<span>%</span></p>
+            <p class="home-trust">${detail}</p>
+            <ul class="home-ring-key">
+                ${min == null ? null : html`<li>
+                    <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path
+                        class="home-ring-min" d="M6 1V11"/></svg>
+                    Minimum SoC ${Math.round(min)}%</li>`}
+                ${target == null ? null : html`<li>
+                    <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path
+                        class="home-ring-target" d="M0 1H12L6 11Z"/></svg>
+                    Target ${Math.round(target)}%</li>`}
+            </ul>
+        </div>
+        <${Ring} pct=${share(value)} min=${share(min)} target=${share(target)}/>
+    </section>`;
+}
+
+function Change({label, change, now, dates, timeZone}) {
+    return html`<${Row} label=${label}>
+        <span class="home-when"><time datetime=${change.at}>${
+            whenLabel(change.at, now, dates, timeZone)}</time>
+            <strong>${tableWords(ACTION_WORDS, change.action)}</strong></span>
+        ${change.sentence}
+    <//>`;
+}
+
 function PlanRows({plan, now, greyed, dates, timeZone}) {
     const ledger = greyed ? "home-ledger home-plan is-greyed" : "home-ledger home-plan";
-    // Untrusted SoC: one masked sentence for both facts, shown once. A
+    const fallback = plan.fallback == null ? null
+        : fallbackSentence({active: true, causes: plan.fallback.causes ?? []});
+    // Untrusted SoC: one masked sentence for all three facts, shown once. A
     // fallback in charge keeps its sentence as Now and carries the masked
-    // line beneath it; the plan's own Now and Next are not repeated.
+    // line beneath it; the plan's own changes are not repeated.
     if (plan.soc_trusted !== true) {
         const masked = plan.now?.sentence ?? "—";
-        const fallback = plan.fallback == null ? null
-            : fallbackSentence({active: true, causes: plan.fallback.causes ?? []});
-        return html`<dl class=${ledger} aria-label="Now and next">
-                        ${fallback == null ? html`<${Row} label="Now and next">${masked}<//>`
+        return html`<dl class=${ledger} aria-label="Now, Next and Later">
+            ${fallback == null ? html`<${Row} label="Now and next">${masked}<//>`
                 : html`<${Row} label="Now">${fallback}
                     <span class="home-paused">${masked}</span><//>`}
         </dl>`;
     }
-    const fallback = plan.fallback == null ? null
-        : fallbackSentence({active: true, causes: plan.fallback.causes ?? []});
-    const nowRow = fallback == null
-        ? html`<${Row} label="Now">${plan.now?.sentence ?? "—"}<//>`
-        : html`<${Row} label="Now">${fallback}${plan.now?.sentence == null ? null : html`<span
-                class="home-paused"><span class="home-chip">Paused</span>
-                ${plan.now.sentence}</span>`}<//>`;
-    const nextRow = plan.next == null
-        ? html`<${Row} label="Next">${HOME_TEXT.noNext}<//>`
-        : html`<${Row} label="Next">
-            <time class="home-muted" datetime=${plan.next.at}>
-                ${whenLabel(plan.next.at, now, dates, timeZone)}</time> — ${plan.next.sentence}
-        <//>`;
-    return html`<dl class=${ledger} aria-label="Now and next">
-        ${nowRow}${nextRow}
+    const change = {now, dates, timeZone};
+    return html`<dl class=${ledger} aria-label="Now, Next and Later">
+        ${fallback == null ? html`<${Row} label="Now">${plan.now?.sentence ?? "—"}<//>`
+            : html`<${Row} label="Now">${fallback}${plan.now?.sentence == null ? null : html`<span
+                class="home-paused"><span class="home-chip">${HOME_TEXT.paused}</span>
+                ${plan.now.sentence}</span>`}<//>`}
+        ${plan.next == null ? html`<${Row} label="Next">${HOME_TEXT.noNext}<//>`
+            : html`<${Change} label="Next" change=${plan.next} ...${change}/>`}
+        ${plan.later == null ? null
+            : html`<${Change} label="Later" change=${plan.later} ...${change}/>`}
     </dl>`;
 }
 
@@ -353,21 +411,23 @@ function packLine(id, pack) {
         packFigure(pack.current_a)} A${cells}.`;
 }
 
-function cellSafetyRows(rows, safety) {
-    // One row per bank after the pack rows. The server builds every sentence.
-    const entries = Object.entries(safety ?? {}).filter(([, bank]) => bank != null);
-    for (const [bankId, bank] of entries) {
-        rows.push(html`<${Row}
-            label=${`Cell safety${entries.length > 1 ? ` (${bankId})` : ""}`}
-            warn=${bank.warn}>
+// One row per bank, in the server's words. A bank that warns moves up, under the charge.
+function CellSafety({safety, warn}) {
+    const banks = Object.entries(safety ?? {}).filter(([, bank]) => bank != null);
+    const rows = banks.filter(([, bank]) => (bank.warn === true) === warn);
+    if (rows.length === 0) return null;
+    return html`<dl class=${warn ? "home-ledger home-cells is-warning" : "home-ledger home-cells"}
+            aria-label=${warn ? "Cell safety warning" : "Cell safety check"}>
+        ${rows.map(([bankId, bank]) => html`<${Row} key=${bankId} warn=${warn}
+            label=${`Cell safety${warn || banks.length > 1 ? ` (${bankId})` : ""}`}>
             ${bank.sentence}
-        <//>`);
-    }
+        <//>`)}
+    </dl>`;
 }
 
 function packRows(rows, packs) {
     // One row per bank: the source in use and each pack's own readings, never
-    // a bank figure from packs (the SoC row keeps the bank's measurement).
+    // a bank figure from packs (the ring keeps the bank's measurement).
     const bankIds = Object.keys(packs ?? {});
     for (const bankId of bankIds) {
         const bank = packs[bankId];
@@ -391,20 +451,15 @@ function packRows(rows, packs) {
 
 function SiteRows({status}) {
     const link = status.link ?? {};
-    const soc = socText(status.soc ?? {});
-    const rows = [html`<${Row} label="SoC" warn=${soc.warn}>
-        ${soc.value == null ? null : html`<strong>${soc.value}%</strong> — `}
-        ${soc.detail}
-    <//>`];
+    const rows = [];
     if (link.authority_owner === "integration") {
+        // Pack rows follow the native SoC figure's rule: the payload carries
+        // the block only while the link is connected.
+        packRows(rows, link.pack_telemetry);
         rows.push(html`<${Row} label="Integration link">
             <strong>${linkWords(link.state)}</strong>
             <span class="home-muted"> ${linkDetail(link)}</span>
         <//>`);
-        // Pack rows follow the native SoC figure's rule: the payload carries
-        // the block only while the link is connected.
-        packRows(rows, link.pack_telemetry);
-        cellSafetyRows(rows, link.cell_safety);
     }
     const devices = (link.devices ?? []).filter(device => device.validation === "read_only");
     if (devices.length > 0) {
@@ -414,7 +469,8 @@ function SiteRows({status}) {
             </li>`)}</ul>
         <//>`);
     }
-    return html`<dl class="home-ledger home-site" aria-label="This site">${rows}</dl>`;
+    return rows.length === 0 ? null
+        : html`<dl class="home-ledger" aria-label="This site">${rows}</dl>`;
 }
 
 export function Home({health, refresh, dates}) {
@@ -426,21 +482,38 @@ export function Home({health, refresh, dates}) {
     const [reloadCount, setReloadCount] = useState(0);
 
     useEffect(() => {
-        if (repair || health.daemon !== "running") return;
+        if (repair || health.daemon !== "running") {
+            // What was read before must not come back as current when the daemon does.
+            setStatus(null);
+            setSavings(null);
+            return;
+        }
         let active = true;
+        let started = 0;
+        let settled = 0;
         setFailed(false);
         async function load() {
+            const turn = ++started;
+            // A slow reply never overwrites the outcome of a read that started after it.
+            const isLate = () => {
+                if (!active || turn < settled) return true;
+                settled = turn;
+                return false;
+            };
             try {
                 const response = await fetch("api/status", {cache: "no-store"});
                 if (!response.ok) throw new Error("status unavailable");
                 const result = await response.json();
-                if (!active) return;
+                if (isLate()) return;
                 setStatus(result);
                 setLoadedAt(new Date());
                 setFailed(false);
             } catch {
-                // Never show the last payload as current after a failed read.
-                if (active) setFailed(true);
+                // Never show the last payload as current after a failed read, nor while
+                // the next one is on its way.
+                if (isLate()) return;
+                setStatus(null);
+                setFailed(true);
             }
         }
         void load();
@@ -475,6 +548,8 @@ export function Home({health, refresh, dates}) {
 
     // The button reloads status and savings through reloadCount, and health directly.
     const reload = () => {
+        // After a failed read the old savings would look current until the reply.
+        if (failed || savings?.ledger !== "ok") setSavings(null);
         setReloadCount(count => count + 1);
         void refresh();
     };
@@ -498,25 +573,48 @@ export function Home({health, refresh, dates}) {
     }
 
     const plan = status.plan;
+    const link = status.link ?? {};
+    const safety = link.authority_owner === "integration" ? link.cell_safety : null;
     // Missing or non-boolean `applied` is never read as applied.
     const greyed = plan != null && plan.applied !== true;
+    const fallback = plan?.fallback != null;
+    const running = plan != null && !greyed && !fallback;
+    const now = loadedAt ?? new Date();
     return html`<section class="home" aria-label="Home status">
         <h1>Home</h1>
         <div class="home-columns">
             <div class="home-status">
+                <${Charge} soc=${status.soc ?? {}}
+                    target=${running && plan.soc_trusted === true ? plan.target_pct : null}/>
+                <${CellSafety} safety=${safety} warn=${true}/>
                 ${greyed ? html`<p class="home-notice" role="status">
                     ${HOME_TEXT.nothingApplied}</p>` : null}
-                ${plan == null ? html`<dl class="home-ledger home-plan" aria-label="Now and next">
-                    <${Row} label="Now">${HOME_TEXT.noPlan}<//>
-                    <${Row} label="Next">${HOME_TEXT.nextWillAppear}<//>
-                </dl>` : html`<${PlanRows} plan=${plan} now=${loadedAt ?? new Date()}
-                    greyed=${greyed} dates=${dates} timeZone=${dates.timeZone}/>`}
-                <${SiteRows} status=${status}/>
-                <p class="home-update">
-                    ${loadedAt == null ? null
-                        : html`<span>Updated at ${clock(loadedAt.toISOString())}.</span>`}
-                    <button type="button" onClick=${reload}>Refresh</button>
-                </p>
+                <div class="home-day">
+                    <div>
+                        ${plan == null ? html`<dl class="home-ledger home-plan"
+                                aria-label="Now, Next and Later">
+                            <${Row} label="Now">${HOME_TEXT.noPlan}<//>
+                            <${Row} label="Next">${HOME_TEXT.nextWillAppear}<//>
+                        </dl>` : html`<${PlanRows} plan=${plan} now=${now}
+                            greyed=${greyed} dates=${dates} timeZone=${dates.timeZone}/>
+                        <p class="home-computed">Computed at <time datetime=${plan.generated_at}>${
+                            formatDateTime(utcToHousehold(plan.generated_at, dates.timeZone),
+                                dates.format, dates.now) || "—"}</time></p>`}
+                    </div>
+                    ${plan == null ? null : html`<${EnergyTimeline}
+                        generatedAt=${plan.generated_at} trusted=${plan.soc_trusted === true}
+                        now=${now} greyed=${greyed} reloadCount=${reloadCount}
+                        state=${greyed ? HOME_TEXT.notApplied : fallback ? HOME_TEXT.paused : null}/>`}
+                </div>
+                <${CellSafety} safety=${safety} warn=${false}/>
+                <div class="home-site">
+                    <${SiteRows} status=${status}/>
+                    <p class="home-update">
+                        ${loadedAt == null ? null
+                            : html`<span>Updated at ${clock(loadedAt.toISOString())}.</span>`}
+                        <button type="button" onClick=${reload}>Refresh</button>
+                    </p>
+                </div>
             </div>
             <${Savings} savings=${savings} dates=${dates}/>
         </div>

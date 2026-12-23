@@ -701,7 +701,7 @@ def test_home_and_plan_use_config_household_timezone(
         page.route(f"{origin}/api/config", household_config)
         page.clock.set_fixed_time(FIXED_TIME)
         page.goto(f"{origin}/#/home", wait_until="networkidle")
-        next_time = page.locator(".home-plan time")
+        next_time = page.locator(".home-plan time").first
         next_time.wait_for()
         actual_next = next_time.inner_text()
         page.get_by_role("link", name="Plan").click()
