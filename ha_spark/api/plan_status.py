@@ -6,7 +6,7 @@ projection grants no authority and never changes a hold or an execution input.
 
 import math
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -20,13 +20,16 @@ Action = Literal["hold", "export", "charge", "idle"]
 
 @dataclass(frozen=True)
 class PlanStatus:
-    """The current intended action and first future change, if scheduled."""
+    """The current intended action and the next two changes, if scheduled."""
 
     action: Action
     reason: str
     next_at: datetime | None
     next_action: Action | None
     next_reason: str | None
+    later_at: datetime | None = None
+    later_action: Action | None = None
+    later_reason: str | None = None
 
 
 def _number(value: object) -> float | None:
@@ -148,8 +151,22 @@ def resolve(
         boundaries.update((export.window_start.astimezone(UTC), export.window_end.astimezone(UTC)))
     boundaries.update(b for s, e, _ in purchases for b in (s, e))
     if not indefinite:
-        for boundary in sorted(b for b in boundaries if now < b < horizon):
+        upcoming = sorted(b for b in boundaries if now < b < horizon)
+        for i, boundary in enumerate(upcoming):
             next_action, next_reason = action_at(boundary)
-            if next_action != action:
-                return PlanStatus(action, reason, boundary, next_action, next_reason)
+            if next_action == action:
+                continue
+            found = PlanStatus(action, reason, boundary, next_action, next_reason)
+            # The same walk goes on. Resolving again at the boundary would read a
+            # hold that ends there as one with no known end.
+            try:
+                for later in upcoming[i + 1:]:
+                    later_action, later_reason = action_at(later)
+                    if later_action != next_action:
+                        return replace(found, later_at=later, later_action=later_action,
+                                       later_reason=later_reason)
+            except (ArithmeticError, TypeError, ValueError):
+                # Later is never sent to the integration, so it can't cost it Now and Next.
+                pass
+            return found
     return PlanStatus(action, reason, None, None, None)

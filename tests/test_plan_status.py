@@ -63,6 +63,58 @@ def test_store_hold_without_plan_window(cause, end, next_at):
         assert status.next_action == "idle"
 
 
+@pytest.mark.parametrize("hour,later_at,later_action", [
+    (9, at(11), "hold"),
+    # 12:00 starts the second dispatch window: still a hold, so it is skipped.
+    (10, at(13), "export"),
+    (11, at(14), "charge"),
+    (14, datetime(2026, 10, 25, 10, tzinfo=UTC), "charge"),
+])
+def test_later_is_the_first_change_of_action_after_next(hour, later_at, later_action):
+    status = resolve(scenario(), (), at(hour), TZ)
+    assert (status.later_at, status.later_action) == (later_at, later_action)
+    assert status.later_reason == resolve(scenario(), (), later_at, TZ).reason
+
+
+def test_later_after_a_hold_that_ends_at_next():
+    hold = record("dispatch", at(15))
+    status = resolve(_plan(), (hold,), at(12), TZ)
+    assert (status.next_at, status.next_action) == (at(15), "idle")
+    assert (status.later_at, status.later_action) == (at(22, 30), "charge")
+    # Why Later isn't a second call: at its own end the hold reads as open-ended.
+    again = resolve(_plan(), (hold,), at(15), TZ)
+    assert again.action == "hold" and again.next_at is None
+
+
+@pytest.mark.parametrize("hold", [record("ev"), record("dispatch", at(10))])
+def test_a_hold_with_no_known_end_has_no_later(hold):
+    status = resolve(_plan(), (hold,), at(12), TZ)
+    assert (status.later_at, status.later_action, status.later_reason) == (None, None, None)
+
+
+def test_no_later_when_nothing_changes_after_next():
+    purchase = _purchase(start=at(12), end=at(13))
+    plan = replace(_plan(required_kwh=0), daytime_purchases=(purchase,))
+    status = resolve(plan, (), at(12, 30), TZ)
+    assert (status.next_at, status.next_action) == (at(13), "idle")
+    assert status.later_at is None
+
+
+def test_a_later_that_cannot_be_worded_keeps_now_and_next():
+    # Tokyo is ahead of UTC, so the end of this hold has no local time.
+    endless = datetime.max.replace(tzinfo=UTC)
+    plan = _plan(required_kwh=0)
+    plan = replace(
+        plan, daytime_purchases=(_purchase(start=at(12), end=at(13)),),
+        charge_intent=replace(plan.charge_intent, holds=((at(14), endless),)))
+    status = resolve(plan, (), at(11), ZoneInfo("Asia/Tokyo"))
+    assert (status.next_at, status.next_action) == (at(12), "charge")
+    assert status.later_action == "idle"
+    status = resolve(plan, (), at(12), ZoneInfo("Asia/Tokyo"))
+    assert (status.next_at, status.next_action) == (at(13), "idle")
+    assert status.later_at is None
+
+
 def test_reserve_reason_in_charge_status_and_summary():
     from ha_spark.api.contract import plan_summary
 

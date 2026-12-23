@@ -907,7 +907,7 @@ def build_app(
                 plan=st.plan, plan_at=st.plan_at, soc_observation_ok=st.soc_observation_ok,
                 soc=st.soc_projection, link=link, authority=authority,
                 now=now, timezone=st.settings.timezone, holds=holds,
-                guard_limited=st.guard_limited,
+                guard_limited=st.guard_limited, min_soc=st.settings.min_soc,
             )
             return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 

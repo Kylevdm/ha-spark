@@ -1,13 +1,14 @@
 """The ingress status projection behind ``GET api/status`` (Home, #854).
 
-Pure, read-only display projection: an allowlisted copy of the plan's Now and
-Next (the same ``plan_block`` the integration's plan summary uses, so the
-wording has one source), the latest checked SoC measurement, the integration
-link view and the mode facts. Nothing here writes, opens a store or grants
-authority; every field is display-only. Untrusted SoC masks every SoC-derived
-sentence with the one fixed ``plan_view._SOC_MASKED`` line before serialisation,
-and ``SocMeasurement.reason`` never reaches the payload: failure wording comes
-only from ``plan_view._SOC_WARNINGS``. The link's pack telemetry block is
+Pure, read-only display projection: an allowlisted copy of the plan's Now,
+Next, Later and target (the same ``plan_block`` the integration's plan summary
+uses, so the wording has one source; Later is added here only), the latest
+checked SoC measurement, the integration link view and the mode facts. Nothing
+here writes, opens a store or grants authority; every field is display-only.
+Untrusted SoC masks every SoC-derived sentence with the one fixed
+``plan_view._SOC_MASKED`` line before serialisation, and
+``SocMeasurement.reason`` never reaches the payload: failure wording comes only
+from ``plan_view._SOC_WARNINGS``. The link's pack telemetry block is
 copied for Home under the same rules: null unless the link is connected, each
 bank's reason turned into the one-source sentence, and every pack figure shown
 per pack, never as a bank SoC.
@@ -73,22 +74,34 @@ def soc_reason(status: str | None) -> str | None:
         return _SOC_OTHER_REASON
 
 
+def _snapshot_untrusted(owner: object, link_state: object, native_status: object) -> bool:
+    """Whether a connected integration's current snapshot doesn't vouch for the SoC."""
+    return (owner == "integration" and link_state == "connected"
+            and native_status != SocStatus.OK.value)
+
+
 def soc_block(
     projection: SocProjection | None, *, now: datetime,
-    authority_owner: object, link_state: object,
+    authority_owner: object, link_state: object, native_status: object,
 ) -> dict[str, object]:
     """The latest measurement for the SoC row, gated to one source.
 
     The percentage is non-null only for a trusted reading, and on an
     integration-owned site only while the link is connected (owner pick: native
     SoC is shown only while connected and ok; the integration's own status
-    decides trust, with no add-on age limit). ``age_s`` is the request-time age
-    of the check.
+    decides trust, with no add-on age limit). There ``native_status``, the
+    current snapshot's verdict, also hides the last check's figure and gives its
+    own reason as soon as it isn't ok; it never supplies a figure. ``age_s`` is
+    the request-time age of the check.
     """
     status = projection.status.value if projection is not None else None
     pct = projection.pct if projection is not None else None
     if authority_owner == "integration" and link_state != "connected":
         pct = None
+    if _snapshot_untrusted(authority_owner, link_state, native_status):
+        pct = None
+        status = (native_status if isinstance(native_status, str)
+                  else SocStatus.UNAVAILABLE.value)
     age_s = (
         max(0, int((now - projection.observed_at).total_seconds()))
         if projection is not None else None
@@ -144,20 +157,28 @@ def status_payload(
     authority: dict[str, Any],
     now: datetime,
     timezone: str,
+    min_soc: float,
     holds: Sequence[HoldRecord] = (),
     guard_limited: bool = False,
 ) -> dict[str, Any]:
     """The whole ``GET api/status`` payload; fixed field names, no raw text.
 
-    ``plan_block`` is called with exactly the inputs ``plan_summary`` uses, so
-    a trusted Now/Next is byte-identical to the HA plan sensors' sentences for
-    the same plan, holds and guard state. When SoC is not trusted both
-    sentences are replaced by the one fixed masked line before serialisation,
-    and no SoC-derived number is copied at all.
+    ``plan_block`` is called with exactly the inputs ``plan_summary`` uses, plus
+    ``include_later``, so a trusted Now/Next is byte-identical to the HA plan
+    sensors' sentences for the same plan, holds and guard state. When SoC is not
+    trusted all three sentences are replaced by the one fixed masked line before
+    serialisation, and the target, the one SoC-derived number copied, is null.
+    An integration's untrusted current snapshot masks them too, without waiting
+    for the next check, so for up to a minute Home can hide what the summary
+    still states. ``min_soc`` is the setting as it stands now, so it is there
+    with no plan.
     """
+    native_status = link.get("native_soc_status")
+    snapshot_ok = not _snapshot_untrusted(
+        link.get("authority_owner"), link.get("state"), native_status)
     block = plan_block(
-        plan, plan_at, soc_observation_ok, now, timezone, tuple(holds),
-        guard_limited=guard_limited,
+        plan, plan_at, soc_observation_ok and snapshot_ok, now, timezone, tuple(holds),
+        guard_limited=guard_limited, include_later=True,
     )
     mode_word = authority.get("mode")
     operating_mode = mode_word if isinstance(mode_word, str) else None
@@ -180,21 +201,27 @@ def status_payload(
         plan_view = None
     else:
         trusted = block["soc_trusted"] is True
-        # The masked line replaces both sentences at once; everything else in
+        # The masked line replaces every sentence at once; everything else in
         # this projection (action, instant) states no SoC-derived figure.
         sentence = None if trusted else _SOC_MASKED
         status = cast(dict[str, object], block["status"])
-        change = cast(dict[str, object] | None, block["next_change"])
+
+        def change_view(key: str) -> dict[str, object] | None:
+            change = cast(dict[str, object] | None, block[key])
+            return None if change is None else {
+                "at": change["at"],
+                "action": change["action"],
+                "sentence": sentence or change["reason"],
+            }
+
         plan_view = {
             "now": {
                 "action": status["action"],
                 "sentence": sentence or status["reason"],
             },
-            "next": None if change is None else {
-                "at": change["at"],
-                "action": change["action"],
-                "sentence": sentence or change["reason"],
-            },
+            "next": change_view("next_change"),
+            "later": change_view("later_change"),
+            "target_pct": block["target_soc_pct"],
             "applied": applied,
             "fallback": _fallback_block(authority),
             "soc_trusted": trusted,
@@ -202,9 +229,13 @@ def status_payload(
         }
     return {
         "plan": plan_view,
-        "soc": soc_block(
-            soc, now=now, authority_owner=owner, link_state=link_state,
-        ),
+        "soc": {
+            **soc_block(
+                soc, now=now, authority_owner=owner, link_state=link_state,
+                native_status=native_status,
+            ),
+            "min_pct": _finite(min_soc, 1),
+        },
         "link": link,
         "mode": {"operating_mode": operating_mode, "authority": authority},
     }

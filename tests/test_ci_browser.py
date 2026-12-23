@@ -47,6 +47,8 @@ def test_triggers_cover_the_static_assets_and_fixtures() -> None:
     for paths in blocks:
         assert "ha_spark/api/static/**" in paths, "the ingress UI assets must trigger the job"
         assert "tests/fixtures/**" in paths, "the browser fixtures must trigger the job"
+        assert "ha_spark/api/static_assets.py" in paths, "the asset list must trigger the job"
+        assert "pyproject.toml" in paths, "a new Playwright version must trigger the job"
 
 
 def test_every_ui_marked_module_triggers_the_job() -> None:

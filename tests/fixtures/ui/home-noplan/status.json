@@ -4,7 +4,8 @@
     "status": "ok",
     "pct": 58,
     "age_s": 21,
-    "reason": null
+    "reason": null,
+    "min_pct": 20
   },
   "link": {
     "solar_source": "entities",
