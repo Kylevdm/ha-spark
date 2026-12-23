@@ -364,8 +364,9 @@ class NativeDatedChargeWrites(NativeExportWrites):
         slots.charge_check = lambda: self._dated_write_reason(inverter, epoch, handover=handover)
         result = await slots.block(SLOT2_REG, target)
         if not same and result.outcome == "refused" and result.reason == "limits":
-            # The start check's last look: nothing was written, so the old window's record and
-            # its end stand. If this save fails, the new record still owes Slot 2 a clear.
+            # The start check's last look, or limits edited since: nothing was written, so the
+            # old window's record and its end stand. If this save fails, the new record still
+            # owes Slot 2 a clear.
             if previous is None:
                 await self._retire_dated(inverter.id, now)
             else:

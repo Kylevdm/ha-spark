@@ -732,6 +732,19 @@ async def test_an_exception_never_brings_an_old_proof_back(
     assert site.writes() == [("inv1", CURRENT, (0,))]
 
 
+@pytest.mark.parametrize(("tenths", "hour"), [(300, 25), (2000, 23)])
+async def test_a_current_beside_an_invalid_block_ends_the_proof(
+    site: Site, tenths: int, hour: int,
+) -> None:
+    await site.begin()
+    assert await site.cut() == {"inv1": "zero"} and site.verified()
+    site.one.set_holding(CURRENT, [tenths])
+    site.one.set_holding(SLOT1, [hour, *NIGHT[1:]])
+    async with site.c.native.lock:
+        assert await site.c.writes._read_slot1(site.c.native.inverters["inv1"]) is None
+    assert not site.verified()
+
+
 async def test_a_failed_cut_forgets_neither_way(site: Site) -> None:
     """An old positive current stays the last verified write, and is never taken for 0 A."""
     await site.apply(current(30))
