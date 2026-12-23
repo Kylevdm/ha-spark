@@ -3,17 +3,21 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 
 import pytest
+import websockets
 from websockets.asyncio.client import connect
 from websockets.asyncio.server import ServerConnection, serve
+from websockets.frames import Close
 
 from ha_spark.ha.models import StateChangedEvent
 from ha_spark.ha.websocket import (
     HomeAssistantAuthError,
     HomeAssistantWebSocket,
     _authenticate,
+    _ws_failure,
 )
 
 
@@ -368,3 +372,154 @@ async def test_access_token_never_appears_in_the_first_message_error() -> None:
         with pytest.raises(HomeAssistantAuthError) as excinfo:
             await HomeAssistantWebSocket.probe(f"ws://127.0.0.1:{port}", token, timeout=5)
     assert str(excinfo.value) == "unexpected first message: unknown"
+
+
+async def _wait_for_log(caplog: pytest.LogCaptureFixture, needle: str) -> None:
+    """Block until ``needle`` reaches the captured log (or fail the test)."""
+    for _ in range(100):  # 100 x 0.05s = 5s
+        if needle in caplog.text:
+            return
+        await asyncio.sleep(0.05)
+
+
+async def _auth_then_subscribe(ws: ServerConnection) -> int:
+    """Run the auth handshake and subscription; return the subscription id."""
+    await ws.send(json.dumps({"type": "auth_required", "ha_version": "2026.6.0"}))
+    await ws.recv()
+    await ws.send(json.dumps({"type": "auth_ok", "ha_version": "2026.6.0"}))
+    sub = json.loads(await ws.recv())
+    await ws.send(json.dumps({"id": sub["id"], "type": "result", "success": True}))
+    return sub["id"]
+
+
+def _event(sub_id: int, data: dict[str, object]) -> str:
+    return json.dumps({
+        "id": sub_id, "type": "event",
+        "event": {"event_type": "state_changed", "data": data},
+    })
+
+
+async def test_parse_failure_log_carries_no_payload_text(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    canary = "CANARY_PAYLOAD_VALUE"
+
+    async def handler(ws: ServerConnection) -> None:
+        sub_id = await _auth_then_subscribe(ws)
+        # A state_changed payload that fails validation, with a marker in a value.
+        await ws.send(_event(sub_id, {
+            "entity_id": "light.kitchen",
+            "old_state": None,
+            "new_state": {"entity_id": "light.kitchen", "state": {"leak": canary}},
+        }))
+        # A good event after it, proving the bad payload did not kill the loop.
+        await ws.send(_event(sub_id, {
+            "entity_id": "light.kitchen",
+            "old_state": None,
+            "new_state": {"entity_id": "light.kitchen", "state": "on"},
+        }))
+        await asyncio.sleep(1.0)
+
+    received: list[StateChangedEvent] = []
+    done = asyncio.Event()
+
+    async def listener(event: StateChangedEvent) -> None:
+        received.append(event)
+        done.set()
+
+    async with serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        client = HomeAssistantWebSocket(f"ws://127.0.0.1:{port}", "test-token")
+        client.add_listener(listener)
+        client.start()
+        try:
+            with caplog.at_level("INFO"):
+                await client.wait_connected(timeout=5)
+                await asyncio.wait_for(done.wait(), timeout=5)
+        finally:
+            await client.stop()
+
+    assert len(received) == 1
+    assert received[0].new_state is not None
+    assert received[0].new_state.state == "on"
+    assert "Failed to parse state_changed payload" in caplog.text
+    assert canary not in caplog.text
+
+
+async def test_reconnect_log_carries_no_close_reason(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    canary = "CANARY_CLOSE_REASON"
+
+    async def handler(ws: ServerConnection) -> None:
+        sub_id = await _auth_then_subscribe(ws)
+        await ws.send(_event(sub_id, {
+            "entity_id": "light.kitchen",
+            "old_state": None,
+            "new_state": {"entity_id": "light.kitchen", "state": "on"},
+        }))
+        # The server hangs up, putting its close reason on the wire.
+        await ws.close(1011, canary)
+
+    received: list[StateChangedEvent] = []
+    done = asyncio.Event()
+
+    async def listener(event: StateChangedEvent) -> None:
+        received.append(event)
+        done.set()
+
+    async with serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        client = HomeAssistantWebSocket(f"ws://127.0.0.1:{port}", "test-token")
+        client.add_listener(listener)
+        client.start()
+        try:
+            with caplog.at_level("INFO"):
+                await client.wait_connected(timeout=5)
+                await asyncio.wait_for(done.wait(), timeout=5)
+                await _wait_for_log(caplog, "WebSocket disconnected")
+        finally:
+            await client.stop()
+
+    assert len(received) == 1
+    assert "WebSocket disconnected" in caplog.text
+    assert "code=1011" in caplog.text
+    assert canary not in caplog.text
+    assert "WebSocket authenticated (HA 2026.6.0)" in caplog.text
+
+
+@pytest.mark.parametrize("exc, expected", [
+    # The server's code wins; ours is used when it never sent one.
+    (websockets.ConnectionClosedError(Close(1011, "CANARY"), Close(1000, "CANARY"), True),
+     "ConnectionClosed (code=1011)"),
+    (websockets.ConnectionClosedError(None, Close(1009, "CANARY")),
+     "ConnectionClosed (code=1009)"),
+    (websockets.ConnectionClosedError(None, None), "ConnectionClosed (code=None)"),
+    (OSError(errno.EHOSTUNREACH, "CANARY"), "OSError (EHOSTUNREACH)"),
+    (OSError("CANARY"), "OSError"),
+])
+def test_ws_failure_names_a_code_but_no_text(exc: Exception, expected: str) -> None:
+    assert _ws_failure(exc) == expected
+
+
+async def test_rejected_auth_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("ha_spark.ha.websocket._BACKOFF_SCHEDULE", (0,))
+    connections: list[ServerConnection] = []
+
+    async def handler(ws: ServerConnection) -> None:
+        connections.append(ws)
+        await ws.send(json.dumps({"type": "auth_required"}))
+        await ws.recv()
+        await ws.send(json.dumps({"type": "auth_invalid"}))
+
+    async with serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        client = HomeAssistantWebSocket(f"ws://127.0.0.1:{port}", "test-token")
+        client.start()
+        assert client._task is not None
+        done, _ = await asyncio.wait({client._task}, timeout=2)
+        if not done:
+            await client.stop()
+    assert done, "the client kept running after a rejected auth"
+    assert isinstance(client._task.exception(), HomeAssistantAuthError)
+    assert len(connections) == 1
