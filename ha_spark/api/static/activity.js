@@ -35,21 +35,33 @@ const DIRECTIONS = {export: ASKS.export, other: "Other"};
 const ASK_TONES = {charge: "is-charge", charge_unrecorded: "is-charge-unrecorded",
     export: "is-export", hold: "is-hold", none: "is-none", other: "is-empty"};
 const HALF_HOUR_MS = 30 * 60 * 1000;
+// One list, newest first (#1083): the day parts run Evening, Afternoon, Morning, Night (D9),
+// and each entry sits in the part where it starts, on the household clock.
+const DAY_PARTS = [
+    {key: "evening", title: "Evening", range: "17:00–23:59"},
+    {key: "afternoon", title: "Afternoon", range: "12:00–16:59"},
+    {key: "morning", title: "Morning", range: "06:00–11:59"},
+    {key: "night", title: "Night", range: "00:00–05:59"},
+];
 const tableWords = (table, code) => Object.hasOwn(table, code) ? table[code] : table.other;
 
 export const ACTIVITY_TEXT = {
     title: "Activity",
     lede: "What the plan asked for, and what happened.",
-    askLabel: "Asked for at the start of the half-hour",
-    askNote: "These are the plan’s asks, not a record of what was written.",
+    askNote: "Planned is what the plan asked for at the start of each half-hour, not a record of "
+        + "what was written.",
     modeNotRecorded: "mode not recorded",
-    nothingWritten: "Nothing was written while in Observe",
+    nothingWritten: "ha-spark wrote nothing by itself in Observe",
+    planned: "Planned",
+    recorded: "Recorded",
     nothingRecorded: "Nothing recorded this day.",
     slots: "Half-hour asks",
     axle: "Axle events",
+    axleEvent: "Axle event",
     whatHappened: "What happened",
     modeChange: "Mode change",
     modeChanges: "Mode changes",
+    exportWindow: "Export window",
     seenAt: "Seen at",
     requester: "Requester",
     unavailable: "unavailable",
@@ -59,14 +71,9 @@ export const ACTIVITY_TEXT = {
     dayNav: "Activity days",
     older: "Older",
     newer: "Newer",
-    glance: "Day at a glance",
-    spine: "Hour by hour",
+    side: "Counts and SoC",
     filters: "Filter activity",
-    seeMore: "See more",
-    seeLess: "See less",
-    ribbon: "Each sliver is one half-hour. Colours show the plan’s ask; gaps have no record. "
-        + "Faded slivers were in Observe. A dot marks a mode change, an Axle event’s start, "
-        + "an export transition, a refused, unverified or failed command result, or a notification.",
+    halves: "half-hours",
     midnight: "00:00",
     dayEnd: "24:00",
     overnightPlan: "Overnight plan",
@@ -140,7 +147,6 @@ export function axleParts(axle, day, dates) {
 
 const eventsOf = ({events = []}, kind) => events.filter(event => event.kind === kind);
 const modeEvents = payload => eventsOf(payload, "mode_change");
-const commandGlance = event => ["refused", "unverified", "failed"].includes(event.outcome);
 const newestFirst = (a, b) => Date.parse(b.at) - Date.parse(a.at);
 
 export function exportWindows(payload) {
@@ -185,33 +191,109 @@ export function countItems(payload) {
             : [[T.whatHappened, T.unavailable]])];
 }
 
-export function dayCells(payload) {
-    const {day, slots, axle_events} = payload;
-    const start = Date.parse(day.start);
-    const index = instant => Math.floor((Date.parse(instant) - start) / HALF_HOUR_MS);
-    const byIndex = new Map(slots.map(slot => [index(slot.slot_start), slot]));
-    const markers = new Set([...axle_events.map(event => index(event.start)),
-        ...(payload.events ?? []).filter(event =>
-            ["mode_change", "export", "notification"].includes(event.kind)
-            || event.kind === "command" && commandGlance(event)).map(event => index(event.at))]);
-    return Array.from({length: (Date.parse(day.end) - start) / HALF_HOUR_MS}, (_, i) => {
-        const slot = byIndex.get(i);
-        return {tone: tableWords(ASK_TONES, slot?.ask), marker: markers.has(i),
-            observe: rowMode(slot) === "observe"};
-    });
+// The end of an entry is the last half-hour's end. Where the payload has that instant
+// already written (the next slot, or the day end) its own household clock is used; the
+// last slot's offset covers a run that ends at a gap.
+function runEnd(run, byIndex, day) {
+    const endEpoch = Date.parse(run.slots.at(-1).slot_start) + HALF_HOUR_MS;
+    const next = byIndex.get(run.lastIndex + 1);
+    if (next) return {endAt: next.slot_start, endClock: clock(next.slot_start)};
+    if (endEpoch === Date.parse(day.end)) return {endAt: day.end, endClock: T.dayEnd};
+    const offset = run.slots.at(-1).slot_start.match(/[+-]\d\d:\d\d$/)?.[0] ?? "+00:00";
+    const [sign, hours, minutes] = offset.match(/([+-])(\d\d):(\d\d)$/).slice(1);
+    const shifted = new Date(endEpoch + (Number(hours) * 60 + Number(minutes)) * 60000 * (sign === "-" ? -1 : 1))
+        .toISOString();
+    return {endAt: shifted.slice(0, 19) + offset, endClock: shifted.slice(11, 16)};
 }
 
-function Ribbon({payload}) {
-    return html`<figure class="activity-ribbon-figure" aria-labelledby="activity-ribbon-caption">
-        <div class="activity-ribbon" aria-hidden="true">
-            ${dayCells(payload).map(({tone, marker, observe}, index) => html`<span key=${index}
-                class=${`${tone}${observe ? " is-unwritten" : ""}${marker ? " is-marked" : ""}`}
-                role="presentation"></span>`)}
-        </div>
-        <div class="activity-axis" aria-hidden="true"><span>${T.midnight}</span>
-            <span>${T.dayEnd}</span></div>
-        <figcaption id="activity-ribbon-caption">${T.ribbon}</figcaption>
-    </figure>`;
+// Neighbouring half-hours with the same displayed words and the same recorded mode are
+// one entry. A missing half-hour always breaks one; a recorded event never does.
+export function planRuns(payload) {
+    const {day, slots} = payload;
+    const start = Date.parse(day.start);
+    const total = Math.floor((Date.parse(day.end) - start) / HALF_HOUR_MS);
+    const byIndex = new Map();
+    for (const slot of slots) {
+        const index = Math.floor((Date.parse(slot.slot_start) - start) / HALF_HOUR_MS);
+        if (index >= 0 && index < total) byIndex.set(index, slot);
+    }
+    const runs = [];
+    let run = null;
+    for (let i = 0; i < total; i++) {
+        const slot = byIndex.get(i);
+        if (slot == null) {
+            run = null;
+            continue;
+        }
+        const words = askParts(slot).join(" · ");
+        const mode = rowMode(slot);
+        if (run && run.lastIndex === i - 1 && run.words === words && run.mode === mode) {
+            run.slots.push(slot);
+            run.lastIndex = i;
+        } else {
+            run = {kind: "plan", at: slot.slot_start, slots: [slot], words, mode, lastIndex: i};
+            runs.push(run);
+        }
+    }
+    for (const entry of runs) Object.assign(entry, runEnd(entry, byIndex, day));
+    return runs;
+}
+
+export function listEntries(payload, filter) {
+    const entries = [];
+    if (filter === "all" || filter === "plan") entries.push(...planRuns(payload));
+    if (filter === "all" || filter === "axle") {
+        entries.push(...payload.axle_events.map(axle => ({kind: "axle", at: axle.start, axle})));
+    }
+    if (filter === "all" || filter === "mode") {
+        entries.push(...modeEvents(payload).map(mode => ({kind: "mode", at: mode.at, mode})));
+    }
+    if (filter === "all" || filter === "export") {
+        entries.push(...exportWindows(payload).map(events =>
+            ({kind: "export", at: events.at(-1).at, events})));
+    }
+    for (const event of payload.events ?? []) {
+        // Export events are already grouped into window entries; mode changes come from
+        // modeEvents, and every other kind makes no entry.
+        if ((event.kind === "command" || event.kind === "notification")
+                && (filter === "all" || filter === event.kind)) {
+            entries.push({kind: event.kind, at: event.at, event});
+        }
+    }
+    return entries.sort(newestFirst);
+}
+
+// Evening first, then Afternoon, Morning and Night; empty parts are left out.
+export function dayPartList(payload, filter) {
+    const parts = DAY_PARTS.map(({key, title, range}) => ({key, title, range, entries: []}));
+    for (const entry of listEntries(payload, filter)) {
+        const hour = Number(entry.at.slice(11, 13));
+        parts[hour >= 17 ? 0 : hour >= 12 ? 1 : hour >= 6 ? 2 : 3].entries.push(entry);
+    }
+    return parts.filter(part => part.entries.length > 0);
+}
+
+// When the clocks go back the same wall-clock hour happens twice: show the offset on
+// the times that repeat, and only on those.
+function repeatedHourMarks(instants) {
+    const offsets = new Map();
+    for (const instant of instants) {
+        const label = clock(instant);
+        if (!offsets.has(label)) offsets.set(label, new Set());
+        offsets.get(label).add(instant.match(/[+-]\d\d:\d\d$/)?.[0] ?? "");
+    }
+    return instant => {
+        const seen = offsets.get(clock(instant));
+        return seen != null && seen.size > 1 ? ` (${instant.match(/[+-]\d\d:\d\d$/)?.[0] ?? ""})` : "";
+    };
+}
+
+function listInstants(payload) {
+    return [...payload.slots.map(slot => slot.slot_start),
+        ...planRuns(payload).filter(run => run.endClock !== T.dayEnd).map(run => run.endAt),
+        ...(payload.events ?? []).filter(event =>
+            event.kind === "mode_change" || Object.hasOwn(EVENT_TITLES, event.kind)).map(event => event.at),
+        ...payload.axle_events.map(axle => axle.start)];
 }
 
 export function socStrip(payload) {
@@ -253,104 +335,84 @@ function SocStrip({payload}) {
     </figure>`;
 }
 
-function Glance({payload, dates}) {
-    const notifications = eventsOf(payload, "notification").sort(newestFirst);
-    const cards = [...payload.axle_events.map(axle => ({at: axle.start, axle})),
-        ...modeEvents(payload).map(mode => ({at: mode.at, mode})),
-        ...exportWindows(payload).map(transitions => ({at: transitions.at(-1).at, transitions})),
-        ...eventsOf(payload, "command").filter(commandGlance).map(command => ({at: command.at, command}))];
-    if (notifications.length) cards.push({at: notifications[0].at, notifications});
-    cards.sort(newestFirst);
+function Side({payload}) {
     const unrecorded = payload.sources.readiness_slots === "ok"
         ? payload.slots.filter(slot => slot.ask === "charge_unrecorded").length : 0;
-    return html`<section class="activity-glance" aria-labelledby="activity-glance">
-        <h2 id="activity-glance">${T.glance}</h2>
-        <${Ribbon} payload=${payload}/>
-        <${SocStrip} payload=${payload}/>
+    return html`<section class="activity-side" aria-label=${T.side}>
         <ul class="activity-counts">${countItems(payload).map(([label, value, tone]) => html`
             <li key=${label}>${tone && html`<span class=${`activity-swatch ${tone}`}
                 aria-hidden="true"></span>`}${label}: <strong>${value}</strong></li>`)}
-            ${unrecorded > 0 && html`<li>
-                <span class="activity-swatch is-charge-unrecorded" aria-hidden="true"></span>
-                <strong>${unrecorded}</strong> ${unrecorded === 1 ? "half-hour" : "half-hours"} with
-                charge rate not recorded</li>`}
         </ul>
-        ${payload.slots.length + payload.axle_events.length + modeEvents(payload).length === 0
-            && !(payload.events ?? []).some(event => Object.hasOwn(EVENT_TITLES, event.kind))
-            && Object.values(payload.sources).includes("ok") && html`<p>${T.nothingRecorded}</p>`}
-        ${cards.length > 0 && html`<ul class="activity-cards">
-            ${cards.map(({at, axle, mode, transitions, command, notifications}, i) => {
-                if (mode) return html`<li key=${i} class="activity-card" data-kind="mode">
-                    <strong>${T.modeChange} · <time datetime=${at}>${modeChangeTime(mode)}</time></strong>
-                    <p>${modeChangeParts(mode).join(" · ")}</p>
-                </li>`;
-                if (transitions) {
-                    const {start, end} = transitions[0].window;
-                    return html`<li key=${i} class="activity-card" data-kind="export">
-                        <strong>Export window ${dateAndClock(start, payload.day.date, dates)}–${dateAndClock(end, payload.day.date, dates)}</strong>
-                        ${transitions.map(event => html`<p><time datetime=${event.at}>${clock(event.at)}</time> ${eventSummary(event)}</p>`)}
-                    </li>`;
-                }
-                if (command) return html`<li key=${i} class="activity-card" data-kind="command">
-                    <strong>${EVENT_TITLES.command} · <time datetime=${at}>${clock(at)}</time></strong>
-                    <p>${eventSummary(command)}</p>
-                </li>`;
-                if (notifications) return html`<li key=${i} class="activity-card" data-kind="notification">
-                    <strong>Notifications</strong>
-                    ${notifications.map(event => html`<p>${eventSummary(event)}, <time datetime=${event.at}>${clock(event.at)}</time></p>`)}
-                </li>`;
-                const [window, ...details] = axleParts(axle, payload.day.date, dates);
-                return html`<li key=${i} class="activity-card">
-                    <strong>${T.axle} · ${window}</strong>
-                    <p>${details.join(" · ")}</p>
-                </li>`;
-            })}</ul>`}
+        ${unrecorded > 0 && html`<p>
+            <span class="activity-swatch is-charge-unrecorded" aria-hidden="true"></span>
+            <strong>${unrecorded}</strong> ${unrecorded === 1 ? "half-hour" : "half-hours"} with
+            charge rate not recorded</p>`}
+        <${SocStrip} payload=${payload}/>
     </section>`;
 }
 
-function PlanAsk({slot}) {
-    const mode = rowMode(slot);
-    return html`<li class="activity-row" data-kind="plan">
-        <time datetime=${slot.slot_start}>${clock(slot.slot_start)}</time>
-        <div><strong>${T.askLabel}</strong>
-            <div>${askParts(slot).join(" · ")}</div>
-            <div>${modeWords(mode)}${mode === "observe"
-                ? ` · ${T.nothingWritten}` : null}</div>
-        </div>
+function PlanWords({slot, mode}) {
+    return html`<p class="activity-words"><span class=${`activity-swatch ${
+        tableWords(ASK_TONES, slot.ask)}`} aria-hidden="true"></span>${askParts(slot).join(" · ")} · ${
+        modeWords(mode)}${mode === "observe" ? ` · ${T.nothingWritten}` : null}</p>`;
+}
+
+function PlanEntry({run, open, onToggle, mark}) {
+    return html`<li class="activity-row activity-plan" data-kind="plan">
+        <p class="activity-entry-head">
+            <span><time datetime=${run.at}>${clock(run.at)}${mark(run.at)}</time>–<time
+                datetime=${run.endAt}>${run.endClock}${
+                    run.endClock === T.dayEnd ? "" : mark(run.endAt)}</time></span>
+            <strong class="activity-tag">${T.planned}</strong>
+            ${run.slots.length > 1 && html`<button class="activity-toggle" type="button"
+                aria-expanded=${open ? "true" : "false"} onClick=${onToggle}>
+                ${run.slots.length} ${T.halves}</button>`}
+        </p>
+        <${PlanWords} slot=${run.slots[0]} mode=${run.mode}/>
+        ${open && run.slots.length > 1 && html`<ul class="activity-halves">
+            ${run.slots.slice().reverse().map(slot => html`<li key=${slot.slot_start}>
+                <time datetime=${slot.slot_start}>${clock(slot.slot_start)}${mark(slot.slot_start)}</time>
+                <${PlanWords} slot=${slot} mode=${rowMode(slot)}/>
+            </li>`)}
+        </ul>`}
     </li>`;
 }
 
-function groupHours(payload, filter, dates) {
-    const rows = [];
-    if (filter === "all" || filter === "plan") {
-        rows.push(...payload.slots.map(slot => ({at: slot.slot_start, slot})));
+function Entry({entry, open, onToggle, dates, day, mark}) {
+    if (entry.kind === "plan") {
+        return html`<${PlanEntry} run=${entry} open=${open} onToggle=${onToggle} mark=${mark}/>`;
     }
-    if (filter === "all" || filter === "axle") {
-        rows.push(...payload.axle_events.map(axle => ({at: axle.start, axle})));
+    const head = html`<p class="activity-entry-head">
+        <time datetime=${entry.at}>${clock(entry.at)}${mark(entry.at)}</time>
+        <strong class="activity-tag is-recorded">${T.recorded}</strong>
+    </p>`;
+    if (entry.kind === "mode") {
+        return html`<li class="activity-row" data-kind="mode">${head}
+            <p class="activity-words">${[T.modeChange, ...modeChangeParts(entry.mode)]
+                .join(" · ")}${entry.mode.seen ? ` · ${modeChangeTime(entry.mode)}` : ""}</p>
+        </li>`;
     }
-    if (filter === "all" || filter === "mode") {
-        rows.push(...modeEvents(payload).map(mode => ({at: mode.at, mode})));
+    if (entry.kind === "export") {
+        const {start, end} = entry.events[0].window;
+        return html`<li class="activity-row" data-kind="export">${head}
+            <p class="activity-words">${T.exportWindow} ${dateAndClock(start, day, dates)}–${dateAndClock(end, day, dates)}</p>
+            <ul class="activity-steps">${entry.events.map(event => html`<li key=${event.at}>
+                <time datetime=${event.at}>${clock(event.at)}</time> ${eventSummary(event)}</li>`)}</ul>
+        </li>`;
     }
-    for (const event of payload.events ?? []) {
-        if (Object.hasOwn(EVENT_TITLES, event.kind) && (filter === "all" || filter === event.kind)) {
-            rows.push({at: event.at, event});
-        }
+    if (entry.kind === "axle") {
+        return html`<li class="activity-row" data-kind="axle">${head}
+            <p class="activity-words">${[T.axleEvent, ...axleParts(entry.axle, day, dates)].join(" · ")}</p>
+        </li>`;
     }
-    const hours = new Map();
-    for (const row of rows.sort(newestFirst)) {
-        // The offset is part of the key so the repeated autumn hour gets two groups.
-        const offset = row.at.match(/[+-]\d\d:\d\d$/)?.[0] ?? "";
-        const label = `${dateAndClock(row.at, payload.day.date, dates).slice(0, -2)}00`;
-        const key = `${label} ${offset}`;
-        if (!hours.has(key)) hours.set(key, {label, offset, rows: []});
-        hours.get(key).rows.push(row);
-    }
-    return [...hours.values()];
+    return html`<li class="activity-row" data-kind=${entry.kind}>${head}
+        <p class="activity-words">${[EVENT_TITLES[entry.kind], eventSummary(entry.event)]
+            .join(" · ")}</p>
+    </li>`;
 }
 
-function Spine({payload, open, filter, setFilter, dates}) {
-    const hours = groupHours(payload, filter, dates);
-    const {sources} = payload;
+function DayList({payload, filter, setFilter, dates, open, setOpen}) {
+    const {sources, day} = payload;
     const notices = [];
     if ((filter === "all" || filter === "plan") && sources.readiness_slots !== "ok") {
         notices.push(T.slots);
@@ -363,9 +425,14 @@ function Spine({payload, open, filter, setFilter, dates}) {
     const available = (filter === "all" || filter === "plan") && sources.readiness_slots === "ok"
         || (filter === "all" || filter === "axle") && sources.axle_events === "ok"
         || activityFilter && sources.activity === "ok";
-    return html`<section class=${`activity-spine${open ? " is-open" : ""}`}
-        id="activity-spine" aria-labelledby="activity-spine-heading">
-        <h2 id="activity-spine-heading">${T.spine}</h2>
+    const parts = dayPartList(payload, filter);
+    const mark = repeatedHourMarks(listInstants(payload));
+    const toggle = id => setOpen(previous => {
+        const next = new Set(previous);
+        next.has(id) ? next.delete(id) : next.add(id);
+        return next;
+    });
+    return html`<div class="activity-list">
         <p class="activity-note">${T.askNote}</p>
         <div class="activity-chips" role="group" aria-label=${T.filters}>
             ${Object.entries(T.chips).map(([key, label]) => html`<button key=${key} type="button"
@@ -373,35 +440,29 @@ function Spine({payload, open, filter, setFilter, dates}) {
                 onClick=${() => setFilter(key)}>${label}</button>`)}
         </div>
         ${notices.map(label => html`<p key=${label}>${label}: ${T.unavailable}</p>`)}
-        ${available && hours.length === 0 && html`<p>${T.nothingRecorded}</p>`}
-        ${hours.map(({label, offset, rows}) => html`<div key=${label + offset} class="activity-hour">
-            <h3>${label}${hours.some(hour => hour.label === label && hour.offset !== offset)
-                ? ` (${offset})` : null}</h3>
-            <ul>${rows.map(({at, slot, axle, mode, event}, i) => slot ? html`<${PlanAsk} key=${i} slot=${slot}/>`
-                : event ? html`<li key=${i} class="activity-row" data-kind=${event.kind}>
-                    <time datetime=${at}>${clock(at)}</time>
-                    <div><strong>${EVENT_TITLES[event.kind]}</strong><div>${eventSummary(event)}</div></div>
-                </li>`
-                : html`<li key=${i} class="activity-row" data-kind=${mode ? "mode" : "axle"}>
-                    <time datetime=${at}>${clock(at)}</time>
-                    <div><strong>${mode ? T.modeChange : T.axle}</strong>
-                        ${mode?.seen && html`<div>${modeChangeTime(mode)}</div>`}
-                        <div>${(mode ? modeChangeParts(mode)
-                            : axleParts(axle, payload.day.date, dates)).join(" · ")}</div></div>
-                </li>`)}</ul>
-        </div>`)}
-    </section>`;
+        ${available && parts.length === 0 && html`<p>${T.nothingRecorded}</p>`}
+        ${parts.map(({key, title, range, entries}) => html`<section key=${key} class="activity-part"
+            aria-labelledby=${`activity-part-${key}`}>
+            <h2 id=${`activity-part-${key}`}>${title} <span>${range}</span></h2>
+            <ul class="activity-entries">${entries.map((entry, i) => html`<${Entry} key=${i}
+                entry=${entry} open=${open.has(`plan/${entry.at}`)}
+                onToggle=${() => toggle(`plan/${entry.at}`)}
+                dates=${dates} day=${day.date} mark=${mark}/>`)}
+            </ul>
+        </section>`)}
+    </div>`;
 }
 
 export function Activity({dates}) {
     const [requested, setRequested] = useState({day: null});
     const [payload, setPayload] = useState(null);
     const [failed, setFailed] = useState(false);
-    const [open, setOpen] = useState(false);
     const [filter, setFilter] = useState("all");
+    const [open, setOpen] = useState(() => new Set());
     function requestDay(day) {
         setPayload(null);
         setFailed(false);
+        setOpen(new Set());
         setRequested({day});
     }
     useEffect(() => {
@@ -439,12 +500,9 @@ export function Activity({dates}) {
                     onClick=${() => requestDay(payload.day.newer)}>${T.newer}</button>
             </div>
             <div class="activity-layout">
-                <${Glance} payload=${payload} dates=${dates}/>
-                <button class="activity-toggle" type="button" aria-controls="activity-spine"
-                    aria-expanded=${open ? "true" : "false"} onClick=${() => setOpen(!open)}>
-                    ${open ? T.seeLess : T.seeMore}
-                </button>
-                <${Spine} payload=${payload} open=${open} filter=${filter} setFilter=${setFilter} dates=${dates}/>
+                <${Side} payload=${payload}/>
+                <${DayList} payload=${payload} filter=${filter} setFilter=${setFilter}
+                    dates=${dates} open=${open} setOpen=${setOpen}/>
             </div>`}
     </section>`;
 }

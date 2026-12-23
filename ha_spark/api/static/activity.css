@@ -1,6 +1,6 @@
-/* #858: Activity */
+/* #858: Activity. #1083: one list, newest first, under the day parts. */
 .activity h1 { margin: 0; }
-.activity-note, .activity-ribbon-figure figcaption {
+.activity-note {
     color: var(--muted);
     font-size: .875rem;
 }
@@ -12,34 +12,18 @@
     gap: .4rem;
     margin: .75rem 0;
 }
-.activity button:not(.activity-toggle) { margin: 0; }
-.activity-glance, .activity-spine {
+.activity button { margin: 0; }
+/* The counts and the SoC strip stay at the top; beside the list from 64rem. */
+.activity-side {
     min-width: 0;
+    margin: 0 0 1rem;
     padding: .85rem;
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: .5rem;
 }
-.activity-layout h2 { margin: 0 0 .5rem; font-size: 1.1rem; }
-.activity-ribbon-figure { margin: .5rem 0 .85rem; }
-.activity-ribbon { display: flex; gap: 1px; padding-top: .5rem; }
-.activity-ribbon > span {
-    position: relative;
-    flex: 1 1 0;
-    min-width: 0;
-    height: 1rem;
-    border-radius: 1px;
-    background: var(--ask-tone, var(--background));
-}
-.activity .is-charge { --ask-tone: var(--accent); }
-.activity .is-charge-unrecorded { --ask-tone: var(--rate-unrecorded); }
-.activity .is-export { --ask-tone: var(--export); }
-.activity .is-hold { --ask-tone: var(--hold); }
-.activity .is-none { --ask-tone: var(--muted); }
-.activity-ribbon > .is-unwritten {
-    background: color-mix(in srgb, var(--ask-tone, var(--background)) 30%, var(--surface));
-    box-shadow: inset 0 0 0 1px var(--ask-tone, var(--border));
-}
+.activity-counts, .activity-entries, .activity-halves, .activity-steps { list-style: none; padding: 0; }
+.activity-counts { display: grid; gap: .3rem; margin: 0; }
 .activity-swatch {
     display: inline-block;
     width: .65rem;
@@ -48,15 +32,17 @@
     border-radius: 2px;
     background: var(--ask-tone);
 }
-.activity-ribbon > .is-marked::before {
-    content: "";
-    position: absolute;
-    inset: -.5rem auto auto 50%;
-    translate: -50% 0;
-    width: .3rem;
-    height: .3rem;
-    border-radius: 50%;
-    background: var(--text);
+.activity .is-charge { --ask-tone: var(--accent); }
+.activity .is-charge-unrecorded { --ask-tone: var(--rate-unrecorded); }
+.activity .is-export { --ask-tone: var(--export); }
+.activity .is-hold { --ask-tone: var(--hold); }
+.activity .is-none { --ask-tone: var(--muted); }
+.activity-soc { margin: .85rem 0 0; }
+.activity-soc svg {
+    display: block;
+    width: 100%;
+    height: 4.5rem;
+    border-block: 1px solid var(--border);
 }
 .activity-axis {
     display: flex;
@@ -65,35 +51,83 @@
     font-size: .8rem;
     margin: .2rem 0 .35rem;
 }
-.activity-soc { margin: .85rem 0; }
-.activity-soc svg {
-    display: block;
-    width: 100%;
-    height: 4.5rem;
-    border-block: 1px solid var(--border);
-}
-.activity-counts, .activity-cards, .activity-hour ul { list-style: none; padding: 0; }
-.activity-counts { display: grid; gap: .3rem; margin: .75rem 0 0; }
-.activity-card { border-top: 1px solid var(--border-soft); padding-top: .6rem; }
-.activity-card p { margin: .25rem 0 .6rem; }
-.activity-toggle { margin: .65rem 0; }
-.activity-spine:not(.is-open) { display: none; }
+.activity-list { min-width: 0; }
 .activity-chips { display: flex; flex-wrap: wrap; gap: .35rem; margin: .6rem 0; }
 .activity-chips button { padding: .4rem .55rem; border: 1px solid var(--border); border-radius: 1rem; }
 .activity-chips button[aria-pressed="true"] { background: var(--accent); color: var(--surface); }
-.activity-hour h3 { margin: .75rem 0 .25rem; font-size: .95rem; }
-.activity-hour ul { margin: 0; }
+.activity-part { margin: 1.1rem 0 0; }
+.activity-part h2 {
+    margin: 0;
+    padding: .45rem 0;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: .75rem;
+    font: 600 1.05rem/1.3 var(--serif);
+    letter-spacing: -.01em;
+}
+.activity-part h2 span {
+    font: 400 .72rem/1.2 system-ui, sans-serif;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: .07em;
+    white-space: nowrap;
+}
 .activity-row {
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    gap: .6rem;
-    border-top: 1px solid var(--border-soft);
-    padding: .5rem 0;
-    font-size: .9rem;
+    grid-template-columns: minmax(0, 1fr);
+    gap: .3rem;
+    padding: .65rem 0;
+    border-bottom: 1px solid var(--border-soft);
+    font-size: .92rem;
 }
-.activity-row time, .activity-card time { color: var(--muted); font-variant-numeric: tabular-nums; }
+.activity-entry-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: .25rem .6rem;
+    margin: 0;
+    font-variant-numeric: tabular-nums;
+}
+.activity-entry-head time { color: var(--muted); }
+.activity-tag {
+    padding: .05rem .4rem;
+    border: 1px solid var(--border);
+    border-radius: .3rem;
+    font-size: .7rem;
+    font-weight: 600;
+    letter-spacing: .06em;
+    text-transform: uppercase;
+    color: var(--muted);
+}
+.activity-tag.is-recorded { color: var(--accent); border-color: var(--accent); }
+.activity-words { margin: 0; overflow-wrap: anywhere; }
+.activity-toggle { padding: .2rem .5rem; font-size: .8rem; }
+.activity-entries { margin: 0; }
+.activity-row > ul { margin: .35rem 0 0; }
+.activity-halves li {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: .5rem;
+    padding: .45rem 0;
+    border-top: 1px solid var(--border-soft);
+}
+.activity-steps li {
+    padding: .3rem 0;
+    color: var(--muted);
+    font-size: .875rem;
+}
+.activity-halves time, .activity-steps time {
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+}
 @media (width > 64rem) {
-    .activity-layout { display: grid; grid-template-columns: 1fr 1fr; align-items: start; gap: 1rem; }
-    .activity-spine:not(.is-open) { display: block; }
-    .activity-toggle { display: none; }
+    .activity-layout {
+        display: grid;
+        grid-template-columns: minmax(0, 20rem) minmax(0, 1fr);
+        gap: 1rem;
+        align-items: start;
+    }
+    .activity-side { margin: 0; }
 }

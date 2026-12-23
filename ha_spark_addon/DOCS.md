@@ -260,12 +260,16 @@ nor readiness. Data: [NESO Carbon Intensity API, CC BY 4.0](https://github.com/c
 
 ### Activity
 
-**Older** and **Newer** step by household day. **Day at a glance** shows the half-hour ribbon,
-[overnight and actual SoC](#today-so-far), counts and notable events. **Hour by hour** lists
-newest first with filters; on a phone choose **See more**.
+**Older** and **Newer** step by household day. The counts and the
+[overnight and actual SoC](#today-so-far) strip stay at the top, beside the list in a wide
+window. The list runs newest first under **Evening**, **Afternoon**, **Morning** and **Night**,
+with the filters always visible; each entry sits in the part of the day where it starts.
 
-**Asked for** is an intent at the half-hour start, not a device result. Replanning doesn't
-rewrite it. Observe rows are marked as not written. Compare with **What happened**: mode
+Neighbouring half-hours with the same ask are one **Planned** entry with a start and an end that
+opens to its half-hours; a changed current, mode, hold or export, or a missing half-hour, splits
+it. **Planned** is the plan's ask at the half-hour start, not a device result, and replanning
+doesn't rewrite it. In Observe a planned entry says ha-spark wrote nothing by itself; the
+owner's own edits still reach the inverter. **Recorded** entries are what happened: mode
 changes, native export windows and command results, and add-on notification types and times
 (not messages). Native mode changes show when the add-on saw them, not who asked. Half-hour
 asks, Axle events and other activity can be unavailable independently.
