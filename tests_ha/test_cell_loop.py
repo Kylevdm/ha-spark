@@ -156,6 +156,9 @@ async def bench(
     """Optimise, a charge window running at 30 A, a good cell and a clean record."""
     site.one.set_holding(SLOT1, DAY)
     monkeypatch.setattr(site.c.soc, "disagreement", lambda bank: False, raising=False)
+    # Only the test's own looks and polls run: the entry's timers would fire on a moved clock.
+    await site.c.async_stop_ticks()
+    monkeypatch.setattr(site.c.native, "async_poll", AsyncMock())
     made = Bench(site, freezer)
     made.cell(3.3, 3.29)
     await made.start()

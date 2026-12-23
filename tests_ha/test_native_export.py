@@ -17,6 +17,7 @@ from custom_components.ha_spark.commands import Command
 from custom_components.ha_spark.coordinator import SparkCoordinator
 from custom_components.ha_spark.transitions import Preconditions, TransitionRequest
 from tests_ha.fake_solis import FakeSolisDevice
+from tests_ha.guard_open import wait_guard_open
 from tests_ha.test_native_write import hass_config_dir, hass_storage  # noqa: F401
 from tests_ha.test_native_write import writer as current_writer
 
@@ -1479,6 +1480,7 @@ async def test_a_held_then_aborted_event_stays_refused_after_restart(
     await held_then_aborted(writer, native_transport, monkeypatch)
     entry = writer.entry
     assert await writer.hass.config_entries.async_reload(entry.entry_id)
+    await wait_guard_open(writer.hass, entry)
     await writer.hass.async_block_till_done()
     restored: SparkCoordinator = entry.runtime_data
     allow_export(restored, monkeypatch, native_transport)
@@ -1563,6 +1565,7 @@ async def test_an_event_held_at_its_start_never_arms_whatever_was_logged_before(
         assert transition_kinds(c)[-1] == ("aborted", "unverified")
     elif path == "restart":
         assert await c.hass.config_entries.async_reload(c.entry.entry_id)
+        await wait_guard_open(c.hass, c.entry)
         await c.hass.async_block_till_done()
         c = c.entry.runtime_data
         assert transition_kinds(c)[-1] == ("aborted", "unverified")
@@ -1650,6 +1653,7 @@ async def test_a_held_window_verified_by_a_restart_before_the_start_still_runs(
     await held_after_an_abort(writer, native_transport, monkeypatch)
     native_transport.set_holding(43143, [0, 0, 0, 0, 12, 1, 13, 0])
     assert await writer.hass.config_entries.async_reload(writer.entry.entry_id)
+    await wait_guard_open(writer.hass, writer.entry)
     await writer.hass.async_block_till_done()
     c: SparkCoordinator = writer.entry.runtime_data
     allow_export(c, monkeypatch, native_transport)
@@ -1678,6 +1682,7 @@ async def test_a_restart_pass_after_the_start_does_not_preserve_a_held_event(
     await held_after_an_abort(writer, native_transport, monkeypatch)
     native_transport.set_holding(43143, [0, 0, 0, 0, 12, 1, 13, 0])
     assert await writer.hass.config_entries.async_reload(writer.entry.entry_id)
+    await wait_guard_open(writer.hass, writer.entry)
     await writer.hass.async_block_till_done()
     c: SparkCoordinator = writer.entry.runtime_data
     allow_export(c, monkeypatch, native_transport)
@@ -1704,6 +1709,7 @@ async def test_a_restart_read_that_crosses_the_start_does_not_preserve_a_held_ev
     await held_after_an_abort(writer, native_transport, monkeypatch)
     native_transport.set_holding(43143, [0, 0, 0, 0, 12, 1, 13, 0])
     assert await writer.hass.config_entries.async_reload(writer.entry.entry_id)
+    await wait_guard_open(writer.hass, writer.entry)
     await writer.hass.async_block_till_done()
     c: SparkCoordinator = writer.entry.runtime_data
     allow_export(c, monkeypatch, native_transport)
