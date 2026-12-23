@@ -97,7 +97,11 @@ from ha_spark.energy.topology_record import (
 )
 from ha_spark.ha.rest import HomeAssistantRest
 from ha_spark.ha.statistics import statistics_during_period
-from ha_spark.ha.websocket import HomeAssistantWebSocket
+from ha_spark.ha.websocket import (
+    HomeAssistantAuthError,
+    HomeAssistantWebSocket,
+    _ws_failure,
+)
 from ha_spark.ollama import OllamaClient
 
 
@@ -169,8 +173,15 @@ async def check_ha_websocket(settings: Settings) -> CheckResult:
             settings.ha_websocket_url, settings.auth_token, timeout=settings.ha_timeout
         )
         return CheckResult("HA WS", Status.OK, f"auth ok (HA {version})")
+    except HomeAssistantAuthError as exc:
+        # Its text is our own words plus a checked short token.
+        return CheckResult("HA WS", Status.FAIL, f"{settings.ha_websocket_url}: {exc}")
     except Exception as exc:  # noqa: BLE001
-        return CheckResult("HA WS", Status.FAIL, f"{settings.ha_websocket_url}: {exc!r}")
+        # Our own words only: an exception's text can carry the server's close
+        # reason, so name the class and, for a close, its numeric code.
+        return CheckResult(
+            "HA WS", Status.FAIL, f"{settings.ha_websocket_url}: {_ws_failure(exc)}"
+        )
 
 
 async def check_ollama(settings: Settings) -> CheckResult:

@@ -57,6 +57,19 @@ def _safe_ha_version(value: object, *, secret: str) -> str:
     return "unknown"
 
 
+def _ws_failure(exc: BaseException) -> str:
+    """Describe a connection failure with our own words, never HA's close reason.
+
+    A ``ConnectionClosed`` carries the server's close reason in its text, so only
+    the exception class and the numeric close code are reported.
+    """
+    if isinstance(exc, websockets.ConnectionClosed):
+        close = exc.rcvd if exc.rcvd is not None else exc.sent
+        code = close.code if close is not None else None
+        return f"ConnectionClosed (code={code})"
+    return type(exc).__name__
+
+
 class HomeAssistantAuthError(RuntimeError):
     """Raised when the WebSocket auth handshake is rejected."""
 
@@ -134,7 +147,11 @@ class HomeAssistantWebSocket:
                 self._connected.clear()
                 delay = _BACKOFF_SCHEDULE[min(attempt, len(_BACKOFF_SCHEDULE) - 1)]
                 attempt += 1
-                log.warning("WebSocket disconnected (%s); reconnecting in %ss", exc, delay)
+                log.warning(
+                    "WebSocket disconnected (%s); reconnecting in %ss",
+                    _ws_failure(exc),
+                    delay,
+                )
                 await asyncio.sleep(delay)
 
     @staticmethod
@@ -174,8 +191,12 @@ class HomeAssistantWebSocket:
     async def _dispatch(self, data: dict[str, Any]) -> None:
         try:
             parsed = StateChangedEvent.model_validate(data)
-        except Exception:  # noqa: BLE001 - never let a bad payload kill the loop
-            log.exception("Failed to parse state_changed payload")
+        except Exception as exc:  # noqa: BLE001 - never let a bad payload kill the loop
+            # No traceback: a pydantic ValidationError echoes the payload's
+            # input values, which are Home Assistant's, not ours.
+            log.error(
+                "Failed to parse state_changed payload (%s)", type(exc).__name__
+            )
             return
         for listener in self._listeners:
             try:

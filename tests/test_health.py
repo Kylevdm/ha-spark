@@ -736,6 +736,53 @@ async def test_check_ha_websocket_unreachable_fails() -> None:
     # Nothing is listening on port 1 → probe errors → check reports FAIL.
     res = await check_ha_websocket(Settings(ha_url="http://127.0.0.1:1", ha_token="tok"))
     assert res.status is Status.FAIL
+    # The class name is ours; the probe's exception text is not shown.
+    assert "ConnectionRefusedError" in res.detail
+
+
+async def test_check_ha_websocket_auth_rejected_is_named() -> None:
+    async with serve(_auth_reject_handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        res = await check_ha_websocket(
+            Settings(ha_url=f"http://127.0.0.1:{port}", ha_token="tok")
+        )
+    assert res.status is Status.FAIL
+    assert res.detail.endswith(": auth rejected: auth_invalid")
+    # Home Assistant's own rejection text must not be echoed.
+    assert "bad token" not in res.detail
+
+
+async def test_check_ha_websocket_wrong_server_is_not_called_rejected_auth() -> None:
+    async def other_server(ws: ServerConnection) -> None:
+        await ws.send(json.dumps({"type": "Welcome, CANARY_TYPE"}))
+        await ws.wait_closed()
+
+    async with serve(other_server, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        res = await check_ha_websocket(
+            Settings(ha_url=f"http://127.0.0.1:{port}", ha_token="tok")
+        )
+    assert res.status is Status.FAIL
+    assert res.detail.endswith(": unexpected first message: unknown")
+
+
+async def test_check_ha_websocket_hides_the_close_reason() -> None:
+    canary = "CANARY_CLOSE_REASON"
+
+    async def close_handler(ws: ServerConnection) -> None:
+        await ws.send(json.dumps({"type": "auth_required"}))
+        await ws.recv()
+        await ws.close(1011, canary)
+
+    async with serve(close_handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        res = await check_ha_websocket(
+            Settings(ha_url=f"http://127.0.0.1:{port}", ha_token="tok")
+        )
+    assert res.status is Status.FAIL
+    # The numeric close code is kept so the failure is still specific.
+    assert "code=1011" in res.detail
+    assert canary not in res.detail
 
 
 # --- household clock and inverter clock (#161) ---
