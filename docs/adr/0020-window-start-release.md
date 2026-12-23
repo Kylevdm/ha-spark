@@ -75,10 +75,12 @@ On an integration-owned site a hold can also end by the **window-start release**
   occurrence a corroborated window doesn't start a new one. It never reads the add-on
   list, so the add-on still can't end a hold. Outside the window a backed hold behaves
   as ADR-0016 says.
-- Cell safety check ([#959](https://github.com/Kylevdm/ha-spark/issues/959),
-  [#997](https://github.com/Kylevdm/ha-spark/issues/997), not built): it is
-  meant to refuse turning the switch `On` while a cell limit applies. It must cover
-  this release's `On` too, so the hold then stays.
+- Cell safety check ([ADR-0019](0019-cell-safety-check.md)): its start check is asked
+  with the others before this release's `On`, so while a stop's 0 A isn't verified
+  the hold stays without spending the failure budget. With a verified 0 A the release
+  doesn't run either, because the plan's charge needs a resident current above zero;
+  and once an occurrence is marked released, the stop's cut to 0 A doesn't by itself
+  turn the switch Off, though discharge seen after it starts a hold again.
 
 ## Consequences
 

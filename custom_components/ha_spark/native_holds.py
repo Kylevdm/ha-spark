@@ -8,6 +8,9 @@ A hold handed over to a purchase window (#769) leaves its switch On only while
 that window is live (``native_handover``), and takes it back before any Slot 2
 change; a failed take-back retries every tick behind a repair and a notice.
 
+During a cell stop (#959) On waits for a verified 0 A; a move to Observe that can't
+have it leaves the switch Off.
+
 A needed charge always runs from the overnight window start (#1006, ADR-0020):
 inside a fresh resident Slot 1 window holding this epoch's verified positive-current
 plan, with no battery seen discharging, no EV or dispatch hold is wanted, so the
@@ -641,6 +644,9 @@ class NativeHolds:
             if not state.holds:
                 return True
             evidence = self.evidence.read(now)
+            # The owner asked again after a failed release; a retry always passes removal.
+            asked_again = (not removal and state.transition is not None
+                           and "release_holds" in state.transition.failing_actions)
             success = True
             for inverter in c.native.inverters.values():
                 records = [h for h in state.holds if h.device == hold_device(inverter)]
@@ -656,11 +662,13 @@ class NativeHolds:
                 ):
                     success = False
                     continue
-                success = await self._release(inverter, state, now, handover=True) and success
+                success = await self._release(inverter, state, now, handover=True,
+                                              asked_again=asked_again) and success
             return success
 
     async def _release(self, inverter: Inverter, expected: AuthorityState, now: datetime,
-                       *, handover: bool = False, window: datetime | None = None) -> bool:
+                       *, handover: bool = False, window: datetime | None = None,
+                       asked_again: bool = False) -> bool:
         c = self.coordinator
         state = c.authority.state
         if state is None:
@@ -671,8 +679,14 @@ class NativeHolds:
         guard = c.guard
         if guard is None:
             return False
+        to_observe = (handover and expected.transition is not None
+                      and expected.transition.target == "observe")
         backoff = self.backoff.get(inverter.id)
-        if backoff and backoff[0] >= RELEASE_BACKOFF_AFTER and now - backoff[1] < RELEASE_BACKOFF:
+        if (backoff and backoff[0] >= RELEASE_BACKOFF_AFTER and now - backoff[1] < RELEASE_BACKOFF
+                # Older failures must not hold up an owner who asks for Observe again (#1042),
+                # or a move to Observe that leaves the switch Off.
+                and not (to_observe
+                         and (asked_again or c.writes.start_refusal(inverter) is not None))):
             return False
         mismatch = False
         reason: Literal["switch_unreadable", "schedule_unverified"] | None = None
@@ -716,17 +730,32 @@ class NativeHolds:
                     return await self._replace(inverter, (), expected)
                 if before is None:
                     reason = "switch_unreadable"
+                elif c.writes.start_refusal(inverter) is not None:
+                    # A cell stop, and 0 A isn't verified: no On. Asked before the schedule
+                    # is read or anything is saved, and it isn't a failed release.
+                    if to_observe:
+                        return await self._leave_off(inverter, expected, now)
+                    return False
                 elif not await self._restoration(inverter, expected, handover=handover):
+                    if not handover and c.writes.fallback_reverifying(inverter, expected.epoch):
+                        # The cell stop made fallback verify its schedule again: just wait.
+                        return False
                     reason = "schedule_unverified"
                 if reason is None:
                     if not await self._replace(inverter, tuple(h.model_copy(update={
                             "pending_release": True}) for h in records), expected):
                         return False
+                    # The start check is asked last before the write, and a window
+                    # release is re-judged after it: a refused window release keeps
+                    # the hold without spending the failure budget.
                     def recheck() -> str | None:
-                        return self._refusal(inverter, expected, release=True) or window_refusal()
+                        return (self._refusal(inverter, expected, release=True)
+                                or c.writes.start_refusal(inverter) or window_refusal())
 
                     result = await async_write_power_locked(
                         c.native, inverter, "on", recheck=recheck)
+                    if result.outcome == "refused" and result.reason == "limits":
+                        return False  # the start check again, lost since: not a failed release
                     mismatch = result.mismatch
                     if (result.outcome == "refused" and result.reason == "window_closed"
                             or result.outcome == "unchanged" and window_refusal() is not None):
@@ -758,6 +787,27 @@ class NativeHolds:
                                          "A protection hold could not be released; "
                                          "restoration is not verified.")
         return False
+
+    async def _leave_off(self, inverter: Inverter, expected: AuthorityState,
+                         now: datetime) -> bool:
+        """A move to Observe during a cell stop: the hold ends, the switch stays Off.
+
+        Observe must not wait for a cut that failed, and no On may start the charge
+        again. Nothing turns the switch On by itself; the owner is told.
+        """
+        if not await self._replace(inverter, (), expected):
+            return False
+        self._drop_handover(inverter)
+        self.backoff.pop(inverter.id, None)
+        self._clear_notices(inverter)
+        # One notice for each move: it isn't a condition that persists.
+        self.notices.pop("left_off:" + inverter.id, None)
+        self._notice("left_off:" + inverter.id, now,
+                     f"Inverter {inverter.id} was left Off. The cell safety check stopped its "
+                     "charge and its charge current isn't confirmed at 0 A. ha-spark won't turn "
+                     f"it on, even if you ask, {self.coordinator.cells.until(inverter.bank_id)}. "
+                     "You can turn it on after that.")
+        return True
 
     async def _restoration(self, inverter: Inverter, expected: AuthorityState, *,
                            handover: bool = False) -> bool:

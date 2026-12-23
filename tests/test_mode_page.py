@@ -1,4 +1,5 @@
 """Ingress mode diagnostics, assets and mutation hardening."""
+import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -10,6 +11,7 @@ import respx
 from fastapi.testclient import TestClient
 from httpx import Response
 
+from ha_spark import cli
 from ha_spark.api.contract import AuthorityInputs
 from ha_spark.api.server import AppState, build_app
 from ha_spark.api.snapshot_v4 import Authority, Export
@@ -350,12 +352,76 @@ def test_mode_status_only_exposes_current_native_supervisions(
         assert data["supervisions"] == [
             {"inverter_id": f"inverter_{label}", "id": f"supervision_{label}",
              "event": {"direction": "export", "start": start.replace("+00:00", "Z"),
-                       "end": end.replace("+00:00", "Z")}, "ends_at": end}
+                       "end": end.replace("+00:00", "Z")}, "ends_at": end,
+             "provenance": None}
             for label in ("a", "c")
         ]
     else:
         assert data["mode"] == "authority_unknown"
         assert data["supervisions"] == []
+
+
+@pytest.mark.parametrize("provenance", ["manual", "automatic", None])
+def test_mode_status_carries_supervision_provenance(tmp_path, monkeypatch, provenance):
+    settings = settings_at(tmp_path)
+    state = AppState(settings, tmp_path / "options.json", executor=DaemonChannel(settings))
+    link = native_link(settings)
+    assert link.v4 is not None
+    monkeypatch.setattr("ha_spark.api.server._heartbeat_now", lambda: NOW)
+    authority = Authority.model_validate({
+        "mode": "optimise", "epoch": 7, "store_identity": "example_store", "transition": None,
+        "manual_session": None, "fallback": {"active": False, "causes": []},
+        "store_state": "ok",
+    })
+    start = NOW.isoformat()
+    end = (NOW + timedelta(hours=1)).isoformat()
+    supervision = {
+        "id": "supervision_a", "event": {"direction": "export", "start": start, "end": end},
+        "user_id": "private_user_canary", "epoch": 7, "ends_at": end,
+    }
+    if provenance is not None:
+        supervision["provenance"] = provenance
+    export = Export.model_validate({
+        "inverter_id": "inverter", "bound": None, "record": None, "stop_latch": None,
+        "transitions": [], "supervision": supervision,
+    })
+    state.integration_link = replace(
+        link, v4=replace(link.v4, authority=authority, export=(export,)),
+        received_at=NOW,
+    )
+    with TestClient(build_app(state, ingress_peer="testclient")) as client:
+        response = client.get("/api/mode")
+    assert response.status_code == 200
+    assert "private_user_canary" not in response.text and '"user_id"' not in response.text
+    assert response.json()["supervisions"] == [{
+        "inverter_id": "inverter", "id": "supervision_a",
+        "event": {"direction": "export", "start": start.replace("+00:00", "Z"),
+                  "end": end.replace("+00:00", "Z")},
+        "ends_at": end, "provenance": provenance,
+    }]
+
+
+@pytest.mark.parametrize("provenance", ["manual", "automatic", None])
+def test_mode_show_prints_supervision_provenance(
+    tmp_path, monkeypatch, capsys, provenance,
+):
+    settings = settings_at(tmp_path)
+    monkeypatch.setattr("ha_spark.cli.load_settings", lambda **kwargs: settings)
+    view = {"authority_owner": "integration", "mode": "optimise", "epoch": 7,
+            "supervisions": [{"inverter_id": "inverter", "id": "supervision_a",
+                              "event": {"direction": "export", "start": "start",
+                                        "end": "end"},
+                              "ends_at": "end", "provenance": provenance}]}
+
+    async def submit(settings, op, **kwargs):
+        assert op == "authority_status"
+        return Reply(authority=view)
+
+    monkeypatch.setattr("ha_spark.cli.submit_socket", submit)
+    assert cli.main(["mode", "show"]) == 0
+    output = json.loads(capsys.readouterr().out)
+    assert output["supervisions"][0]["provenance"] == provenance
+    assert "private_user" not in json.dumps(output)
 
 
 @pytest.mark.parametrize("headers,body,status", [

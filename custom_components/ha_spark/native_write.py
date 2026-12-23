@@ -5,6 +5,8 @@ Plan current limits, charge windows and guard ceilings share this boundary.
 The guard policy permits only current changes, never window activation.
 Resident state is evidence only after exact read-back, never a requested value.
 Export transactions live in NativeExportWrites and share these checks and locks.
+A cell stop (#959) enters as one question, ``cell_limited``: the clamp, the guard and
+the start check ask it, and ``async_cell_cut_locked`` is the only write it adds.
 """
 import asyncio
 import logging
@@ -14,7 +16,7 @@ from dataclasses import dataclass
 from datetime import datetime, time
 from enum import Enum
 from math import floor
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 from uuid import UUID
 
 from homeassistant.util import dt as dt_util
@@ -67,6 +69,10 @@ log = logging.getLogger(__name__)
 
 verify_sleep = asyncio.sleep
 _SEVERITY = ("applied", "unchanged", "deferred", "refused", "unverified", "failed")
+
+# One inverter's result of a cell stop's cut (#959 D5). ``permission_off``: grid charging was
+# read as not permitted, so there is nothing to cut. ``not_cut``: this mode makes no cut.
+CellCut = Literal["zero", "permission_off", "failed", "not_cut"]
 
 
 def current_word(current: float) -> int:
@@ -143,6 +149,61 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
         self.handovers: dict[str, native_handover.Handover] = {}
         self.reclaimed: dict[str, set[datetime]] = {}  # window ends never handed over again
         self.off_owed: set[str] = set()  # a failed take-back or contrary read: not live
+        # Does a cell stop last on this bank? The cell safety check connects it.
+        # It is asked inside the write path: it must not raise, wait or do I/O.
+        self.cell_stopped: Callable[[str], bool] = lambda bank_id: False
+        # Inverters whose verified 0 A a later read contradicted. ``written_a`` stays: the
+        # guard compares it with polls to see an owner's change made at the inverter.
+        self.zero_contradicted: set[str] = set()
+        # The epoch in which a cell stop forgot an inverter's verified fallback schedule.
+        self.fallback_forgotten: dict[str, int] = {}
+
+    def cell_limited(self, bank_id: str) -> bool:
+        """This bank may not charge now: the one question the guard and every write path ask.
+
+        A bank is limited while its cell stop lasts. The only exception lives here:
+        Temporary manual control started with protection off (#959 D5).
+        """
+        state = self.coordinator.authority.state
+        manual = state.manual_session if state is not None else None
+        if manual is not None and not manual.keep_protection:
+            return False
+        return self.cell_stopped(bank_id)
+
+    def current_read(self, inverter: Inverter, tenths: int) -> None:
+        """Every later read of the charge current, polled or not: above 0 A ends a 0 A proof.
+
+        Only the next verified write proves 0 A again, so a failed poll can't bring the
+        old proof back. The caller holds native.lock.
+        """
+        written = self.written_a.get(inverter.id)
+        if tenths > 0 and written is not None and current_word(written) == 0:
+            self.zero_contradicted.add(inverter.id)
+
+    def zero_current_verified(self, inverter: Inverter) -> bool:
+        """0 A written or found, read back on this connection, and not since read above 0."""
+        written = self.written_a.get(inverter.id)
+        return (written is not None and current_word(written) == 0
+                and self.written_connection.get(inverter.id)
+                == self.coordinator.native.transport(inverter).connection_epoch
+                and inverter.id not in self.zero_contradicted)
+
+    def start_refusal(self, inverter: Inverter) -> WriteReason | None:
+        """The start check: on a limited bank only a verified 0 A inverter may be started.
+
+        For writes that can start charging, last before the write: a switch On and a
+        change to a non-zero charge half. Never for a clear, an Off or a discharge edit.
+        """
+        if self.cell_limited(inverter.bank_id) and not self.zero_current_verified(inverter):
+            return "limits"
+        return None
+
+    def fallback_reverifying(self, inverter: Inverter, epoch: int) -> bool:
+        """A cell stop made fallback verify its schedule again, and it hasn't yet."""
+        state = self.coordinator.authority.state
+        return (state is not None and state.fallback.active
+                and self.fallback_forgotten.get(inverter.id) == epoch
+                and inverter.id not in self.verified_fallback)
 
     def positive_current_verified(self, inverter: Inverter, state: AuthorityState) -> bool:
         """A charge current above zero, read back on this connection, not since polled 0."""
@@ -331,7 +392,11 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
             CHARGE_CURRENT_REG, 30, device_id=inverter.gateway_unit_id)
         words = read.registers
         if (read.error is not None or len(words) != 30 or not valid_words(words)
-                or words[0] > MAX_CURRENT_TENTHS or connection_epoch != transport.connection_epoch):
+                or connection_epoch != transport.connection_epoch):
+            return None
+        # Before the checks below: a current beside a bad clock face still ends a 0 A proof.
+        self.current_read(inverter, words[0])
+        if words[0] > MAX_CURRENT_TENTHS:
             return None
         try:
             time(words[2], words[3])
@@ -671,6 +736,66 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
             return IntentResult(outcome="unverified")
         return result
 
+    def _cell_cut_mode(self, state: AuthorityState) -> bool:
+        """A cell stop cuts only in committed Optimise, fallback included (#959 D5).
+
+        ``WritePolicy.GUARD`` admits Protect and manual control too, so ask here.
+        """
+        return (state.committed_mode == "optimise" and state.manual_session is None
+                and (state.transition is None or state.transition.target == "optimise"))
+
+    async def async_cell_cut_locked(self, bank_id: str) -> dict[str, CellCut]:
+        """Bring each of a stopped bank's inverters to a verified 0 A; caller holds guard.lock.
+
+        Safe to call at every look: an inverter already at a verified 0 A is left alone.
+        One inverter's failure or exception never skips the next. No SoC is asked for,
+        because a cut only lowers, and nothing is saved or remembered here.
+        """
+        native = self.coordinator.native
+        results: dict[str, CellCut] = {}
+        mismatches: set[str] = set()
+        try:
+            async with native.lock:
+                inverters = [i for i in native.inverters.values() if i.bank_id == bank_id]
+                # The epoch comes with the mode it was read in: every later mode change
+                # bumps it, and the commit then refuses.
+                state = self.coordinator.authority.state
+                if state is None or not self._cell_cut_mode(state):
+                    return {inverter.id: "not_cut" for inverter in inverters}
+                for inverter in inverters:
+                    try:
+                        results[inverter.id] = await self._async_cell_cut_one(
+                            inverter, state.epoch, mismatches)
+                    except Exception:
+                        results[inverter.id] = "failed"
+        finally:
+            for inverter_id in mismatches:
+                try:
+                    await native.async_readback_mismatch(inverter_id)
+                except Exception:
+                    # Its probe was reset first, so the inverter stays read-only.
+                    log.warning("Re-probe after a cell cut failed")
+        return results
+
+    async def _async_cell_cut_one(self, inverter: Inverter, epoch: int,
+                                  mismatches: set[str]) -> CellCut:
+        if self.zero_current_verified(inverter):
+            return "zero"
+        # An unvalidated or caching gateway's permission word proves nothing.
+        if self.write_refusal(inverter, epoch, WritePolicy.GUARD) is not None:
+            return "failed"
+        # Read here first: the commit refuses alike for a permission that is off and one
+        # it can't read, and only the first of them means there is nothing to cut.
+        permission = await self.read_grid_charge_permission(
+            self.coordinator.native.transport(inverter), inverter)
+        if permission is None:
+            return "failed"
+        if not permission & GRID_CHARGE_PERMITTED_BIT:
+            return "permission_off"
+        await self.async_commit_current_locked(
+            inverter, 0, epoch, mismatches, policy=WritePolicy.GUARD, lower_only=True)
+        return "zero" if self.zero_current_verified(inverter) else "failed"
+
     async def async_current(self, request: ChargeCurrentLimit | ChargeWindow | ExportNone,
                             *, epoch: int) -> IntentResult:
         guard = self.coordinator.guard
@@ -752,10 +877,13 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
                  and banks[i.bank_id].connection_id == connection]
         planned: list[tuple[Inverter, float]] = []
         for device in (*peers, inverter):
+            # Every plan, fallback and owner current passes here, so a cell stop's 0 A is
+            # clamped here and nowhere else. The guard keeps its own allowance (#959 D5).
             clamped = clamp_intent(
                 DeviceIntent(device.id, device.bank_id,
                              guard.last_requested_a.get(device.id, 0)),
-                allowance_kw=guard.allowance_for(device.bank_id),
+                allowance_kw=(0 if self.cell_limited(device.bank_id)
+                              else guard.allowance_for(device.bank_id)),
                 last_requested_a=guard.last_requested_a,
                 topology=guard.topology, limits=guard.limits,
             )
@@ -804,13 +932,13 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
             return None
         return result.registers[0]
 
-    @staticmethod
-    async def read_charge_current(transport: Transport, inverter: Inverter) -> int | None:
+    async def read_charge_current(self, transport: Transport, inverter: Inverter) -> int | None:
         result = await transport.read_holding(
             CHARGE_CURRENT_REG, 1, device_id=inverter.gateway_unit_id)
         if result.error is not None or len(result.registers) != 1 or not valid_words(
                 result.registers):
             return None
+        self.current_read(inverter, result.registers[0])
         return result.registers[0]
 
     async def async_commit_current_locked(
@@ -878,6 +1006,7 @@ class NativeChargeBoundary(NativeDatedChargeWrites):
         outcome = verified.result.outcome
         if outcome in ("unchanged", "applied"):
             self.written_a[inverter.id] = current
+            self.zero_contradicted.discard(inverter.id)
             self.written_at[inverter.id] = dt_util.utcnow()
             self.written_connection[inverter.id] = transport.connection_epoch
             return IntentResult(outcome=outcome, written_a=current)

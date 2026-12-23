@@ -91,6 +91,14 @@ class NativeSlots:
         def boundary_refusal() -> WriteReason | None:
             return self.boundary.write_refusal(self.inverter, self.epoch, self.policy())
 
+        def slot2_refusal() -> WriteReason | None:
+            # Last before the write, after any take-back. Slot 1 needs no start check: a new
+            # face there follows a verified current, and an export clear keeps the resident one.
+            reason = boundary_refusal()
+            if reason is None and any(target[:4]) and target[:4] != resident[:4]:
+                reason = self.boundary.start_refusal(self.inverter)
+            return reason
+
         def gate() -> WriteReason | None:
             if self.soc_required and self.soc_untrusted():
                 return "untrusted_soc"
@@ -119,7 +127,7 @@ class NativeSlots:
             address=address, unit_id=self.inverter.gateway_unit_id,
             get_transport=lambda: self.boundary.coordinator.native.transport(self.inverter),
             resident=resident, target=target, read=read,
-            recheck=boundary_refusal if slot2 else gate, prepare=prepare if slot2 else None,
+            recheck=slot2_refusal if slot2 else gate, prepare=prepare if slot2 else None,
             mismatch=self.mismatch, sleep=native_write.verify_sleep, sustained=sustained,
         )
         outcome = verified.result.outcome

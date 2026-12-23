@@ -4,7 +4,9 @@ Status: Accepted (#769, owner decisions 2026-11-23). Implemented. Amends
 [ADR-0007](0007-protection-evidence-and-outage-boundary.md): the switch can be
 `On` while a dispatch hold stands. Amended by
 [ADR-0016](0016-corroborated-addon-dispatch-windows.md): a corroborated
-add-on window also counts as a live trusted dispatch.
+add-on window also counts as a live trusted dispatch. Amended by
+[ADR-0019](0019-cell-safety-check.md) (2026-12-23): during a cell stop the handover's
+On needs a verified 0 A, and the stop's cut doesn't wait for a failed take-back.
 
 ## Context
 
@@ -63,7 +65,8 @@ api_version 6; the add-on reads it only from a snapshot at version 6 or later th
   handover, and that window (to Slot 2's minute) is never handed over again. A
   failed take-back, or a direct read showing grid charging not permitted, is
   owed: the handover cannot be live again until an Off is verified. A plan's
-  zero charge current waits for a failed take-back; a supply-guard cut does not.
+  zero charge current waits for a failed take-back; a supply-guard cut or a cell
+  stop's cut does not.
 - **Failures fail towards the hold.** A failed arm writes no On. An On refused
   or with the switch unreadable drops the handover; any other failed On keeps it,
   so the hold verifies Off. A failed take-back is retried every tick, sends the

@@ -115,8 +115,13 @@ that the handover completes; acceptance is not confirmation that the hardware ch
 
 **Moving to Observe releases a hold even if the car is still charging**, and the battery can then
 feed the car. Stop the car charging first, unless you need Observe to stop an export. On an
-integration-owned site, if that release fails, later attempts wait until the car or dispatch has
-finished.
+integration-owned site, if that release fails, automatic retries wait until the car or dispatch has
+finished. To try once more without waiting, request Observe again.
+
+On an integration-owned site, a move from Optimise to Observe goes ahead even if the
+[fallback charging](#soc-integrity-and-fallback) schedule is missing, its write is refused, or its
+write fails during a [cell stop](#cell-safety-check). You get a notice with the reason. Check the inverter's own charging schedule then: ha-spark hasn't
+restored it.
 
 **Mode** shows the authority owner, mode, fallback, holds and their ends, planned export and any
 native supervision or manual session. **Details** shows the progress and failing steps of a mode
@@ -170,7 +175,8 @@ reason. On integration-owned sites with [pack telemetry](#pack-telemetry) mapped
 Home names the SoC source in use and lists each battery pack with its trust, SoC,
 current and cell voltages; an untrusted pack shows its reason and how old its
 last report is. Pack rows appear only while the integration link is connected,
-like the native SoC figure.
+like the native SoC figure. Each mapped bank also gets a line for its
+[cell safety check](#cell-safety-check).
 
 **Battery savings** shows this week (from Monday), this month and since the ledger began,
 with coverage and any estimated Axle earnings. Do not add the Free sessions figure to it.
@@ -486,6 +492,18 @@ add-on refuses it.
 Starting manual control cancels native export. Resuming Optimise needs a fresh verified plan
 or fallback; resuming Protect leaves charging edits in place.
 
+**Returning to Optimise.** ha-spark checks the conditions when the session ends. If they aren't
+met, the site goes to Protect, your charge settings stay as they are, and one notice says what is
+missing. It stays in Protect until you choose Optimise again.
+
+- If you took control in Protect and chose to return to Optimise, everything a direct change to
+  Optimise needs is checked, both when you choose it and when the session ends. One failed inverter
+  reading at that moment, or restarting Home Assistant across the end time, leaves you in Protect.
+- If you took control in Optimise, it needs only protection evidence, confirmed inverter limits and
+  a valid fallback charging schedule. If the add-on is stopped or SoC is untrusted, the site still
+  returns to Optimise, which starts fallback charging as usual. If you switched the inverter's grid
+  charging off during the session, switch it back on: Optimise can't charge from the grid without it.
+
 **Manual override of SoC trust.** Start with `keep_protection: false` and
 `override_soc_trust: true` to make your own charge current and window edits when SoC is
 untrusted. BMS, device, site and bank limits, the supply guard and read-back still apply.
@@ -540,13 +558,14 @@ with no mapped packs behave exactly as before.
 - **bms-flux preset** lists the bms-flux packs Home Assistant reports but ha-spark hasn't
   mapped. Select the packs that belong to each battery bank, review the suggested entities and
   enter each pack's full capacity. The preset needs bms-flux's reported SoC sensor to have
-  `force_update` on (bms-flux 0.1.3 or later): without it a resting pack's report time stops
+  `force_update` on (bms-flux 0.1.3 or later; the [cell safety check](#cell-safety-check) needs 0.1.5): without it a resting pack's report time stops
   advancing, the pack goes stale and the inverter leads, as before.
 - **Add or edit a pack manually** maps any BMS reader: an id, SoC (%), voltage (V) and current
   (A) entities, the current's sign convention, full capacity in Ah (over 0 and at most 2000),
   a per-pack SoC freshness limit (10 to 86400 seconds; the preset proposes 60) and, optionally,
   highest and lowest cell voltage entities, a link entity with its good value, and problem
-  entities. Without the cell voltages the cell checks planned for 0.52.0 can't run. An entity
+  entities. Map every pack's highest cell voltage to get the
+  [cell safety check](#cell-safety-check); the lowest is only for its gap summary. An entity
   mapped twice, or a pack in two banks, fails validation. At the bank level, an optional bus
   problem entity and finding entities can be mapped.
 - **Clear the mapping** removes every pack. Any change to the mapping restarts the packs'
@@ -576,6 +595,72 @@ mapped (its fix lists the packs to map in **Options → Pack telemetry**; it doe
 options flow), when the mapping is invalid or names a bank that no
 longer exists (cleared when it validates), and when a mapped problem entity reports a finding
 (held until a fresh `off`; it doesn't block pack trust) or is unavailable.
+
+#### Cell safety check
+
+On an integration-owned site, the integration watches the highest cell of every pack in a bank
+and stops the charge if one runs high. It backs up the battery's BMS and doesn't replace it. It has
+no setting: it runs for each bank whose packs **all** have a highest cell voltage mapped in
+[Pack telemetry](#pack-telemetry).
+
+**Before you update, install bms-flux 0.1.5 or later.** Older versions report bus problems that
+aren't real, and each of those near full would stop a charge. Any other source must report unchanged
+values too (`force_update`), and its bus problem entity must mean that readings are missing.
+
+**The first start with this check stops a charge that is running at that moment, once**, because
+there is no saved record yet. Update outside the cheap window. If you map the cell voltages
+later, the same happens then, so do that outside the cheap window too.
+
+While a charge window is running, any of these stops the charge at 0 A:
+
+- a cell above 3.65 V;
+- a pack whose highest cell was last at 3.45 V or more and that stops reporting, loses its link or
+  has a bus problem;
+- a pack with no cell reading for 2 minutes after a start, or for its freshness limit if that is
+  shorter;
+- a missing or damaged record of earlier stops, or one that takes over 10 seconds to load.
+
+The stop lasts until 5 minutes after the charge window ends, across restarts, and nothing resumes
+inside the window. The next plan or fallback then raises the current as usual. To end a stop early,
+remove the bank's cell voltages from the mapping. That also ends the check for that bank until you
+map them again.
+
+| Mode | During a stop |
+|---|---|
+| Optimise, fallback included | ha-spark cuts the charge to 0 A and retries every 5 seconds until that is confirmed |
+| Protect, Observe, Temporary manual control | ha-spark makes no cut. You get a notice, and a repair if the inverter stays above 0 A for 2 minutes |
+
+Your own edits are limited too. A charge current you set is written as 0 A, a new charge time is
+refused until 0 A is confirmed, and in Observe the power switch can't be turned on. A stop never
+blocks turning something off. In Temporary manual control started with protection off, none of these limits
+apply, to automations either.
+
+If you choose Observe while a hold has the inverter switched off and 0 A isn't confirmed, the
+inverter stays off. A notice says when you can turn it on; ha-spark won't.
+
+**What you see:**
+
+- **Notices:** at once for a stop. After a charge in which the gap between a pack's highest and
+  lowest cell was above 50 mV for a minute near full, one summary when the window ends. If an
+  inverter is left at 0 A in a mode where nothing raises it, a notice says so.
+- **Repairs:** when an inverter isn't at 0 A 2 minutes into a stop, when a stop can't be saved, and
+  when a cell stays high although ha-spark isn't charging.
+- **Home and Plan:** a sentence for each mapped bank. Both show nothing while the integration is out of
+  touch, so that an old stop never looks current. This needs API version 10 in both halves.
+- **Cell safety check sensor:** one diagnostic sensor for each bank on a site with a native inverter.
+  Its attributes give the reason, the pack, the end of the stop and the last gap summary.
+
+| Sensor state | Meaning |
+|---|---|
+| Watching | No stop |
+| Stopping | A stop, and 0 A isn't confirmed yet |
+| Stopped | A stop, with every inverter confirmed at 0 A or its grid charging off |
+| Not cut | A stop in a mode where ha-spark makes no cut |
+| No check | The cell voltages aren't mapped, the mapping isn't valid or the packs can't be used right now |
+
+The check looks every 5 seconds, but a cut waits for a write that is already running. Nothing is
+checked while Home Assistant is down. [ADR-0019](../docs/adr/0019-cell-safety-check.md) lists the
+risks that remain.
 
 #### Native protection evidence
 
@@ -635,11 +720,10 @@ fallback or manual control.
    and choose **Arm supervised export**. Native device export bounds use those ratings, verified
    against device identity and the gateway ownership claim. The sum on each connection must fit
    the site export limit. An enabled inverter export limit doesn't count; ha-spark never writes it.
-2. Keep **End supervision** ready. To abort, turn **Export during events** off if it is on, select
-   **End supervision** and confirm, then check the battery stops exporting. Supervision also ends
-   at the event's end, on loss of the bound, when leaving Optimise or when entering fallback or
-   manual control. A planner `none` clears the inverter's export window but keeps your manual
-   supervision until the event ends or you end it.
+2. Keep **End supervision** ready. To abort, select **End supervision** and confirm, then check the
+   battery stops exporting. Supervision also ends at the event's end, on loss of the bound, when
+   leaving Optimise or when entering fallback or manual control. A planner `none` clears the
+   inverter's export window but keeps your manual supervision until the event ends or you end it.
    An untrusted event read preserves only a live verified export. After restart the export
    must be re-verified, not replayed. Slot 1 arming waits until the clock-only window would
    next fire inside the dated event.
@@ -658,16 +742,18 @@ The same event is refused as `tripped` until the window ends, even after a resta
 new supervision. A trip notice is **not** confirmation of cleanup. Every discharge-window clear
 needs exact read-back and five further matching zero reads a second apart. Failed clears are
 retried outside Observe; verify cleanup before walking away. **Export bound**, **Export
-supervision** and **Export record** show the rating, event and cleanup status. **Stop pending**
-means cleanup is still owed.
+supervision** and **Export record** show the rating, event, cleanup status and how the
+supervision was made. **Stop pending** means cleanup is still owed.
 
 #### Export during events
 
 This site-wide opt-in is off by default. It grants the same supervision as the manual procedure
 for each export flexibility event. The [supervision checks](#native-supervised-export) still apply.
 Nobody needs to be present for an export it supervises. Stay with any export that you or another
-administrator armed by hand, even while the opt-in is on. ha-spark doesn't show which kind a
-supervision is ([#1040](https://github.com/Kylevdm/ha-spark/issues/1040)), so stay if you can't tell.
+administrator armed by hand, even while the opt-in is on. The Mode screen's **Active
+supervisions** says whether each supervision is automatic or made by hand, the **Export
+supervision** sensor has the same as an attribute, and `ha-spark mode show` lists it. If
+ha-spark can't tell how a supervision was made, stay with it as if made by hand.
 
 **Risk: an export can repeat every day.** The export window in the inverter has a time but no date.
 ha-spark can set it up to a day before the event and clears it afterwards. If Home Assistant or the
@@ -681,11 +767,16 @@ clear fails, the window can still run and repeat without it.
 **If Home Assistant, the integration or the add-on stopped or restarted while a window was set**,
 check **Export record**. Its `window_start` attribute says which window it is about. Only **cleared**,
 with `cleanup_verified` true, means that window is gone. **Preserved** only means that the window
-matched when last checked. Home Assistant raises no repair for a window that isn't cleared
-([#1033](https://github.com/Kylevdm/ha-spark/issues/1033)), so check it yourself.
+matched when last checked.
+
+While a window should be gone but isn't confirmed clear, Home Assistant shows the repair **Export
+window not cleared**, with the inverter and the window's times. It also shows in Observe and while
+the inverter can't be reached. It closes once ha-spark has confirmed that the window is zero.
+In Observe ha-spark doesn't check, so the repair stays until you choose Protect or Optimise, even if
+you cleared the window yourself. While Home Assistant is down nothing can warn you.
 
 - **Until the event ends**, ha-spark can keep the window or set it again, even if you clear it at
-  the inverter. To stop the export, turn the opt-in off, then use **End supervision**.
+  the inverter. To stop the export, use **End supervision**.
 - **After the event ends**, ha-spark clears the window, but only outside Observe and once it can
   reach the inverter. A re-added integration doesn't know about the old window.
 - **If it still isn't cleared, you can't tell, or Home Assistant is down**, clear the timed
@@ -701,9 +792,15 @@ To turn it on:
    and must still be an administrator when it runs.
 
 Turn it off before changing ratings. Turning it off keeps the ratings, prevents new automatic
-supervisions and leaves a live export running until you use **End supervision**. Turn it off first,
-or the next plan can supervise the same event again
-([#1034](https://github.com/Kylevdm/ha-spark/issues/1034)).
+supervisions and leaves a live export running until you use **End supervision**.
+
+**End supervision** stops the export for that event, and you can leave the opt-in on. ha-spark
+doesn't supervise that event automatically again, even after a restart, but still supervises
+other events. If the event's times change, it counts as a new event, so automatic supervision
+can take it up again after you ended it. To export in the event after all, supervise it by
+hand and stay with it. That doesn't work if ha-spark ever sent **Axle export held: write not
+verified** for the event: it then refuses every pass.
+
 Refusals are retried on later plans until the event ends, with one notice per reason per event.
 Automatic acceptances and refusals appear in the export log. A moved or cancelled event needs
 zero-confirmed cleanup before the next is armed. A planner `none` ends automatic supervision for
@@ -852,8 +949,9 @@ current and site budget. Match the add-on battery capacity, minimum SoC and targ
 ### Balancing charge
 
 `balancing_charge_enabled` is off by default on all sites. Owners can opt in without a restart.
-ha-spark has no high-cell-voltage cut-off yet (#959). Rely on the battery's BMS and other
-installed protection.
+On an integration-owned site, map every pack's highest cell voltage first, so that the
+[cell safety check](#cell-safety-check) can stop the charge if a cell runs high. Without it, only
+the battery's BMS and other installed protection do that.
 
 The charge comes due at the start of an overnight window if at least 7 days have passed since
 the last recorded full. With no full on record, the clock starts when the daemon first runs with
@@ -896,7 +994,8 @@ uses Slot 1, not a dated Slot 2 window, and does not hand over a hold.
 - **Integration-owned:** Pack telemetry needs API version 9 or later and each pack's highest
   cell voltage mapped. The same packs must qualify for 10 minutes with no gap over 90 seconds
   between checks. Every pack must be trusted, each pack's highest cell must be at or above 3.50 V,
-  and each bank's net current must be charging at no more than 0.05 C. This can record a full
+  and each bank's net current must be charging at no more than 0.05 C. From API version 10
+  nothing counts during a [cell stop](#cell-safety-check). This can record a full
   outside the balancing window and with the setting off. During the overnight window the plan
   must request positive current. Each pack's report time comes from its SoC entity's last
   report. The age limit is 90 seconds, or the configured SoC report age limit if shorter.
@@ -1401,8 +1500,10 @@ from the integration's [Notify target](#native-notify-target).
 Expect one notice for event acceptance, verified start, verified cleanup or abort.
 Native notices can include transitions while the add-on was down. Arming alone sends none. A
 clock hold is retried until the event ends. **Axle export held: write not verified** is retried until
-the event starts, and an abort after that notice blocks the event on that inverter for good. **After
-any other abort, a later plan or supervision can still arm the event.** An abort notice or a missed
+the event starts. An event that starts while still held is always aborted. An abort after that notice
+blocks the event on that inverter for good, even if you supervise it again. You get one abort notice
+per event, so if one was already sent, none follows the held notice. **After any other abort, a later
+plan or supervision can still arm the event.** An abort notice or a missed
 start doesn't mean the export is over: end supervision and check the window. A trip reports
 **site export over limit**, not verified cleanup, and sets the
 [stop latch](#native-supervised-export). A notice is never proof of successful hardware writes.
@@ -1582,7 +1683,7 @@ verified, and 2 on a non-Solis legacy install.
 ### Integration and ingress connections
 
 The companion integration uses Supervisor discovery and a per-boot credential on internal port
-8099, not the owner's read API. Do not publish it. The two halves support API versions 1 through 9;
+8099, not the owner's read API. Do not publish it. The two halves support API versions 1 through 10;
 newer features need the versions stated with their setup steps. If a repair reports version
 skew, update the mismatched half and restart it. A compatible heartbeat clears the repair.
 The add-on reports the link unreachable after 90 seconds without a snapshot; this is separate

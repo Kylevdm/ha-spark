@@ -24,9 +24,11 @@ from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
-from . import flexibility_events, native_handover, wire
+from . import flexibility_events, native_handover, notify_target, wire
 from .authority import AuthorityStore
 from .authority_control import AuthorityControl
+from .authority_store import EventIdentity
+from .cell_loop import CellSafety
 from .channel import Outcome, PollResult, async_poll
 from .command_dispatch import CommandConsumer, CommandDispatch
 from .const import DOMAIN
@@ -43,7 +45,7 @@ from .ownership import OwnershipStore
 from .pack_health import PackHealth
 from .pack_trust import PackView
 from .topology import Topology, validate_topology
-from .transitions import Preconditions
+from .transitions import Preconditions, TransitionDecision, return_refused_message
 from .wire import Summary, build_snapshot
 
 if TYPE_CHECKING:
@@ -83,6 +85,9 @@ class SparkCoordinator(CommandDispatch, ExportSupervisor, DataUpdateCoordinator[
         self.entry = entry
         # Transition ids offered in the last snapshot built; only these may be acked.
         self.emitted_transitions: frozenset[str] = frozenset()
+        # Events whose supervision the owner ended this session (#1034); the durable
+        # mark is in the export log, and this one also covers a save that failed.
+        self.owner_ended_events: set[EventIdentity] = set()
         self.authority = AuthorityStore(hass, entry.entry_id, self.async_update_listeners)
         self.control = AuthorityControl(entry, self.authority)
         self.ownership = OwnershipStore(
@@ -112,7 +117,8 @@ class SparkCoordinator(CommandDispatch, ExportSupervisor, DataUpdateCoordinator[
             devices_validated=self._devices_validated(),
             evidence_configured=self.holds.evidence.configured,
             limits_confirmed=self._limits_confirmed(),
-            fallback_valid=self.fallback.valid(dt_util.utcnow()),
+            fallback_valid=self.fallback.valid(),
+            grid_charge_permitted=self.fallback.grid_charge_permitted(dt_util.utcnow()),
             live_session=(self.connected
                           and self.control.permits_non_protection(dt_util.utcnow())),
             soc_trusted=self.soc.all_trusted, soc_recovered=self.soc.recovered,
@@ -120,12 +126,15 @@ class SparkCoordinator(CommandDispatch, ExportSupervisor, DataUpdateCoordinator[
         self.solcast: SolcastCoordinator | None = None
         self.guard: SupplyGuardLoop | None = None
         self.writes = NativeChargeBoundary(self)
+        self.cells = CellSafety(self)
         self.tripwire = ExportTripwire(self)
         self.holds = NativeHolds(self)
         self.fallback = NativeFallback(self)
         self.native.held_remapped = self.holds.remapped
+        self.native.current_polled = self.writes.current_read
         self.control.writer = NativeTransitionWriter(self)
         self.control.manual_resumed = self.writes.async_reverify_windows
+        self.control.return_notice = self._return_notice
         self.control.write_barrier = self.writes.async_barrier
         self.release_version = release_version
         self.api_version = max(wire.SUPPORTED_API_VERSIONS)
@@ -155,6 +164,16 @@ class SparkCoordinator(CommandDispatch, ExportSupervisor, DataUpdateCoordinator[
     def running(self) -> bool:
         """False from the moment unload or shutdown begins; write paths fence on it."""
         return self._running
+
+    def _return_notice(self, decision: TransitionDecision) -> None:
+        """Say why a manual session ended in Protect; withdraw that once Optimise is entered."""
+        notice = "ha_spark_return_to_optimise"
+        if decision.reasons:
+            notify_target.async_notice(
+                self.hass, self.entry, notification_id=notice, title="ha-spark is in Protect",
+                message=return_refused_message(decision.reasons))
+        elif decision.state is not None and decision.state.committed_mode == "optimise":
+            notify_target.async_dismiss(self.hass, notice)
 
     def _devices_validated(self) -> bool:
         """Every inverter of the current topology, matched against current probe evidence."""
@@ -364,6 +383,32 @@ class SparkCoordinator(CommandDispatch, ExportSupervisor, DataUpdateCoordinator[
             }
         return block
 
+    def _cell_safety_snapshot(self) -> dict[str, object]:
+        """The v10 cell safety block (#996 D8): fixed codes, times and checked numbers.
+
+        One entry for every bank in the pack mapping and every bank with a stop, so a
+        stop whose mapping is gone is still told. An invalid mapping names no banks, so
+        every bank says why it has no check. Only banks in the topology are sent: the
+        add-on refuses the whole block for one it doesn't know. An empty block (no bank)
+        is omitted by the caller; a failure here drops the block, never the heartbeat.
+        """
+        topology = validate_topology(self.entry.options.get("topology"))
+        known = {b.id for b in topology.banks} if isinstance(topology, Topology) else set()
+        mapping = self.packs.mapping
+        mapped = {b.bank_id for b in mapping.banks} if mapping is not None else known
+        block: dict[str, object] = {}
+        for bank_id in sorted((mapped | set(self.cells.stops)) & known):
+            status = self.cells.status(bank_id)
+            block[bank_id] = {
+                "state": status.state,
+                "reason": status.reason,
+                "since": status.since.isoformat() if status.since is not None else None,
+                "end": status.end.isoformat() if status.end is not None else None,
+                "pack_id": status.pack_id,
+                "cell_v": status.volts,
+            }
+        return block
+
     def _ownership_snapshot(self, snapshot: dict[str, object]) -> None:
         """Project local validation without granting hardware permission."""
         version = snapshot["api_version"]
@@ -443,6 +488,12 @@ class SparkCoordinator(CommandDispatch, ExportSupervisor, DataUpdateCoordinator[
                     snapshot["pack_telemetry"] = pack_telemetry
             except Exception:  # noqa: BLE001 - a display block never blocks the heartbeat
                 snapshot.pop("pack_telemetry", None)
+        if version >= 10:
+            try:
+                if cell_safety := self._cell_safety_snapshot():
+                    snapshot["cell_safety"] = cell_safety
+            except Exception:  # noqa: BLE001 - a display block never blocks the heartbeat
+                snapshot.pop("cell_safety", None)
         try:
             options = flexibility_events.stored(
                 self.entry.options.get(flexibility_events.OPTION_KEY))
@@ -453,7 +504,19 @@ class SparkCoordinator(CommandDispatch, ExportSupervisor, DataUpdateCoordinator[
             snapshot.pop("flexibility_events", None)
         if isinstance(topology, Topology):
             try:
-                snapshot["export"] = self._export_snapshot(state, topology)
+                entries = self._export_snapshot(state, topology)
+                snapshot["export"] = entries
+                if version >= 10:
+                    # #1040: the supervision's provenance, matched by its id. Below v10
+                    # it stays absent; an older add-on refuses unknown fields there.
+                    provenance = {str(row.id): row.provenance
+                                  for row in state.export_supervisions}
+                    for entry in entries:
+                        supervision = entry.get("supervision")
+                        if isinstance(supervision, dict):
+                            row_id = supervision.get("id")
+                            if isinstance(row_id, str) and row_id in provenance:
+                                supervision["provenance"] = provenance[row_id]
             except Exception:  # noqa: BLE001 - a bad export view never blocks the heartbeat
                 self.emitted_transitions = frozenset()
                 snapshot.pop("export", None)

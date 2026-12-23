@@ -64,6 +64,13 @@
         "trust": "recovering"
       }
     },
+    "cell_safety": {
+      "bank": {
+        "state": "watching",
+        "sentence": "Watching the battery cells.",
+        "warn": false
+      }
+    },
     "topology_source": "native",
     "topology_revision": 1,
     "topology_reason": null,

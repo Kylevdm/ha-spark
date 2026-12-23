@@ -572,5 +572,6 @@
       }
     ],
     "soc": []
-  }
+  },
+  "cell_safety": null
 }

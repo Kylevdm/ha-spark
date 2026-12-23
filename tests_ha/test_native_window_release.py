@@ -16,6 +16,7 @@ from custom_components.ha_spark.authority_store import (
     ManualSession,
     Transition,
 )
+from custom_components.ha_spark.cell_safety import Stop, Trigger
 from custom_components.ha_spark.coordinator import SparkCoordinator
 from custom_components.ha_spark.native_evidence import EvidenceRead
 from custom_components.ha_spark.native_hold import DispatchWindow, hold_device
@@ -809,3 +810,124 @@ async def test_a_latched_occurrence_outlives_a_changed_window(
         WINDOW_AT + timedelta(hours=7), state.epoch, state.store_id, True)
     await at(c, freezer, WINDOW_AT)
     assert switch_writes(native_transport) == [] and causes(c) == {"ev"}
+
+
+# --- the cell safety check under the window release (#959, ADR-0019) ----------
+
+
+STOP_END = datetime(2026, 12, 21, 5, 35, tzinfo=UTC)  # 5 minutes after the window
+
+
+async def cell_stop(c: SparkCoordinator) -> str:
+    """A real stop in the check's own record, as the loop records one; its bank id.
+
+    The loop's own looks are closed first, as an unload does: their timer fires
+    on the frozen clock's moves and would race this test's own ticks and cuts.
+    The check's own question and its cut stay real.
+    """
+    await c.cells.async_stop()
+    inverter = c.native.inverters["inv1"]
+    c.cells.stops[inverter.bank_id] = Stop(
+        Trigger("cell_high", datetime.now(UTC), "pack_a", 3.7), STOP_END, True)
+    return inverter.bank_id
+
+
+@pytest.mark.parametrize("cause", ["ev", "dispatch"])
+async def test_a_cell_stop_before_the_window_keeps_the_hold_for_the_cut(
+    writer: SparkCoordinator, native_transport: FakeSolisDevice,
+    monkeypatch: pytest.MonkeyPatch, freezer: FrozenDateTimeFactory, cause: str,
+) -> None:
+    """No window On while the stop's 0 A isn't verified; nothing is spent or marked."""
+    c = writer
+    await night(c, monkeypatch, native_transport, freezer, cause=cause)
+    # 23:10: a cell runs high and the loop's cut hasn't verified its 0 A yet.
+    freezer.move_to(datetime(2026, 12, 20, 23, 10, tzinfo=UTC))
+    bank = await cell_stop(c)
+    inverter = c.native.inverters["inv1"]
+    assert bank == inverter.bank_id and c.writes.start_refusal(inverter) == "limits"
+    await at(c, freezer, WINDOW_AT, cause)
+    assert switch_writes(native_transport) == []
+    assert native_transport.holding[43007] == OFF and causes(c) == {cause}
+    state = c.authority.state
+    assert state is not None
+    # Asked before the schedule is read or anything is saved: no mark of it anywhere.
+    assert all(h.release_refused_since is None and h.release_refused_reason is None
+               and not h.pending_release for h in state.holds)
+    assert "inv1" not in c.holds.backoff
+    reads = [t.address for t in native_transport.traffic if t.op == "read"]
+    assert 43141 not in reads[reads.index(43007):]
+
+
+async def test_a_cell_stop_at_a_verified_zero_never_runs_the_window_release(
+    writer: SparkCoordinator, native_transport: FakeSolisDevice,
+    monkeypatch: pytest.MonkeyPatch, freezer: FrozenDateTimeFactory,
+) -> None:
+    """ADR-0020 needs a resident current above zero, so a verified stop bars the release."""
+    c = writer
+    await night(c, monkeypatch, native_transport, freezer)
+    freezer.move_to(datetime(2026, 12, 20, 23, 10, tzinfo=UTC))
+    bank = await cell_stop(c)
+    assert c.guard is not None
+    async with c.guard.lock:
+        assert await c.writes.async_cell_cut_locked(bank) == {"inv1": "zero"}
+    inverter = c.native.inverters["inv1"]
+    assert c.writes.zero_current_verified(inverter)
+    assert native_transport.holding[43141] == 0
+    native_transport.traffic.clear()
+    await at(c, freezer, WINDOW_AT)
+    state = c.authority.state
+    assert state is not None and not c.holds._plan_charge(inverter, state, WINDOW_AT)
+    assert switch_writes(native_transport) == [] and causes(c) == {"ev"}
+    assert native_transport.holding[43007] == OFF
+    assert "inv1" not in c.holds.window_released
+
+
+async def test_a_stop_first_seen_at_the_on_write_leaves_no_pending_mark(
+    writer: SparkCoordinator, native_transport: FakeSolisDevice,
+    monkeypatch: pytest.MonkeyPatch, freezer: FrozenDateTimeFactory,
+) -> None:
+    """The limits refusal after the save: the earlier pending_release is restored."""
+    c = writer
+    await night(c, monkeypatch, native_transport, freezer)
+    original = c.writes.async_restoration_held
+
+    async def restoration(inverter: Any, *, epoch: int, handover: bool = False) -> bool:
+        ok = await original(inverter, epoch=epoch, handover=handover)
+        await cell_stop(c)  # a cell runs high between the schedule read and the On
+        return ok
+
+    monkeypatch.setattr(c.writes, "async_restoration_held", restoration)
+    await at(c, freezer, WINDOW_AT)
+    assert switch_writes(native_transport) == []
+    assert native_transport.holding[43007] == OFF and causes(c) == {"ev"}
+    state = c.authority.state
+    assert state is not None
+    assert all(h.release_refused_since is None and h.release_refused_reason is None
+               and not h.pending_release for h in state.holds)
+    assert "inv1" not in c.holds.backoff
+
+
+@pytest.mark.parametrize("cause", ["ev", "dispatch"])
+async def test_a_cell_stop_after_the_release_keeps_the_switch_on_until_discharge(
+    writer: SparkCoordinator, native_transport: FakeSolisDevice,
+    monkeypatch: pytest.MonkeyPatch, freezer: FrozenDateTimeFactory, cause: str,
+) -> None:
+    """The occurrence marker outranks the stop's cut; discharge still holds again."""
+    c = writer
+    notice = await night(c, monkeypatch, native_transport, freezer, cause=cause)
+    await at(c, freezer, WINDOW_AT, cause)
+    assert native_transport.holding[43007] == ON and causes(c) == set()
+    bank = await cell_stop(c)
+    assert c.guard is not None
+    async with c.guard.lock:
+        assert await c.writes.async_cell_cut_locked(bank) == {"inv1": "zero"}
+    # The cut is the check's only write: the switch stays On for the occurrence.
+    assert native_transport.holding[43141] == 0 and native_transport.holding[43007] == ON
+    for minutes in (1, 2, 3):
+        await at(c, freezer, WINDOW_AT + timedelta(minutes=minutes), cause)
+    assert switch_writes(native_transport) == [ON] and causes(c) == set()
+    # Discharge seen after the cut starts a hold again, as after a supply-guard cut.
+    battery(native_transport, -2000)
+    await at(c, freezer, WINDOW_AT + timedelta(minutes=4), cause)
+    assert switch_writes(native_transport) == [ON, OFF] and causes(c) == {cause}
+    assert c.holds.window_released["inv1"][3] and notice.call_count == 1

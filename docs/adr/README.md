@@ -23,4 +23,5 @@ search can land on one sentence and miss its exception. A record's status line s
 | [0016](0016-corroborated-addon-dispatch-windows.md) | The integration may act on a dispatch window the add-on found, if its own car evidence agrees. | dispatch evidence, how a dispatch hold starts or ends |
 | [0017](0017-happy-hour-fills-to-full-and-holds.md) | A booked Happy Hour charges towards 100 %, then holds the battery there. | Happy Hours, the target cap, dated windows |
 | [0018](0018-pack-telemetry-as-a-soc-source.md) | Battery packs may supply the SoC, once they have been trusted for long enough. | SoC sources, SoC trust and recovery |
+| [0019](0019-cell-safety-check.md) | When a battery cell runs high or a pack goes silent near full, the integration holds the charge at 0 A until that charge window has ended. | charge current writes, anything that can start a charge, hold release, the power select, pack mapping |
 | [0020](0020-window-start-release.md) | A needed overnight charge always runs from the start of the window, even if a car or dispatch hold was already on. | how a hold ends, the overnight window, what suppresses a new hold |

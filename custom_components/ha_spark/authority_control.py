@@ -7,6 +7,7 @@ verify_fresh_plan must consume a fresh plan from the current epoch, never a cach
 The writer must use the shared charge-write boundary and recheck ownership there.
 """
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable
 from datetime import datetime, time, timedelta
 from typing import Any, Protocol
@@ -18,6 +19,8 @@ from homeassistant.util import dt as dt_util
 from . import authority
 from .authority_store import AuthorityState, FallbackState
 from .transitions import Preconditions, TransitionDecision, TransitionRequest, propose_transition
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class TransitionWriter(Protocol):
@@ -41,6 +44,7 @@ class AuthorityControl:
         self.writer: TransitionWriter | None = None
         self.manual_started: Callable[[], Awaitable[None]] | None = None
         self.manual_resumed: Callable[[int], Awaitable[None]] | None = None
+        self.return_notice: Callable[[TransitionDecision], None] | None = None
         self.write_barrier: Callable[[], Awaitable[None]] | None = None
         self.preconditions: Callable[[], Preconditions] = Preconditions
         self.owner_source: Callable[[], bool] | None = None
@@ -76,6 +80,13 @@ class AuthorityControl:
             decision = propose_transition(self.store.state, request, self.preconditions(),
                                           now=now, zone=zone, at=at)
             if decision.state is None or decision.state == self.store.state:
+                if (request.target == "observe" and not removal and decision.state is not None
+                        and decision.state.transition is not None
+                        and decision.state.transition.steps[:1] == ("release_holds",)):
+                    # Asked again while the move waits on a hold: one more attempt under
+                    # the owner's rule (#1042). Automatic retries keep the stricter one.
+                    await self._advance()
+                    return TransitionDecision(state=self.store.state)
                 return decision
             before = self.store.state
             barrier = self.writer.async_barrier if self.writer is not None else self.write_barrier
@@ -88,6 +99,12 @@ class AuthorityControl:
                 return TransitionDecision(refusal="authority_unknown")
             if not await self.store.async_save(decision.state):
                 return TransitionDecision(refusal="authority_unknown")
+            if self.return_notice is not None:
+                # Only after the save: a failed one is tried again and must not repeat a notice.
+                try:
+                    self.return_notice(decision)
+                except Exception:  # noqa: BLE001 - a notice never holds up a saved change
+                    _LOGGER.warning("Notice about returning to Optimise failed")
             if (before is not None and before.manual_session is not None
                     and decision.state.manual_session is None
                     and decision.state.committed_mode == "optimise"
@@ -151,6 +168,7 @@ class AuthorityControl:
     async def async_retry(self) -> None:
         # Whether a persisted release began as a removal is not durable, so a
         # retried release step always needs fresh clear evidence or a trusted end.
+        # Only a new owner request for Observe drops that (async_request).
         async with self.lock:
             await self._advance(removal=True)
 

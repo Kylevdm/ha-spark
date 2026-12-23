@@ -26,6 +26,12 @@ const REPAIR = "configuration_repair";
 const HOLD_CAUSES = new Map([
     ["ev", "Car charging"], ["dispatch", "Energy supplier dispatch"], ["other", "Other cause"],
 ]);
+export function supervisionProvenanceWords(provenance) {
+    if (provenance === "manual") return "Made by hand. Someone must stay with it.";
+    if (provenance === "automatic") return "Automatic (Export during events).";
+    return "ha-spark can't tell how this was made. Stay with it as if made by hand.";
+}
+
 export const REQUESTERS = new Map([
     ["cli", "command line"], ["ingress", "Home Assistant"], ["system", "ha-spark"], ["other", "other"],
     ["unknown", "unknown"],
@@ -60,6 +66,10 @@ const FIXED_FAILURES = new Set([
     "[FAILED] fresh plan apply not verified", "[FAILED] fresh plan run failed",
 ]);
 
+const WAITS_ON_HOLD = "Waiting to release a battery hold: the last attempt didn't work. ha-spark"
+    + " keeps trying, but only once the car has stopped charging or the dispatch has ended. To try once"
+    + " now, request Observe again. The battery can then feed the car.";
+
 export function modeDeck(view, dates) {
     const mode = modeWord(view.mode);
     const unknown = mode === "Unknown";
@@ -72,8 +82,12 @@ export function modeDeck(view, dates) {
     const failures = list(view.failing_actions ?? view.transition?.failing_actions).map(code =>
         STEPS.has(code) || (!native && FIXED_FAILURES.has(code)) ? code : "Other action not verified");
     const holds = list(view.holds);
+    // Only the integration retries a failed release under a stricter rule than the owner's (#1042).
+    const waitsOnHold = !unknown && native && view.transition?.target === "observe"
+        && steps[0] === "release_holds" && failures.includes("release_holds");
     return {
         mode,
+        waiting: waitsOnHold ? WAITS_ON_HOLD : null,
         transition: transitionKnown ? transitionSentence(view) : null,
         transitionState: transitionKnown ? word(TRANSITION_STATES, state ?? null) : "Unknown",
         fallback: unknown || typeof view.fallback?.active !== "boolean"
@@ -144,6 +158,7 @@ function StatusDeck({view, readOnly, disabled, arm, end, dates, startManual, cho
             <p>${deck.transition ?? (manual ? "Paused while you have manual control."
                 : deck.transitionState === "None" ? "No change in progress."
                 : `Transition state: ${deck.transitionState.toLowerCase()}.`)}</p>
+            ${deck.waiting ? html`<p>${deck.waiting}</p>` : null}
             <p>${deck.fallback}</p>
             ${notices.map(note => html`<p key=${note}>${note}</p>`)}
             ${deck.failures.length ? html`<p>Some actions could not be verified. See Details.</p>` : null}
@@ -192,6 +207,7 @@ function StatusDeck({view, readOnly, disabled, arm, end, dates, startManual, cho
                     <h3>${item.inverter_id}</h3>
                     <p>Export event: ${windowWords(item.event?.start, item.event?.end, dates)}.</p>
                     <p>Supervision ends at ${when(item.ends_at, dates)}.</p>
+                    <p>${supervisionProvenanceWords(item.provenance)}</p>
                     <button type="button" disabled=${disabled} onClick=${() => end(item)}>
                         End supervision</button>
                 </li>`)}</ul>` : html`<p>${deck.mode === "Unknown"

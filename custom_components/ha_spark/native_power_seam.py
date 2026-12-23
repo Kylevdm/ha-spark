@@ -22,7 +22,12 @@ async def async_set_power_switch(coordinator: "SparkCoordinator", inverter_id: s
         return IntentResult(outcome="refused", reason="not_available")
 
     def recheck() -> WriteReason | None:
-        return boundary.write_refusal(inverter, epoch, native_write.EntityPolicy("power"))
+        reason = boundary.write_refusal(inverter, epoch, native_write.EntityPolicy("power"))
+        if reason is None and on and boundary.cell_limited(inverter.bank_id):
+            # Even at a verified 0 A: nothing cuts in Observe, where this select may write
+            # (owner's ruling, #959 D5). Off is never refused for a cell stop.
+            return "limits"
+        return reason
 
     async with native.lock:
         reason = recheck()

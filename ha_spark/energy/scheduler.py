@@ -151,6 +151,7 @@ from ha_spark.energy.balancing import (
     MAX_SAMPLE_GAP,
     BalancingRecord,
     FullChargeEvaluator,
+    cells_watched,
     load_record,
     pack_sample_full,
     record_full,
@@ -1998,9 +1999,10 @@ async def _balancing_tick(
                 # At a steady 100 %, a frozen read_at records no full and leaves the
                 # charge due. That is the accepted safe direction.
                 min(settings.soc_max_report_age_minutes * 60, MAX_SAMPLE_GAP.total_seconds()),
-                # Wire in the cell safety check when #959 lands.
-                cell_check_limiting=False,
             )
+            # From v10 the cell safety block is the proof that no cell stop is in
+            # force (#996 D8); below v10 the sample behaves exactly as before.
+            and (snapshot.api_version < 10 or cells_watched(v4.cell_safety, telemetry))
         )
         membership = frozenset(
             (bank.id, pack_id) for bank in topology.banks for pack_id in telemetry[bank.id].packs

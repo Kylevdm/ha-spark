@@ -2,7 +2,9 @@
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Literal, cast
+from uuid import NAMESPACE_URL, uuid5
 
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.util import dt as dt_util
 
 from . import native_export_log, native_write
@@ -18,6 +20,7 @@ from .commands import (
     IntentResult,
     WriteReason,
 )
+from .const import DOMAIN
 from .native_export import (
     EXPORT_CURRENT_A,
     DeviceExportFact,
@@ -69,6 +72,9 @@ class NativeExportWrites:
                           ) -> WriteReason | None:
             ...
 
+        def start_refusal(self, inverter: Inverter) -> WriteReason | None:
+            ...
+
         async def _async_held(self, guard: "SupplyGuardLoop",
                               request: ChargeCurrentLimit | ChargeWindow | ExportNone,
                               epoch: int, mismatches: set[str], *,
@@ -94,8 +100,8 @@ class NativeExportWrites:
         ) -> int | None:
             ...
 
-        @staticmethod
-        async def read_charge_current(transport: Transport, inverter: Inverter) -> int | None:
+        async def read_charge_current(self, transport: Transport, inverter: Inverter
+                                      ) -> int | None:
             ...
 
         async def async_commit_current_locked(
@@ -170,8 +176,7 @@ class NativeExportWrites:
                 or record.store_id != state.store_id
                 or record.event.end <= now.astimezone(UTC)
                 or any(latch.event == record.event for latch in state.stop_latches)
-                or native_export_log.held_aborted(
-                    state.export_transitions, inverter.id, record.event)
+                or native_export_log.never_arms(state, inverter.id, record.event, now)
                 or not any(row.id == record.supervision_id and row.event == record.event
                            for row in state.export_supervisions)):
             return False
@@ -180,10 +185,16 @@ class NativeExportWrites:
         # A read is safe before the device is validated; only the clear waits.
         resident = await NativeSlots(self, inverter, state.epoch, mismatches).read(SLOT1_REG)
         if (resident is None
-                or resident[4:] != clock_face(record.window.start, record.window.end, zone)):
+                or resident[4:] != clock_face(record.window.start, record.window.end, zone)
+                # The read may have ended after the start; judge again.
+                or native_export_log.never_arms(
+                    state, inverter.id, record.event, dt_util.utcnow())):
             return False
+        # An exact read-back is a verified arm, so it settles a hold like any other.
+        held = native_export_log.open_hold(state.export_transitions, inverter.id, record.event)
         saved = await self._save_export_record(inverter.id, record.model_copy(
-            update={"state": "preserved", "last_reconcile_at": now}), now)
+            update={"state": "preserved", "last_reconcile_at": now}), now,
+            event=record.event, kind="armed" if held else None)
         if not saved:
             return False
         self.reverified.add(inverter.id)
@@ -337,6 +348,43 @@ class NativeExportWrites:
             return None
         record = latest_record(state.export_records, inverter_id)
         return None if record is None or record.state == "cleared" else record.event
+
+    def _export_issue_id(self, inverter_id: str) -> str:
+        key = uuid5(NAMESPACE_URL, f"{self.coordinator.entry.entry_id}:{inverter_id}")
+        return f"export_not_cleared_{key}"
+
+    async def async_check_export_repairs(self, now: datetime) -> None:
+        """One repair per inverter while its export window is still owed a clear (#1033).
+
+        The native tick calls it after the retry, so a routine cleanup raises nothing.
+        It reads the durable record only, never the device: it also works in Observe
+        and while the inverter is unreachable. With no record (a reset authority store)
+        a standing repair waits for the zero confirmation in ``_retire_after_zero``.
+        """
+        c = self.coordinator
+        async with c.control.lock:  # never judges a record half way through an arm or clear
+            state = c.authority.state
+            if state is None:
+                return
+            zone = c.control.household_zone() or UTC
+            for inverter_id in dict.fromkeys(row.inverter_id for row in state.export_records):
+                record = latest_record(state.export_records, inverter_id)
+                assert record is not None
+                if record.state == "cleared" or record_is_live(
+                        record, now=now, epoch=state.epoch, store_id=state.store_id,
+                        supervisions=state.export_supervisions,
+                        stop_latches=state.stop_latches,
+                        fallback_active=state.fallback.active):
+                    ir.async_delete_issue(c.hass, DOMAIN, self._export_issue_id(inverter_id))
+                    continue
+                start, end = (moment.astimezone(zone) for moment in (
+                    record.window.start, record.window.end))
+                ir.async_create_issue(
+                    c.hass, DOMAIN, self._export_issue_id(inverter_id), is_fixable=False,
+                    severity=ir.IssueSeverity.WARNING, translation_key="export_not_cleared",
+                    translation_placeholders={
+                        "inverter": inverter_id, "start": f"{start:%H:%M}",
+                        "end": f"{end:%H:%M}", "date": start.date().isoformat()})
 
     async def _mark_cleared(self, inverter_id: str, now: datetime) -> bool:
         """A verified clear is the only thing that retires a record."""
@@ -564,6 +612,7 @@ class NativeExportWrites:
             return IntentResult(outcome="unverified")
         if not await self._mark_cleared(inverter.id, now):
             return IntentResult(outcome="unverified")
+        ir.async_delete_issue(self.coordinator.hass, DOMAIN, self._export_issue_id(inverter.id))
         return result or IntentResult(outcome="unchanged")
 
     async def _drop_automatic_supervisions(self, inverter_id: str, now: datetime) -> bool:
@@ -601,7 +650,7 @@ class NativeExportWrites:
         # A trip drops the bound with its latch, so the latch is judged first.
         if any(latch.event == event for latch in state.stop_latches):
             return "tripped"
-        if native_export_log.held_aborted(state.export_transitions, inverter.id, event):
+        if native_export_log.never_arms(state, inverter.id, event, dt_util.utcnow()):
             return "export_aborted"
         supervision = supervision_for(state.export_supervisions, inverter.id, event)
         if supervision is None or supervision.ends_at <= dt_util.utcnow():
@@ -692,9 +741,8 @@ class NativeExportWrites:
                                        for row in state.export_transitions)):
                             # A trip drops the bound, so the latch is judged first.
                             refusal = "tripped"
-                        elif native_export_log.held_aborted(
-                                state.export_transitions, inverter.id, event):
-                            # A held event logged aborted stays aborted (review M2).
+                        elif native_export_log.never_arms(state, inverter.id, event, now):
+                            # Held and aborted, or started while held (review M2, #1039).
                             refusal = "export_aborted"
                         elif supervision is None or not self._same_event(
                                 supervision.event, event):
@@ -817,6 +865,13 @@ class NativeExportWrites:
                     if slot_result.outcome in ("applied", "unchanged"):
                         # The charge window wrote a zero half: confirm it as a zero.
                         slot_result = await self._retire_after_zero(inverter, slots, now)
+                if ready and event is not None and (barred := c.authority.state) is not None \
+                        and native_export_log.never_arms(
+                            barred, inverter.id, event, dt_util.utcnow()):
+                    # The event started, still held, during this pass; an unchanged
+                    # read-back passes no write-time check, so it is judged here.
+                    ready, refusal = False, "export_aborted"
+                    slot_result = await self._cleanup_locked(inverter, slots, now)
                 if ready and (slot_result is None or slot_result.outcome in (
                         "unverified", "failed", "refused")):
                     refusal = slot_result.reason if slot_result is not None else None

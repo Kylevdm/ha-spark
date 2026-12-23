@@ -11,7 +11,7 @@ from itertools import chain
 from typing import TYPE_CHECKING, Literal
 from zoneinfo import ZoneInfo
 
-from ha_spark.energy.energy_ledger import LedgerSlot, RateEvidence
+from ha_spark.energy.energy_ledger import LedgerSlot, RateEvidence, _inferred
 from ha_spark.energy.models import ConsumptionInterval, ForecastHistoryRecord
 from ha_spark.energy.slot_measurements import COMPONENTS, HALF_HOUR, day_bounds
 from ha_spark.energy.tariff import HAPPY_HOUR_ALLOWANCE_KWH
@@ -776,10 +776,12 @@ class SolarAccuracy:
     mae_kwh: float | None
     bias_kwh: float | None
     reason: str | None
+    # Inferred sun_down slots are unmeasured, not missing: leave them out of coverage.
+    coverage_slots: int
 
     @property
     def coverage(self) -> float:
-        return self.scored_slots / len(self.slots) if self.slots else 0.0
+        return self.scored_slots / self.coverage_slots if self.coverage_slots else 0.0
 
 
 def solar_accuracy(
@@ -790,12 +792,17 @@ def solar_accuracy(
     slots: list[SolarSlotAccuracy] = []
     errors: list[float] = []
     has_evening_plan = False
+    coverage_slots = 0
     for bucket in result.buckets:
         forecast = by_start.get(bucket.start.astimezone(UTC))
         flow = bucket.slot.components.get("solar_generation") if bucket.slot is not None else None
-        # An even split of a gap's delta is not a measured half-hour shape.
-        measured = (flow.kwh if flow is not None
+        inferred = flow is not None and _inferred(flow)
+        # An even split of a gap's delta is not a measured half-hour shape, and an
+        # inferred sun_down zero is no measurement either.
+        measured = (flow.kwh if flow is not None and not inferred
                     and flow.provenance not in ("absent", "distributed") else None)
+        if not inferred:
+            coverage_slots += 1
         if measured is not None and not math.isfinite(measured):
             measured = None
         error = None
@@ -824,6 +831,7 @@ def solar_accuracy(
         mae_kwh=absolute_total / len(errors) if absolute_total is not None else None,
         bias_kwh=signed_total / len(errors) if signed_total is not None else None,
         reason=reason,
+        coverage_slots=coverage_slots,
     )
 
 

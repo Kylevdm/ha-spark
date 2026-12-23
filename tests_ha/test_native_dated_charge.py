@@ -27,6 +27,7 @@ from custom_components.ha_spark.coordinator import SparkCoordinator
 from custom_components.ha_spark.solis_frames import Reading
 from custom_components.ha_spark.transitions import Preconditions, TransitionRequest
 from tests_ha.fake_solis import FakeSolisDevice, WriteFault
+from tests_ha.guard_open import wait_guard_open
 from tests_ha.test_native_export import (
     NOW,
     allow_export,
@@ -449,6 +450,7 @@ async def test_the_tick_clears_the_window_at_its_end(
         # The add-on never calls again: the durable record alone drives the clear.
         entry = writer.entry
         assert await writer.hass.config_entries.async_reload(entry.entry_id)
+        await wait_guard_open(writer.hass, entry)
         await writer.hass.async_block_till_done()
         c = entry.runtime_data
         c.control.grace_until = NOW - timedelta(seconds=1)

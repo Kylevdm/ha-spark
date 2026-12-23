@@ -24,6 +24,8 @@ from homeassistant.helpers.storage import Store
 from homeassistant.loader import async_get_integration
 from homeassistant.util import dt as dt_util
 
+from .cell_loop import clear_cell_issues
+from .cell_store import CellStore
 from .const import DOMAIN
 from .coordinator import SparkCoordinator
 from .dispatch_refresh import DispatchRefresh
@@ -78,6 +80,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: SparkConfigEntry) -> boo
             await coordinator.fallback.async_evaluate(now)
             await coordinator.async_retry_export_records(now)
             await coordinator.writes.async_retry_dated(now)
+        await coordinator.writes.async_check_export_repairs(now)
         await coordinator.clock.async_tick(now)
         coordinator.async_update_listeners()
 
@@ -138,9 +141,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: SparkConfigEntry) -> boo
             _LOGGER.warning("Solcast startup failed")
 
     entry.async_create_background_task(hass, start_solcast(), "Solcast startup")
-    if coordinator.guard is not None:
-        entry.async_create_background_task(hass, coordinator.guard.async_start(),
-                                           "Supply guard startup")
+    if (guard := coordinator.guard) is not None:
+        async def start_guard() -> None:
+            # Every charge write waits for the guard, so the cell stops are known first.
+            try:
+                await coordinator.cells.async_start()
+            except Exception:  # noqa: BLE001 - its banks stay limited; the guard must still run
+                _LOGGER.warning("Cell safety startup failed")
+            await guard.async_start()
+
+        entry.async_create_background_task(hass, start_guard(), "Supply guard startup")
     return True
 
 
@@ -155,6 +165,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: SparkConfigEntry) -> bo
     if entry.disabled_by is not None:
         await async_handover(hass, entry)
     entry.runtime_data.async_stop()
+    await entry.runtime_data.cells.async_stop()
     if entry.runtime_data.guard is not None:
         await entry.runtime_data.guard.async_stop()
     await entry.runtime_data.tripwire.async_drain()
@@ -174,6 +185,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: SparkConfigEntry) -> bo
 async def async_remove_entry(hass: HomeAssistant, entry: SparkConfigEntry) -> None:
     """Removal can follow unloading; reload durable authority for that case."""
     clear_pack_issues(hass, entry.entry_id, set())
+    clear_cell_issues(hass, entry.entry_id)
+    try:
+        await CellStore(hass, entry.entry_id).async_remove()
+    except Exception:  # noqa: BLE001 - the Observe handover below must still run
+        _LOGGER.warning("Cell safety record could not be deleted")
     control = hass.data.setdefault(f"{DOMAIN}.unloaded_authority", {}).pop(entry.entry_id, None)
     if control is None:
         coordinator = SparkCoordinator(hass, entry, "unknown")

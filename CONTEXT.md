@@ -167,7 +167,8 @@ get an export supervision automatically, with the export ratings the owner
 stored once. The admin who turned it on confirms each of those supervisions.
 It is off by default and native-only. It adds no new way to export: each
 automatic supervision passes the same checks as a manual one. Nobody needs to
-be present for an export it supervises.
+be present for an export it supervises. It never takes up again an event whose
+supervision the owner ended.
 (Decision: #720, ADR-0013.)
 _Avoid_: auto-export, export automation
 
@@ -265,6 +266,20 @@ single readings. It says nothing about whether the readings agree with the
 inverter's bank SoC; that is BMS measurement integrity. Bank-level pack evidence
 exists only while every pack in the bank is trusted, and a pack that is not
 trusted does not by itself close the calibration trust gate.
+
+**Cell safety check**:
+The integration's watch on the highest cell of every mapped battery pack while a
+bank charges. It backs up the battery's own management system and never replaces
+it. It can only stop a charge, never start or raise one.
+(Decision: #959, 2026-12-22; ADR-0019.)
+_Avoid_: cell guard, cell limit, BMS protection
+
+**Cell stop**:
+What the **Cell safety check** does when a cell runs high or a pack goes silent:
+the bank's charge current is held at 0 A until 5 minutes after that charge window
+ends. Outside Optimise the check makes no cut itself.
+(Decision: #959, 2026-12-22; ADR-0019.)
+_Avoid_: cell cut-off, pause (nothing resumes inside the window)
 
 <a name="soc-source"></a>
 
@@ -582,7 +597,8 @@ is reported without changing it; it is not evidence of active protection.
 An explicit handover of the site's controls to the owner. It expires by
 default and returns to the previous operating mode after current conditions
 have been checked. A return to Optimise needs a fresh plan, or uses the
-fallback charging schedule when the planner is unavailable; a return to
+fallback charging schedule when the planner is unavailable; if its conditions
+aren't met the site goes to Protect and the owner is told why. A return to
 Protect leaves the owner's charging edits in place. The owner may instead
 choose to resume explicitly. Battery-to-car protection may remain enabled,
 retaining ownership of the controls it needs, and does so by default. Learning

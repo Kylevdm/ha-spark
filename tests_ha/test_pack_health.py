@@ -19,6 +19,7 @@ from custom_components.ha_spark.pack_options import BankPacks, PackTelemetry
 from custom_components.ha_spark.pack_preset import free_pack_ids
 from custom_components.ha_spark.repairs import async_create_fix_flow
 from tests_ha.fake_solis import FakeSolisDevice
+from tests_ha.guard_open import wait_guard_open
 from tests_ha.test_native_device import hass_config_dir, hass_storage, native_entry  # noqa: F401
 from tests_ha.test_native_entities import settled, ticks
 from tests_ha.test_pack_flow import bms_device
@@ -43,6 +44,7 @@ async def set_mapping(hass: HomeAssistant, entry: MockConfigEntry, bank: BankPac
         **entry.options, "pack_telemetry": {"banks": [bank.model_dump(mode="json")]},
     })
     assert await hass.config_entries.async_reload(entry.entry_id)
+    await wait_guard_open(hass, entry)
     await hass.async_block_till_done()
 
 

@@ -21,6 +21,7 @@ from custom_components.ha_spark.solis_frames import Reading
 from custom_components.ha_spark.solis_transport import ReadResult, TransportError
 from custom_components.ha_spark.transitions import TransitionRequest
 from tests_ha.fake_solis import FakeSolisDevice
+from tests_ha.guard_open import wait_guard_open
 from tests_ha.test_ownership import peer, peer_body
 from tests_ha.test_polling import URL, fixture
 from tests_ha.test_topology_flow import STORED_TOPOLOGY
@@ -65,6 +66,7 @@ async def native_entry(
     await owner.async_advance(peer(active="retired"))
     assert owner.owner == "integration"
     assert await hass.config_entries.async_setup(entry.entry_id)
+    await wait_guard_open(hass, entry)
     await hass.async_block_till_done()
     # Plan writes wait out the startup grace; these tests start past it.
     control = entry.runtime_data.control

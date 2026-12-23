@@ -77,10 +77,12 @@ class NativeFallback:
             effective_limits(topology),
         )
 
-    def valid(self, now: datetime) -> bool:
-        """Optimise needs a valid schedule and a fresh grid-charge permission read."""
-        if isinstance(self._schedule(), str):
-            return False
+    def valid(self) -> bool:
+        """The saved schedule against the limits in force; nothing is read from the inverter."""
+        return not isinstance(self._schedule(), str)
+
+    def grid_charge_permitted(self, now: datetime) -> bool:
+        """A fresh read of every inverter's permission; one failed poll is enough to lose it."""
         native = self._native()
         if not native:
             return False
@@ -102,6 +104,22 @@ class NativeFallback:
     def _verified(self, inverter_id: str, epoch: int) -> bool:
         verified = self.verified.get(inverter_id)
         return verified is not None and verified[0] == epoch
+
+    def forget_verified(self, bank_id: str) -> None:
+        """A cell stop began or ended on this bank: fallback applies its schedule again.
+
+        The caller holds guard.lock. This takes no fallback lock, because the fallback
+        evaluator waits for guard.lock while it holds that one. Nothing here awaits, and
+        an apply still in flight publishes only what the boundary's map holds.
+        """
+        state = self.coordinator.authority.state
+        writes = self.coordinator.writes
+        for inverter in self.coordinator.native.inverters.values():
+            if inverter.bank_id != bank_id:
+                continue
+            self.verified.pop(inverter.id, None)
+            if writes.verified_fallback.pop(inverter.id, None) is not None and state is not None:
+                writes.fallback_forgotten[inverter.id] = state.epoch
 
     # --- notifications -------------------------------------------------------
 
@@ -135,6 +153,12 @@ class NativeFallback:
         self.notices["unverified"] = (previous[0] if previous else now, previous is not None)
         self._create("unverified",
                      f"Fallback charging is not verified: {reason}.")
+
+    def _skipped(self, reason: str) -> None:
+        """The move to Observe goes on without the fallback schedule (#1033)."""
+        self._create("skipped",
+                     f"The move to Observe did not write the fallback charging schedule: {reason}. "
+                     "Check the inverter's own charging schedule.")
 
     def _in_force_notice(self) -> None:
         if self.notices.pop("unverified", None) is not None:
@@ -313,12 +337,32 @@ class NativeFallback:
     async def _write_fallback(self, state: AuthorityState, now: datetime) -> bool:
         schedule = self._schedule()
         target = state.transition.target if state.transition is not None else None
+        # Observe is the owner's safe exit; a refused restore must not trap it.
         if isinstance(schedule, str):
-            # Observe is the owner's safe exit; a refused restore must not trap it.
-            return target == "observe"
-        results = [await self._apply_one(i, schedule, state.epoch) for i in self._native()]
-        if all(result.outcome in ("applied", "unchanged") for result in results):
+            if target != "observe":
+                return False
+            self._skipped(schedule)
             return True
-        return target == "observe" and all(
-            result.outcome in ("applied", "unchanged", "refused") for result in results)
+        native = self._native()
+        results = [await self._apply_one(i, schedule, state.epoch) for i in native]
+        if all(result.outcome in ("applied", "unchanged") for result in results):
+            self._dismiss("skipped")
+            return True
+        # In a cell stop this step writes 0 A, and Observe doesn't wait for one that fails: the
+        # release then leaves a held switch Off (#959 D5). One failed zero also fails its peers
+        # on the connection, because their currents are written in one transaction.
+        topology = self._topology()
+        connections = {b.id: b.connection_id for b in topology.banks} if topology else {}
+        unproven = {connections.get(i.bank_id) for i in native
+                    if self.coordinator.writes.start_refusal(i) is not None}
+        if target != "observe" or not all(
+                result.outcome in ("applied", "unchanged", "refused")
+                or connections.get(inverter.bank_id) in unproven
+                for inverter, result in zip(native, results, strict=True)):
+            return False
+        self._skipped(", ".join(
+            f"{inverter.id}: {result.reason or result.outcome}"
+            for inverter, result in zip(native, results, strict=True)
+            if result.outcome not in ("applied", "unchanged")))
+        return True
 

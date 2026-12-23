@@ -16,6 +16,7 @@ from ha_spark.api.native_apply import snapshot_soc
 from ha_spark.api.server import _PAGE_HEADERS, AppState
 from ha_spark.api.snapshot_v4 import (
     Authority,
+    BankCellSafety,
     BankPackTelemetry,
     BankSoc,
     Device,
@@ -279,6 +280,18 @@ def pack_telemetry_block(
     )}
 
 
+def cell_safety_block(scenario: str) -> dict[str, BankCellSafety]:
+    if scenario == "home-packs-recovering":
+        return {"bank": BankCellSafety(state="watching")}
+    return {
+        "bank": BankCellSafety(
+            state="stopped", reason="cell_high", since=FIXED_TIME.isoformat(),
+            end="2026-01-17T05:35:00+00:00", pack_id="pack_a", cell_v=3.66,
+        ),
+        "bank_b": BankCellSafety(state="unavailable", reason="no_cell_voltages"),
+    }
+
+
 def contract_state(directory: Path, scenario: str) -> AppState:
     settings = preview_settings(directory).model_copy(update={
         "carbon_region": 10, "soc_entity": "sensor.example_soc",
@@ -328,6 +341,8 @@ def contract_state(directory: Path, scenario: str) -> AppState:
                     source="packs" if scenario == "home-packs-recovering" else "inverter",
                     trust="recovering" if scenario == "home-packs-recovering" else "trusted",
                 )} if scenario in ("home-packs", "home-packs-recovering") else {}),
+                **({"cell_safety": cell_safety_block(scenario)}
+                   if scenario in ("home-packs", "home-packs-recovering") else {}),
             ),
         )
         # The daemon's SoC projection as the scheduler would store it (#854):

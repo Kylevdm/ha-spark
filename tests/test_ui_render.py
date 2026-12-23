@@ -193,6 +193,12 @@ def test_render(
             labels = page.locator(".lane-label").all_text_contents()
             assert {"charge", "hold", "export", "skip"} <= set(labels)
             assert "v2l" not in [label.lower() for label in labels]
+            if scenario == "home-packs":
+                safety = page.locator(".plan-cell-safety").inner_text()
+                assert "Charging stopped until 05:35: a cell in pack pack_a reached 3.66 V." in (
+                    safety
+                )
+                assert "No cell safety check: no cell voltages mapped." in safety
         if screen == "statistics-half-hour":
             key = page.locator(".stats-chart-key")
             assert key.is_visible()

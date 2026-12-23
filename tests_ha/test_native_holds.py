@@ -10,11 +10,17 @@ from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
 from custom_components.ha_spark import native_power
-from custom_components.ha_spark.authority_store import HoldRecord, ManualSession, Transition
+from custom_components.ha_spark.authority_store import (
+    AuthorityState,
+    HoldRecord,
+    ManualSession,
+    Transition,
+)
 from custom_components.ha_spark.coordinator import SparkCoordinator
-from custom_components.ha_spark.native_hold import hold_device
-from custom_components.ha_spark.transitions import TransitionRequest
+from custom_components.ha_spark.native_hold import RELEASE_BACKOFF_AFTER, hold_device
+from custom_components.ha_spark.transitions import Preconditions, TransitionRequest
 from tests_ha.fake_solis import FakeSolisDevice, WriteFault
+from tests_ha.guard_open import wait_guard_open
 from tests_ha.test_native_device import native_entry
 
 
@@ -251,6 +257,7 @@ async def test_confirmed_hold_survives_real_reload_and_stale_ev(
     entry = c.entry
     native_transport.traffic.clear()
     assert await c.hass.config_entries.async_reload(entry.entry_id)
+    await wait_guard_open(c.hass, entry)
     await c.hass.async_block_till_done()
     restored: SparkCoordinator = entry.runtime_data
     restored.hass.states.async_set("sensor.ev", "unavailable")
@@ -581,12 +588,147 @@ async def test_retried_release_step_still_needs_fresh_clear_evidence(
     assert native_transport.holding[43007] == 190
 
 
+async def _request_observe(
+    c: SparkCoordinator, *, removal: bool = False,
+) -> AuthorityState:
+    decision = await c.control.async_request(
+        TransitionRequest(target="observe"), now=datetime.now(UTC), zone=ZoneInfo("UTC"),
+        removal=removal)
+    assert decision.refusal is None and decision.state is not None
+    return decision.state
+
+
+async def _observe_waits_on_hold(c: SparkCoordinator, device: FakeSolisDevice) -> int:
+    """The car charges and the owner's first release fails; returns the switch word."""
+    c.hass.states.async_set("sensor.ev", "charging")
+    await tick(c)
+    assert device.holding[43007] == 222
+    word = device.holding.pop(43007)
+    await _request_observe(c)
+    state = c.authority.state
+    assert state is not None and state.transition is not None
+    assert state.committed_mode == "protect" and state.holds
+    assert state.transition.failing_actions == ("release_holds",)
+    device.traffic.clear()
+    return word
+
+
+async def test_asking_for_observe_again_retries_the_release_without_clear_evidence(
+    held_site: SparkCoordinator, native_transport: FakeSolisDevice,
+) -> None:
+    c = held_site
+    native_transport.holding[43007] = await _observe_waits_on_hold(c, native_transport)
+    before = c.authority.state
+    await c.control.async_retry()  # an automatic retry keeps the stricter rule
+    assert native_transport.holding[43007] == 222
+    assert not any(t.op == "write" for t in native_transport.traffic)
+    told = await _request_observe(c)
+    state = c.authority.state
+    assert told == state  # the caller hears the outcome, not the state it started from
+    assert native_transport.holding[43007] == 190
+    assert before is not None and state is not None
+    assert state.committed_mode == "observe" and state.transition is None and not state.holds
+    assert state.epoch == before.epoch
+
+
+async def test_each_request_for_observe_gets_one_attempt(
+    held_site: SparkCoordinator, native_transport: FakeSolisDevice,
+) -> None:
+    c = held_site
+    word = await _observe_waits_on_hold(c, native_transport)
+    await _request_observe(c)  # fails again: the switch still can't be read
+    assert [t.address for t in native_transport.traffic] == [43007]
+    native_transport.holding[43007] = word
+    native_transport.traffic.clear()
+    await c.control.async_retry()
+    state = c.authority.state
+    assert state is not None and state.transition is not None and state.holds
+    assert not any(t.op == "write" for t in native_transport.traffic)
+    await _request_observe(c)
+    assert native_transport.holding[43007] == 190
+
+
+async def test_asking_for_observe_again_skips_the_pause_after_failed_releases(
+    held_site: SparkCoordinator, native_transport: FakeSolisDevice,
+) -> None:
+    c = held_site
+    native_transport.holding[43007] = await _observe_waits_on_hold(c, native_transport)
+    inverter = next(iter(c.native.inverters.values()))
+    c.holds.backoff[inverter.id] = RELEASE_BACKOFF_AFTER, datetime.now(UTC)
+    c.hass.states.async_set("sensor.ev", "stopped")
+    await c.control.async_retry()  # allowed by the evidence, but still in the pause
+    assert native_transport.holding[43007] == 222
+    c.hass.states.async_set("sensor.ev", "charging")
+    await _request_observe(c)
+    assert native_transport.holding[43007] == 190
+
+
+async def test_disabling_the_integration_does_not_retry_a_waiting_release(
+    held_site: SparkCoordinator, native_transport: FakeSolisDevice,
+) -> None:
+    c = held_site
+    native_transport.holding[43007] = await _observe_waits_on_hold(c, native_transport)
+    await _request_observe(c, removal=True)
+    assert native_transport.holding[43007] == 222
+    assert not any(t.op == "write" for t in native_transport.traffic)
+
+
+async def test_a_repeated_protect_request_never_retries_a_manual_release(
+    held_site: SparkCoordinator, native_transport: FakeSolisDevice,
+) -> None:
+    c = held_site
+    c.hass.states.async_set("sensor.ev", "charging")
+    await tick(c)
+    word = native_transport.holding.pop(43007)
+    decision = await c.control.async_request(
+        TransitionRequest(target="manual", keep_protection=False), now=datetime.now(UTC),
+        zone=ZoneInfo("UTC"))
+    assert decision.state is not None and decision.state.transition is not None
+    assert decision.state.transition.steps == ("release_holds",)
+    native_transport.holding[43007] = word
+    native_transport.traffic.clear()
+    decision = await c.control.async_request(
+        TransitionRequest(target="protect"), now=datetime.now(UTC), zone=ZoneInfo("UTC"))
+    assert decision.refusal is None
+    assert native_transport.traffic == [] and native_transport.holding[43007] == 222
+
+
+async def test_asking_for_observe_again_runs_only_a_waiting_release(
+    held_site: SparkCoordinator, native_transport: FakeSolisDevice,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    c = held_site
+    native_transport.holding[43007] = await _observe_waits_on_hold(c, native_transport)
+    state = c.authority.state
+    assert state is not None and state.transition is not None
+    waiting = state.model_copy(update={"transition": state.transition.model_copy(update={
+        "steps": ("cancel_export", "release_holds"), "failing_actions": ("cancel_export",)})})
+    await c.authority.async_save(waiting)
+    c.control.grace_until = datetime.now(UTC) - timedelta(seconds=1)  # else it stops the step
+    steps: list[str] = []
+
+    async def recorded(step: str, state: AuthorityState, *, removal: bool) -> bool:
+        steps.append(step)
+        return False
+
+    monkeypatch.setattr(c.control.writer, "async_step", recorded)
+    await _request_observe(c)
+    assert steps == [] and c.authority.state == waiting
+    assert not any(t.op == "write" for t in native_transport.traffic)
+
+
 def _slot_one(window: list[int]) -> list[int]:
     """A 30-word 43141 frame with charge current 12 A and this Slot 1 window."""
     return [120, 0, *window] + [0] * 20
 
 
+def _may_return_to_optimise(c: SparkCoordinator) -> None:
+    """This site has no fallback schedule; #1041 would end the session in Protect."""
+    c.control.preconditions = lambda: Preconditions(True, True, True, True)
+
+
 async def _manual_optimise(c: SparkCoordinator) -> None:
+    _may_return_to_optimise(c)
     state = c.authority.state
     assert state is not None
     await c.authority.async_save(state.model_copy(update={
@@ -704,6 +846,7 @@ async def test_resume_from_handed_over_session_reasserts_hold_on_next_tick(
         pass
     monkeypatch.setattr(native_write, "verify_sleep", sleep)
     c = held_site
+    _may_return_to_optimise(c)
     c.control.grace_until = datetime.now(UTC)
     state = c.authority.state
     assert state is not None
