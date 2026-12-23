@@ -1,7 +1,8 @@
 # ADR-0018: Use trusted pack telemetry for bank SoC after a continuous wait
 
 Status: Accepted (#968, owner decisions 2026-12-13). Implemented, except the calibration
-trust gate (D11).
+trust gate (D11). Amended by [ADR-0019](0019-cell-safety-check.md) (2026-12-23): a cell
+stop may write 0 A.
 
 ## Context
 
@@ -58,7 +59,8 @@ readings need separate checks and a rule for which one to use.
   still read one bank view. Packs change only which source that view carries.
   The ADR-0014 override and the mode, authority, limits, guard and read-back
   rules are unchanged. A disconnected, unvalidated or fenced inverter still
-  refuses its own writes. Pack telemetry never causes a write by itself.
+  refuses its own writes. Pack telemetry causes no write by itself, except
+  a cell stop's 0 A ([ADR-0019](0019-cell-safety-check.md)).
 - **Calibration findings (D11).** This amends #783's decision that the phase
   spec creates the calibration trust gate. This phase is to show findings and
   raise repairs; build the gate with the first automatic calibration.
