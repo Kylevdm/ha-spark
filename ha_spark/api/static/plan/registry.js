@@ -1,13 +1,20 @@
 import {html, useState, useEffect} from "../vendor/htm-3.1.1-preact-standalone.module.js";
-import {Axis} from "./axis.js";
-import {TodaySpan} from "./today.js";
+import {CarbonCard, carbonRows} from "./carbon.js";
+import {BatteryCard, PlanCard} from "./cards.js";
+import {planRange, todayRange} from "./chart.js";
+import {Details, planFacts, todayFacts} from "./details.js";
+import {PricesCard, SolarCard} from "./energy.js";
 import {LinesList} from "./lines.js";
-import {CarbonStrip} from "./carbon.js";
 import {todaySoc} from "./soc.js";
+import {RecordedBatteryCard, RecordedSolarCard} from "./today.js";
 
-// Fetch display data once, then share it between the chart and its text keys.
-export function PlanParts({health, timeline, markers, anchorView, chartAside, config, onConfig,
-    configFailed, dates}) {
+const VIEWS = [["now", "From now"], ["today", "Today so far"]];
+
+// Fetch display data once, then share it between the cards.
+export function PlanParts({health, timeline, markers, config, onConfig, configFailed, dates}) {
+    const [view, setView] = useState("now");
+    // One half-hour for every card, and the card it was chosen on.
+    const [chosen, choose] = useState(null);
     const [selectedLine, selectLine] = useState(null);
     const [history, setHistory] = useState(null);
     const [historyFailed, setHistoryFailed] = useState(false);
@@ -19,7 +26,10 @@ export function PlanParts({health, timeline, markers, anchorView, chartAside, co
     const hasToday = !timeline
         || Date.parse(timeline.horizon_start) > Date.parse(timeline.today_start);
     const to = timeline?.horizon_start;
-    useEffect(() => selectLine(null), [timeline]);
+    useEffect(() => {
+        selectLine(null);
+        choose(null);
+    }, [timeline]);
     useEffect(() => {
         setHistory(null);
         setHistoryFailed(false);
@@ -75,15 +85,51 @@ export function PlanParts({health, timeline, markers, anchorView, chartAside, co
         return () => { active = false; };
     }, [available, hasToday, to, timeline?.now]);
     const recorded = available && hasToday ? todaySoc(activity, activityFailed, timeline) : null;
-    return html`
-        ${timeline ? html`<${Axis} timeline=${timeline} selectedLine=${selectedLine}
-            history=${hasToday ? history : null} carbon=${carbon} markers=${markers}
-            anchorView=${anchorView} dates=${dates} recorded=${recorded}/>` : null}
-        ${chartAside}
-        <${TodaySpan} payload=${history} failed=${historyFailed} hasToday=${hasToday}
-            recorded=${recorded}/>
-        <${CarbonStrip} health=${health} carbon=${carbon} config=${config} onConfig=${onConfig}
-            configFailed=${configFailed}/>
-        ${timeline ? html`<${LinesList} timeline=${timeline}
-            selectedLine=${selectedLine} selectLine=${selectLine}/>` : null}`;
+    const carbonProps = {health, carbon, config, onConfig, configFailed};
+    if (!timeline) return html`<${CarbonCard} ...${carbonProps}/>`;
+    const today = view === "today";
+    const rows = carbonRows(carbon);
+    const range = today ? todayRange(timeline, (history?.buckets ?? []).map(({start}) => start),
+        dates.timeZone) : planRange(timeline, dates.timeZone);
+    const cell = range?.cells.find(({at}) => at === chosen?.at);
+    function card(name) {
+        const facts = cell && chosen.card === name ? today
+            ? todayFacts({cell, history, recorded, carbon: rows})
+            : planFacts({timeline, range, cell, carbon: rows}) : null;
+        return {range, dates, selected: chosen?.at, onSelect: at => choose({at, card: name}),
+            children: facts && html`<${Details} range=${range} cell=${cell} facts=${facts}
+                dates=${dates}/>`};
+    }
+    function show(next) {
+        if (next === view) return;
+        setView(next);
+        choose(null);
+    }
+    const plan = card("plan");
+    const lines = html`<${LinesList} timeline=${timeline}
+        selectedLine=${selectedLine} selectLine=${selectLine}/>`;
+    // The carbon card keeps its place in both views, so a locked region save stays locked.
+    return html`<div class="plan-cards">
+        <div class="plan-period" role="group" aria-label="Chart period">
+            ${VIEWS.map(([key, label]) => html`<button type="button" key=${key}
+                aria-pressed=${view === key} onClick=${() => show(key)}>${label}</button>`)}
+        </div>
+        ${!today ? html`<div class="plan-view" key="now">
+            <${PlanCard} timeline=${timeline} ...${plan} markers=${markers}
+                selectedLine=${selectedLine}>${plan.children}${lines}<//>
+            ${range ? html`
+                <${BatteryCard} timeline=${timeline} ...${card("battery")}/>
+                <${PricesCard} ...${card("prices")}/>
+                <${SolarCard} ...${card("solar")}/>` : null}
+        </div>` : !hasToday || !range ? html`<p key="none">${hasToday
+            ? "Nothing is recorded for today yet." : "Today so far appears after the next plan."}</p>`
+            : html`<div class="plan-view" key="today">
+            <${RecordedBatteryCard} ...${card("battery")} recorded=${recorded}
+                loading=${!activity && !activityFailed}/>
+            <${RecordedSolarCard} ...${card("solar")} payload=${history}
+                failed=${historyFailed}/>
+        </div>`}
+        <${CarbonCard} ...${{...card("carbon"), range: today && !hasToday ? null : range}}
+            ...${carbonProps}/>
+    </div>`;
 }

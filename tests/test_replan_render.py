@@ -117,10 +117,13 @@ def test_replan_outcome_card(
             return
         errors.append(f"API response {response.status}: {response.url}")
 
+    sent: list[tuple[str | None, str | None]] = []
+
     def stub_replan(route: pw.Route) -> None:
         if route.request.method != "POST":
             route.continue_()
             return
+        sent.append((route.request.post_data, route.request.headers.get("x-ha-spark-request")))
         route.fulfill(
             status=fixture["status"],
             headers={"Cache-Control": "no-store", "Content-Type": "application/json"},
@@ -138,7 +141,7 @@ def test_replan_outcome_card(
         page.clock.set_fixed_time(FIXED_TIME)
         page.route("**/api/replan", stub_replan)
         page.goto(f"{preview_origin}/#/plan", wait_until="networkidle")
-        page.get_by_text("Measured solar so far:", exact=False).wait_for()
+        page.locator(".chart-frame svg").first.wait_for()
         page.locator(".carbon-legend").wait_for()
         if fixture["status"] == 200:
             with page.expect_response(lambda response: (
@@ -148,10 +151,47 @@ def test_replan_outcome_card(
                 page.get_by_role("button", name="Replan", exact=True).click()
         else:
             page.get_by_role("button", name="Replan", exact=True).click()
-        page.locator(".plan-outcome-card").wait_for()
+        page.locator(".plan-top-outcome .plan-outcome-card").wait_for()
         page.wait_for_load_state("networkidle")
+        page.locator(".chart-frame svg").first.wait_for()
+        assert sent == [("{}", "replan")]
+        # The button is at the foot of the page; its answer is at the top, in view.
+        outcome = page.locator(".plan-outcome-card")
+        assert outcome.count() == 1
+        box = outcome.bounding_box()
+        size = page.viewport_size
+        assert box and size and 0 <= box["y"] and box["y"] + box["height"] <= size["height"]
+        above = page.locator(".why-answer-summary").bounding_box()
+        assert above and box["y"] + box["height"] <= above["y"]
         shot = SHOTS / f"{state}-{width}.png"
         shoot(page, shot)
     finally:
         context.close()
         assert not errors, "\n".join(errors)
+
+
+def test_replan_waits_beside_its_button_and_its_card_outlives_a_failed_reload(
+    browser: pw.Browser, preview_origin: str,
+) -> None:
+    page = browser.new_page(viewport={"width": 390, "height": 844}, service_workers="block")
+    held: list[pw.Route] = []
+    try:
+        page.route("**/*", lambda route: route.continue_()
+                   if route.request.url.startswith(f"{preview_origin}/") else route.abort())
+        page.route("**/api/replan", lambda route: held.append(route))
+        page.clock.set_fixed_time(FIXED_TIME)
+        page.goto(f"{preview_origin}/#/plan", wait_until="networkidle")
+        button = page.get_by_role("button", name="Replan", exact=True)
+        button.click()
+        page.locator(".plan-controls").get_by_text("Waiting for the daemon").wait_for()
+        assert button.is_disabled()
+        page.route("**/api/plan", lambda route: route.fulfill(status=503, json={}))
+        held[0].fulfill(json=json.loads((FIXTURES / "applied.json").read_text())["body"])
+        page.get_by_text("Plan unavailable. Reload to try again.").wait_for()
+        card = page.locator(".plan-outcome-card")
+        assert "Applied and read back" in card.inner_text()
+        card.get_by_role("button", name="Dismiss replan outcome").click()
+        assert not card.count()
+        assert len(held) == 1
+    finally:
+        page.close()
