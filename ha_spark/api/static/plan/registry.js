@@ -1,4 +1,5 @@
 import {html, useState, useEffect} from "../vendor/htm-3.1.1-preact-standalone.module.js";
+import {utcToHousehold} from "../dates.js";
 import {CarbonCard, carbonRows} from "./carbon.js";
 import {BatteryCard, PlanCard} from "./cards.js";
 import {planRange, todayRange} from "./chart.js";
@@ -10,8 +11,28 @@ import {RecordedBatteryCard, RecordedSolarCard} from "./today.js";
 
 const VIEWS = [["now", "From now"], ["today", "Today so far"]];
 
+// The moment the cards start at. A screen left open moves on each minute, and at once
+// when it is looked at again.
+function useNow() {
+    const [now, setNow] = useState(() => Date.now());
+    useEffect(() => {
+        const update = () => setNow(Date.now());
+        const timer = setInterval(update, 60000);
+        document.addEventListener("visibilitychange", update);
+        return () => {
+            clearInterval(timer);
+            document.removeEventListener("visibilitychange", update);
+        };
+    }, []);
+    return now;
+}
+
 // Fetch display data once, then share it between the cards.
-export function PlanParts({health, timeline, markers, config, onConfig, configFailed, dates}) {
+export function PlanParts({health, timeline, markers, config, onConfig, configFailed,
+    dates: loaded}) {
+    const now = useNow();
+    const dates = loaded && {...loaded,
+        now: utcToHousehold(new Date(now).toISOString(), loaded.timeZone)};
     const [view, setView] = useState("now");
     // One half-hour for every card, and the card it was chosen on.
     const [chosen, choose] = useState(null);
@@ -90,13 +111,14 @@ export function PlanParts({health, timeline, markers, config, onConfig, configFa
     const today = view === "today";
     const rows = carbonRows(carbon);
     const range = today ? todayRange(timeline, (history?.buckets ?? []).map(({start}) => start),
-        dates.timeZone) : planRange(timeline, dates.timeZone);
+        dates.timeZone, now) : planRange(timeline, dates.timeZone, now);
+    // A half-hour that has passed is no longer in the range, so its choice ends here.
     const cell = range?.cells.find(({at}) => at === chosen?.at);
     function card(name) {
         const facts = cell && chosen.card === name ? today
             ? todayFacts({cell, history, recorded, carbon: rows})
             : planFacts({timeline, range, cell, carbon: rows}) : null;
-        return {range, dates, selected: chosen?.at, onSelect: at => choose({at, card: name}),
+        return {range, dates, selected: cell?.at, onSelect: at => choose({at, card: name}),
             children: facts && html`<${Details} range=${range} cell=${cell} facts=${facts}
                 dates=${dates}/>`};
     }

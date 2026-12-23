@@ -9,7 +9,8 @@ import {
 // new price each half-hour gets a column for each price instead.
 const NARROW_BLOCKS = 6;
 
-// Whole pence, unless that would give two different prices the same words.
+// Whole pence, unless that would give two different prices the same words. Prices that
+// still read the same at two decimals count as one here; the details have them in full.
 function penceWords(cells, field) {
     const prices = [...new Set(cells.map(({slot}) => slot[field]))];
     const at = digits => price => `${Number((price * 100).toFixed(digits)) + 0}p`;
@@ -18,15 +19,18 @@ function penceWords(cells, field) {
     return at(digits);
 }
 
-function priceBlocks(cells, field) {
-    return runs(cells, ({slot}) => slot[field]).map(block => ({...block, price: block.key,
+function priceBlocks(cells, field, words) {
+    return runs(cells, ({slot}) => words(slot[field])).map(block => ({...block,
+        price: block.cells[0].slot[field],
         cheap: field === "import_price"
             && block.cells.every(({slot}) => slot.cheap_frac >= .5)}));
 }
 
 function priceSentence(blocks, words, range, dates) {
-    const prices = [...new Set(blocks.map(({price}) => price))].sort((a, b) => a - b);
-    const spans = price => blocks.filter(block => block.price === price)
+    // One price for each different wording, cheapest first.
+    const prices = [...new Map(blocks.map(({key, price}) => [key, price])).values()]
+        .sort((a, b) => a - b);
+    const spans = price => blocks.filter(({key}) => key === words(price))
         .map(block => spanWords(range, block, dates));
     const [low, high] = [prices[0], prices.at(-1)];
     if (low === high) return `${words(low)} throughout.`;
@@ -86,12 +90,12 @@ function priceRow({field, blocks, words, x, width, top}) {
 
 export function PricesCard({range, dates, selected, onSelect, children}) {
     const title = "Prices";
-    const rows = ["import_price", "export_price"].map(field => ({field,
-        name: field === "import_price" ? "Import" : "Export",
-        words: penceWords(range.cells, field),
-        blocks: priceBlocks(range.cells, field)}))
-        .filter(({field, blocks}) => field === "import_price"
-            || blocks.some(({price}) => price !== 0));
+    const rows = ["import_price", "export_price"].map(field => {
+        const words = penceWords(range.cells, field);
+        return {field, words, name: field === "import_price" ? "Import" : "Export",
+            blocks: priceBlocks(range.cells, field, words)};
+    }).filter(({field, blocks}) => field === "import_price"
+        || blocks.some(({cells}) => cells.some(({slot}) => slot[field] !== 0)));
     const sentence = `${rows.map(({name, blocks, words}) =>
         `${name}: ${priceSentence(blocks, words, range, dates)}`).join(" ")} Pence for each kWh.`;
     return html`<${Card} title=${title} sentence=${sentence}>

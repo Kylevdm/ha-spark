@@ -11,14 +11,21 @@ const FLAG_ROW = 15;
 const shift = (instant, ms) => new Date(Date.parse(`${instant.slice(0, 16)}Z`) + ms)
     .toISOString().slice(0, 16);
 
+function withOffset(at, timeZone) {
+    const wall = utcToHousehold(new Date(at).toISOString(), timeZone).slice(0, 16);
+    const minutes = Math.round(Date.parse(`${wall}Z`) / 60000) - Math.floor(at / 60000);
+    const part = value => String(value).padStart(2, "0");
+    return `${wall}:00${minutes < 0 ? "-" : "+"}${part(Math.floor(Math.abs(minutes) / 60))}:${
+        part(Math.abs(minutes) % 60)}`;
+}
+
 // The household clock comes from the server's own strings, which carry the offset
 // that tells a repeated hour apart. Only an instant no row names is worked out here.
-function makeRange({start, end, first, duration, rows, reference, timeZone, slots, fromNow,
-    toNow}) {
+function makeRange({start, end, first, current, duration, rows, reference, timeZone, slots,
+    fromNow, toNow}) {
     const strings = new Map(rows.map(row => [Date.parse(row), row]));
-    const instant = at => strings.get(at)
-        ?? (timeZone ? utcToHousehold(new Date(at).toISOString(), timeZone)
-            : shift(reference, at - Date.parse(reference)) + reference.slice(19));
+    const instant = at => strings.get(at) ?? (timeZone ? withOffset(at, timeZone)
+        : `${shift(reference, at - Date.parse(reference))}:00${reference.slice(19)}`);
     const cells = [];
     for (let at = first; at < end; at += duration) {
         cells.push({at, start: instant(at), lo: Math.max(at, start),
@@ -26,11 +33,11 @@ function makeRange({start, end, first, duration, rows, reference, timeZone, slot
     }
     const seen = new Set();
     const repeated = new Set();
-    for (const wall of cells.map(cell => cell.start.slice(0, 16))) {
-        if (seen.has(wall)) repeated.add(wall);
-        seen.add(wall);
+    for (const wall of [...cells.map(cell => cell.start), instant(end)]) {
+        if (seen.has(wall.slice(0, 16))) repeated.add(wall.slice(0, 13));
+        seen.add(wall.slice(0, 16));
     }
-    return {start, end, duration, cells, fromNow, toNow, instant, repeated};
+    return {current, start, end, duration, cells, fromNow, toNow, instant, repeated};
 }
 
 // From the current half-hour to the end of the plan. A plan that is no longer new
@@ -45,7 +52,7 @@ export function planRange(timeline, timeZone, current = Date.now()) {
     const first = Math.max(origin, floorSlot(Math.max(made, current), origin, duration));
     if (first >= end) return null;
     return makeRange({
-        start: Math.max(first, made), end, first, duration, timeZone,
+        start: Math.max(first, made), end, first, current, duration, timeZone,
         rows: slots.map(slot => slot.start), reference: slots.at(-1).start,
         slots: new Map(slots.map(slot => [Date.parse(slot.start), slot])),
         fromNow: true, toNow: false,
@@ -59,7 +66,7 @@ export function todayRange(timeline, rows, timeZone, current = Date.now()) {
     const duration = timeline.slot_minutes * 60000;
     if (!(end > start)) return null;
     return makeRange({
-        start, end, first: start, duration, rows: [timeline.today_start, ...rows],
+        start, end, first: start, current, duration, rows: [timeline.today_start, ...rows],
         reference: timeline.today_start, timeZone, fromNow: false,
         toNow: current < floorSlot(end, start, duration) + duration,
     });
@@ -69,15 +76,15 @@ export function todayRange(timeline, rows, timeZone, current = Date.now()) {
 export function wall(range, at) {
     const instant = range.instant(at);
     const offset = instant.length > 16 ? instant.slice(19) : "";
-    return range.repeated.has(instant.slice(0, 16)) && offset
+    return range.repeated.has(instant.slice(0, 13)) && offset
         ? `${instant.slice(11, 16)} ${offset}` : instant.slice(11, 16);
 }
 
-// The time alone says which day it is until a range is longer than a day.
+// The time alone says which day it is within one day from the range's start.
 export function timeWord(range, at, dates) {
     if (range.fromNow && at <= range.start) return "now";
     const time = wall(range, at);
-    if (range.end - range.start <= 24 * 3600000) return time;
+    if (Math.max(range.end, at) - range.start <= 24 * 3600000) return time;
     const day = at => Date.parse(range.instant(at).slice(0, 10));
     const days = (day(at) - day(range.start)) / 86400000;
     return days === 0 ? time : days === 1 ? `${time} tomorrow`

@@ -1,13 +1,14 @@
 // "What ha-spark plans" and "Battery". Plan and Home (#1078, D12) show the same two
 // cards, so they take the timeline and a few switches, and fetch nothing.
 //   timeline, dates           the plan as GET api/plan returns it, and the date settings
-//   range                     optional; worked out from the timeline when left out
+//   now                       the moment to start at, in ms; a screen left open passes it anew
+//   range                     instead of now, when the caller has worked it out already
 //   selected, onSelect        the chosen half-hour; without onSelect nothing can be chosen
 //   markers, selectedLine     numbered reasons and one plan line's span, first card only
 import {html} from "../vendor/htm-3.1.1-preact-standalone.module.js";
 import {
     atTime, Card, Chart, Flags, layoutFlags, listWords, planRange, runs, spanWords, textWidth,
-    timeWord,
+    timeWord, wall,
 } from "./chart.js";
 import {actions} from "./lanes.js";
 
@@ -21,6 +22,7 @@ const HIDDEN = "Charges, exports and skipped exports are hidden while the SoC is
 const STRIP = 34;
 const LANE = 21;
 const MARKER = 25;
+const FRESH = 5 * 60000;
 
 export function socTrusted(timeline) {
     return timeline.why ? timeline.why.soc_trusted === true
@@ -55,20 +57,38 @@ function actionBlocks(range) {
     return blocks;
 }
 
-// A dated action of the plan that its half-hours don't carry, such as an EV hold
-// without an end. Without this the strip would read as "nothing planned".
+// The parts of a span that no block covers.
+function uncovered(lo, hi, blocks) {
+    const parts = [];
+    let from = lo;
+    for (const block of blocks) {
+        if (block.hi <= from) continue;
+        if (block.lo >= hi) break;
+        if (block.lo > from) parts.push({lo: from, hi: block.lo});
+        from = block.hi;
+    }
+    if (from < hi) parts.push({lo: from, hi});
+    return parts;
+}
+
+// What a plan line says that its half-hours don't carry, such as an EV hold without an
+// end or a balancing charge. Without this the strip would read as the whole plan.
 function alsoPlanned(timeline, blocks, range, dates) {
-    const drawn = new Set(blocks.map(({key}) => key));
-    return (timeline.lines ?? []).filter(({kind}) =>
-        (kind === "hold" || (socTrusted(timeline) && ["charge", "export"].includes(kind)))
-        && !drawn.has(kind)).flatMap(line => {
+    const kinds = socTrusted(timeline) ? ["charge", "hold", "export"] : ["hold"];
+    const words = (timeline.lines ?? []).filter(({kind}) => kinds.includes(kind)).flatMap(line => {
+        const {kind} = line;
+        const drawn = blocks.filter(({key}) => key === kind);
         const lo = Math.max(Date.parse(line.start) || range.start, range.start);
         const hi = Date.parse(line.end);
-        if (hi <= range.start) return [];
-        return [`Also in the plan: ${line.kind} ${Number.isFinite(hi)
-            ? spanWords(range, {lo, hi: Math.min(hi, range.end)}, dates)
-            : `from ${timeWord(range, lo, dates)}, with no end given`}.`];
+        if (!line.start && !line.end) return drawn.length ? [] : [`${kind}, with no times given`];
+        if (!Number.isFinite(hi)) {
+            const missing = lo >= range.end || uncovered(lo, range.end, drawn).length;
+            return missing ? [`${kind} from ${timeWord(range, lo, dates)}, with no end given`] : [];
+        }
+        return uncovered(lo, hi, drawn).map(part => `${kind} ${spanWords(range, part, dates)}${
+            part.lo >= range.end ? ", after these half-hours" : ""}`);
     });
+    return [...new Set(words)].map(text => `Also in the plan: ${text}.`);
 }
 
 function planSentence(timeline, blocks, range, dates) {
@@ -84,15 +104,20 @@ function planSentence(timeline, blocks, range, dates) {
     return [main, ...also, trusted ? "" : HIDDEN].filter(Boolean).join(" ");
 }
 
-function markerStrip({markers, range, x, width, from, top}) {
+function markerStrip({timeline, markers, range, x, width, from, top}) {
     if (!markers) return null;
     const {annotations, selectedAnnotation, selectAnnotation} = markers;
+    const [horizon, today] = [timeline.slots[0].start, timeline.today_start].map(Date.parse);
     const rowEnds = [];
     const badges = [];
     const buttons = annotations.map((annotation, i) => {
         const at = Date.parse(annotation.at);
-        // A reason seen just before the plan was made stands at its start.
-        if (!(at >= range.cells[0].at && at <= range.end)) return null;
+        // A reason from earlier today stands at the start of a new plan. The reason that
+        // hides the figures still holds, so it always has its marker.
+        const first = range.cells[0].at;
+        const kept = annotation.code === "soc_masked"
+            || at >= (first === horizon ? Math.min(today, first) : first);
+        if (!kept || !(at <= range.end)) return null;
         const line = x(Math.max(at, range.start));
         const cx = Math.max(12, Math.min(width - 12, line));
         // Stagger overlapping badges without moving their time anchors.
@@ -121,7 +146,7 @@ function markerStrip({markers, range, x, width, from, top}) {
     return {buttons, height: rowEnds.length ? 8 + rowEnds.length * MARKER : 0};
 }
 
-function drawStrip({blocks, range, x, width, selectedLine, markers}) {
+function drawStrip({timeline, blocks, range, x, width, selectedLine, markers}) {
     const sized = blocks.map(block => {
         const left = x(block.lo);
         const full = x(block.hi) - left;
@@ -160,11 +185,13 @@ function drawStrip({blocks, range, x, width, selectedLine, markers}) {
             <path class="line-edge" d=${`M${x(spanLo)},${height} H${x(spanHi)}`}/>
         </g>` : null}
     </g>`;
-    return {height, shapes, strip: markerStrip({markers, range, x, width, from: top - 2, top: height})};
+    return {height, shapes, strip: markerStrip({
+        timeline, markers, range, x, width, from: top - 2, top: height})};
 }
 
-export function PlanCard({timeline, dates, range = planRange(timeline, dates?.timeZone),
-    selected, onSelect, markers, selectedLine, children}) {
+export function PlanCard({timeline, dates, now,
+    range = planRange(timeline, dates?.timeZone, now), selected, onSelect, markers, selectedLine,
+    children}) {
     const title = "What ha-spark plans";
     if (!range) {
         return html`<${Card} title=${title} sentence=${noChartWords(timeline)}>${children}<//>`;
@@ -175,12 +202,13 @@ export function PlanCard({timeline, dates, range = planRange(timeline, dates?.ti
         sentence=${planSentence(timeline, blocks, range, dates)}>
         <${Chart} name=${title} range=${range} selected=${selected} onSelect=${onSelect}
             draw=${({x, width}) =>
-                drawStrip({blocks, range, x, width, selectedLine, markers})}/>
+                drawStrip({timeline, blocks, range, x, width, selectedLine, markers})}/>
         ${children}
     <//>`;
 }
 
-// The planner's own points, for a trusted SoC only. The first is the reading the plan was made with.
+// The planner's own points, for a trusted SoC only. The first is the reading the plan
+// was made with.
 function forecastPoints(timeline, range) {
     return (timeline.soc ?? []).map(({at, soc_pct}) => ({at: Date.parse(at), value: soc_pct}))
         .filter(({at, value}) => at >= range.start && at <= range.end && Number.isFinite(value));
@@ -191,8 +219,10 @@ function batterySentence(timeline, points, range, dates) {
     const high = points.reduce((best, point) => point.value > best.value ? point : best);
     const low = points.reduce((best, point) => point.value < best.value ? point : best);
     const figure = ({value}) => `${value.toFixed(0)}%`;
-    // Only the plan's own first point is a reading; a later one was a forecast.
-    const now = first.at === Date.parse(timeline.now) ? `${figure(first)} now.`
+    // Only the plan's own first point is a reading, and only for a few minutes is it "now";
+    // a later point was a forecast.
+    const when = range.current - first.at < FRESH ? "now" : `at ${wall(range, first.at)}`;
+    const now = first.at === Date.parse(timeline.now) ? `${figure(first)} ${when}.`
         : `The plan expected ${figure(first)} by now.`;
     if (figure(high) !== figure(first)) {
         return `${now} Reaches ${figure(high)} ${atTime(range, high.at, dates)}.`;
@@ -245,10 +275,11 @@ function drawBattery({timeline, points, x, width}) {
     </g>`};
 }
 
-const number = value => Number(Number(value).toFixed(0));
+// The owner may set half a percent, so a setting is never rounded to a whole one.
+const number = value => Number(Number(value).toFixed(1));
 
-export function BatteryCard({timeline, dates, range = planRange(timeline, dates?.timeZone),
-    selected, onSelect, children}) {
+export function BatteryCard({timeline, dates, now,
+    range = planRange(timeline, dates?.timeZone, now), selected, onSelect, children}) {
     const title = "Battery";
     if (!socTrusted(timeline)) {
         return html`<${Card} title=${title}

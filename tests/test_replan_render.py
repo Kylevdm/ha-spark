@@ -195,3 +195,44 @@ def test_replan_waits_beside_its_button_and_its_card_outlives_a_failed_reload(
         assert len(held) == 1
     finally:
         page.close()
+
+
+@pytest.mark.parametrize("branch", ["plan", "no plan yet", "daemon not running"])
+def test_the_outcome_scrolls_into_view_once_and_stays(
+    browser: pw.Browser, preview_origin: str, branch: str,
+) -> None:
+    page = browser.new_page(viewport={"width": 390, "height": 844}, service_workers="block")
+    try:
+        page.add_init_script("""window.scrolls = 0;
+            const scroll = Element.prototype.scrollIntoView;
+            Element.prototype.scrollIntoView = function (...args) {
+                if (this.matches(".plan-top-outcome")) window.scrolls += 1;
+                return scroll.apply(this, args);
+            };""")
+        page.route("**/*", lambda route: route.continue_()
+                   if route.request.url.startswith(f"{preview_origin}/") else route.abort())
+        if branch == "no plan yet":
+            page.route("**/api/plan", lambda route: route.fulfill(
+                json={"generated_at": None, "timeline": None, "cell_safety": None}))
+        page.route("**/api/replan", lambda route: route.fulfill(status=504, json={}))
+        page.clock.set_fixed_time(FIXED_TIME)
+        page.goto(f"{preview_origin}/#/plan", wait_until="networkidle")
+        page.get_by_role("button", name="Replan", exact=True).click()
+        card = page.locator(".plan-top-outcome .plan-outcome-card")
+        card.wait_for()
+        if branch == "plan":
+            for name in ("Timeline", "Ledger", "Answer", "Today so far", "From now"):
+                page.get_by_role("button", name=name, exact=True).click()
+            page.get_by_role("slider").first.press("End")
+            page.locator(".slot-details").wait_for()
+        elif branch == "daemon not running":
+            health = page.request.get(f"{preview_origin}/api/health").json()
+            page.route("**/api/health", lambda route: route.fulfill(
+                json={**health, "daemon": "unavailable"}))
+            page.evaluate("dispatchEvent(new HashChangeEvent('hashchange'))")
+        if branch != "plan":
+            page.locator("main").get_by_text(branch, exact=True).wait_for()
+        assert card.count() == 1 and "Still pending" in card.inner_text()
+        assert page.evaluate("window.scrolls") == 1
+    finally:
+        page.close()

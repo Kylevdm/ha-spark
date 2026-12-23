@@ -17,6 +17,7 @@ from tests.test_ui_render import preview_origin as preview_origin
 from tests.ui_preview import FIXED_TIME, TIMEZONE
 
 pytestmark = [pytest.mark.ui, pytest.mark.parametrize("preview_origin", ["base"], indirect=True)]
+pw = pytest.importorskip("playwright.sync_api")
 LONDON = ZoneInfo(TIMEZONE)
 NOW_CARDS = ["What ha-spark plans", "Battery", "Prices", "Solar and house use", "Grid carbon"]
 WORDS = {"charge": "Charge", "hold": "Hold", "export": "Export", "skip": "Skip"}
@@ -82,7 +83,7 @@ def plan_page(browser, preview_origin):
     _, origin = preview_origin
     pages = []
 
-    def show(payload=None, *, width=390, now=FIXED_TIME, routes=None):
+    def show(payload=None, *, width=390, now=FIXED_TIME, routes=None, clock="fixed"):
         page = browser.new_page(viewport={"width": width, "height": 844}, timezone_id=TIMEZONE,
                                 locale="en-GB", service_workers="block")
         pages.append(page)
@@ -92,7 +93,10 @@ def plan_page(browser, preview_origin):
                    lambda route: route.fulfill(json=payload or plan_payload()))
         for path, handler in (routes or {}).items():
             page.route(lambda url, path=path: urlsplit(url).path == path, handler)
-        page.clock.set_fixed_time(now)
+        if clock == "install":
+            page.clock.install(time=now)
+        else:
+            page.clock.set_fixed_time(now)
         page.goto(f"{origin}/#/plan", wait_until="networkidle")
         page.locator(".chart-card").first.wait_for()
         return page
@@ -104,6 +108,10 @@ def plan_page(browser, preview_origin):
 
 def card(page, title):
     return page.get_by_role("region", name=title, exact=True)
+
+
+def sentence(page, title):
+    return card(page, title).locator(".chart-sentence").inner_text()
 
 
 # Every word is inside its chart, at least 11 px and clear of the other words.
@@ -257,8 +265,223 @@ def test_a_plan_line_the_half_hours_leave_out_is_named(plan_page):
     timeline["lines"] = [{"kind": "hold", "start": timeline["now"], "end": None, "kwh": None,
                           "text": "Hold the house battery while an EV hold is active."}]
     page = plan_page(payload)
-    assert card(page, "What ha-spark plans").locator(".chart-sentence").inner_text() == (
+    assert sentence(page, "What ha-spark plans") == (
         "Also in the plan: hold from now, with no end given.")
+
+
+def line(kind, start, end):
+    return {"kind": kind, "start": start, "end": end, "kwh": None, "text": f"A {kind}."}
+
+
+NOW, NOON = "2026-01-16T12:00:00+00:00", "2026-01-17T12:00:00+00:00"
+NIGHT = ("2026-01-16T23:30:00+00:00", "2026-01-17T05:30:00+00:00")
+
+
+@pytest.mark.parametrize("drawn,lines,words", [
+    # A daytime purchase is a block; the night's balancing charge is only a line.
+    ({2: "charge"}, [line("charge", "2026-01-16T13:00:00+00:00", "2026-01-16T13:30:00+00:00"),
+                     line("charge", *NIGHT)],
+     "Charges 13:00–13:30. Also in the plan: charge 23:30–05:30."),
+    # An EV hold with no end, and a later hold that doesn't cover it.
+    ({22: "hold", 23: "hold"}, [line("hold", NOW, None),
+                                line("hold", "2026-01-16T23:00:00+00:00",
+                                     "2026-01-17T00:00:00+00:00")],
+     "Holds 23:00–00:00. Also in the plan: hold from now, with no end given."),
+    (dict.fromkeys(range(48), "hold"), [line("hold", NOW, None)], "Holds now–12:00."),
+    # Only the part that no block covers.
+    ({4: "hold", 5: "hold"}, [line("hold", "2026-01-16T13:00:00+00:00",
+                                   "2026-01-16T16:00:00+00:00")],
+     "Holds 14:00–15:00. Also in the plan: hold 13:00–14:00. "
+     "Also in the plan: hold 15:00–16:00."),
+    # Past the last half-hour, wholly and partly.
+    ({}, [line("hold", "2026-01-17T12:30:00+00:00", "2026-01-17T13:00:00+00:00")],
+     "Also in the plan: hold 12:30 tomorrow–13:00 tomorrow, after these half-hours."),
+    ({46: "hold", 47: "hold"}, [line("hold", "2026-01-17T11:00:00+00:00",
+                                     "2026-01-17T13:00:00+00:00")],
+     "Holds 11:00–12:00. Also in the plan: hold 12:00–13:00 tomorrow, after these half-hours."),
+    # One that has ended is no longer planned.
+    ({}, [line("hold", "2026-01-16T11:00:00+00:00", NOW)],
+     "No charge, hold or export is planned."),
+    ({}, [line("charge", None, None)], "Also in the plan: charge, with no times given."),
+])
+def test_every_part_of_a_plan_line_is_drawn_or_named(plan_page, drawn, lines, words):
+    payload = plan_payload()
+    timeline = payload["timeline"]
+    for i, slot in enumerate(timeline["slots"]):
+        slot["actions"] = [drawn[i]] if i in drawn else []
+    timeline["lines"] = lines
+    assert sentence(plan_page(payload), "What ha-spark plans") == words
+
+
+def set_prices(payload, field, prices):
+    for slot, price in zip(payload["timeline"]["slots"], prices, strict=True):
+        slot[field] = price
+
+
+@pytest.mark.parametrize("imports,exports,words,blocks", [
+    ([.30] * 8 + [.07] * 3 + [.30] * 37, [0] * 48,
+     "Import: 7p 16:00–17:30, otherwise 30p.", ["30p", "7p", "30p"]),
+    # The dear price has fewer times to name.
+    ([.07] * 8 + [.30] * 3 + [.07] * 37, [0] * 48,
+     "Import: 30p 16:00–17:30, otherwise 7p.", ["7p", "30p", "7p"]),
+    ([.20] * 12 + [-.03] * 12 + [.35] * 24, [0] * 48,
+     "Import: lowest -3p 18:00–00:00, highest 35p 00:00–12:00.", ["20p", "-3p", "35p"]),
+    ([.25] * 48, [0] * 24 + [.15] * 24,
+     "Import: 25p throughout. Export: 0p now–00:00, otherwise 15p.", ["25p", "0p", "15p"]),
+    ([.071] * 24 + [.069] * 24, [0] * 48,
+     "Import: 6.9p 00:00–12:00, otherwise 7.1p.", ["7.1p", "6.9p"]),
+    # Two prices that read the same are one price.
+    ([.07001] * 24 + [.07002] * 24, [0] * 48, "Import: 7p throughout.", ["7p"]),
+])
+def test_the_prices_card_says_what_it_draws(plan_page, imports, exports, words, blocks):
+    payload = plan_payload()
+    set_prices(payload, "import_price", imports)
+    set_prices(payload, "export_price", exports)
+    page = plan_page(payload, width=1280)
+    assert sentence(page, "Prices") == f"{words} Pence for each kWh."
+    shown = card(page, "Prices").locator(".chart-value, .chart-word, .chart-flag")
+    assert shown.evaluate_all("""els => els.map(el => [el.closest('.price-row').matches(
+        '.export_price'), el.getBoundingClientRect().left, el.textContent.trim()])
+        .sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(item => item[2])""") == blocks
+
+
+def test_a_price_for_every_half_hour_names_the_lowest_and_highest(plan_page):
+    prices = [round(.10 + ((i * 7) % 48) / 100, 4) for i in range(48)]
+    payload = plan_payload()
+    set_prices(payload, "import_price", prices)
+    page = plan_page(payload)
+    prices_card = card(page, "Prices")
+    assert sentence(page, "Prices") == (
+        "Import: lowest 10p now–12:30, highest 57p 08:30–09:00. Pence for each kWh.")
+    flags = prices_card.locator(".chart-flag").all_text_contents()
+    assert sorted(flag.strip() for flag in flags) == ["10p", "57p"]
+    heights = prices_card.locator(".price-column").evaluate_all(
+        "els => els.map(el => el.height.baseVal.value)")
+    assert len(heights) == 48
+    assert [heights.index(min(heights)), heights.index(max(heights))] == [0, 41]
+
+
+def test_solar_is_drawn_after_the_haircut_and_before_it(plan_page):
+    payload = plan_payload()
+    for slot in payload["timeline"]["slots"]:
+        slot.update(solar_raw_kwh=.8, solar_kwh=.4, load_kwh=.2)
+    page = plan_page(payload)
+    tops = [card(page, "Solar and house use").locator(name).evaluate(
+        "el => el.getBBox().y") for name in (".chart-area", ".solar_raw_kwh", ".load_kwh")]
+    base = card(page, "Solar and house use").locator(".lane-rule").evaluate("el => el.getBBox().y")
+    heights = [base - top for top in tops]
+    assert heights[1] == pytest.approx(2 * heights[0], abs=.5)
+    assert heights[2] == pytest.approx(heights[0] / 2, abs=.5)
+
+
+def test_a_plan_longer_than_a_day_says_tomorrow(plan_page):
+    page = plan_page(fixture_payload("why-preview", "plan"))
+    assert sentence(page, "What ha-spark plans") == "Charges 23:30–05:30 tomorrow."
+    assert sentence(page, "Battery") == "30% now. Reaches 38% at 05:30 tomorrow."
+
+
+def test_battery_settings_keep_their_decimal(plan_page):
+    payload = plan_payload()
+    payload["timeline"]["headline"].update(min_soc=12.5, target_soc=67.4)
+    battery = card(plan_page(payload), "Battery")
+    assert battery.get_by_text("minimum 12.5%", exact=True).count() == 1
+    assert battery.get_by_text("target 67.4%", exact=True).count() == 1
+
+
+def test_a_plan_that_ends_in_the_repeated_hour_tells_the_two_apart(plan_page):
+    payload = moved(datetime(2026, 10, 24, 12, tzinfo=LONDON), 28)
+    slots = payload["timeline"]["slots"]
+    for i, slot in enumerate(slots):
+        slot["actions"] = ["hold"] if i >= 25 else []
+    assert slots[-1]["start"] == "2026-10-25T01:30:00+01:00"
+    page = plan_page(payload, now=datetime(2026, 10, 24, 12, tzinfo=LONDON), routes={
+        "/api/history": lambda route: route.fulfill(status=500, json={})})
+    assert sentence(page, "What ha-spark plans") == "Holds 00:30–01:00 +00:00."
+
+
+def test_today_so_far_tells_the_repeated_hour_apart_without_history(plan_page):
+    now = datetime(2026, 10, 25, 12, tzinfo=LONDON)
+    payload = moved(now, 24)
+    page = plan_page(payload, now=now, routes={
+        "/api/history": lambda route: route.fulfill(status=500, json={}),
+        "/api/activity": lambda route: route.fulfill(json={
+            "day": {"start": payload["timeline"]["today_start"]},
+            "sources": {"readiness_slots": "ok"},
+            "soc": [{"at": "2026-10-25T00:00:00+00:00", "planned_pct": 40, "actual_pct": 41}],
+        })})
+    page.get_by_role("button", name="Today so far").click()
+    selector = card(page, "Battery").get_by_role("slider")
+    selector.press("Home")
+    seen = []
+    for _ in range(4):
+        selector.press("ArrowRight")
+        seen.append(selector.get_attribute("aria-valuetext"))
+    assert seen == ["00:30", "01:00 +01:00", "01:30 +01:00", "01:00 +00:00"]
+
+
+def test_the_reason_that_hides_the_figures_always_has_its_marker(plan_page):
+    payload = fixture_payload("why-untrusted", "plan")
+    [reason] = payload["timeline"]["why"]["annotations"]
+    assert reason["code"] == "soc_masked"
+    reason["at"] = "2026-01-15T22:10:00+00:00"
+    for now in (FIXED_TIME, FIXED_TIME + timedelta(hours=2)):
+        page = plan_page(payload, now=now)
+        page.get_by_role("button", name="Timeline", exact=True).click()
+        marker = page.locator(".why-chart-marker")
+        assert marker.count() == 1
+        assert marker.locator("line").get_attribute("x1") == "1"
+
+
+def test_an_earlier_reason_marks_the_start_of_a_new_plan_only(plan_page):
+    payload = plan_payload()
+    payload["timeline"]["why"]["annotations"][0]["at"] = "2026-01-16T11:10:00+00:00"
+    for now, markers in ((FIXED_TIME, "0123"), (FIXED_TIME + timedelta(hours=2), "123")):
+        page = plan_page(payload, now=now)
+        page.get_by_role("button", name="Timeline", exact=True).click()
+        assert page.locator(".why-chart-marker").evaluate_all(
+            "els => els.map(el => el.dataset.annotation).join('')") == markers
+
+
+@pytest.mark.parametrize("wake", ["timer", "visible"])
+def test_a_screen_left_open_moves_on(plan_page, wake):
+    page = plan_page(clock="install" if wake == "timer" else "fixed")
+
+    def later(**time):
+        nonlocal at
+        at += timedelta(**time)
+        if wake == "timer":
+            page.clock.fast_forward(timedelta(**time) // timedelta(milliseconds=1))
+        else:
+            page.clock.set_fixed_time(at)
+            page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+
+    at = FIXED_TIME
+    battery = card(page, "Battery")
+    said = battery.locator(".chart-sentence")
+    assert said.inner_text() == "30% now. Reaches 33% at 05:30."
+    selector = battery.get_by_role("slider")
+    selector.press("Home")
+    for _ in range(12):
+        selector.press("ArrowRight")
+    chosen = page.locator(".slot-details time")
+    assert chosen.get_attribute("datetime") == "2026-01-16T18:00:00+00:00"
+    later(minutes=10)
+    pw.expect(said).to_have_text("30% at 12:00. Reaches 33% at 05:30.")
+    assert selector.get_attribute("aria-valuemax") == "47"
+    later(hours=5)
+    pw.expect(said).to_have_text(re.compile(r"^The plan expected \d+% by now\."))
+    assert selector.get_attribute("aria-valuemax") == "37"
+    assert chosen.get_attribute("datetime") == "2026-01-16T18:00:00+00:00"
+    # A tap lands on the half-hour that is drawn there.
+    box = selector.bounding_box()
+    selector.click(position={"x": box["width"] * 3.5 / 38, "y": box["height"] / 2})
+    assert chosen.get_attribute("datetime") == "2026-01-16T18:30:00+00:00"
+    later(hours=3)
+    pw.expect(chosen).to_have_count(0)
+    assert not page.locator(".chart-cursor").count()
+    later(hours=5)
+    selector.press("Home")
+    assert page.locator(".slot-details h3").inner_text() == "01:00 today"
 
 
 def test_a_selected_plan_line_marks_its_span(plan_page):
@@ -292,6 +515,11 @@ def test_today_so_far_shows_recorded_data_only(plan_page):
     assert names == ["Overnight plan", "Actual SoC", "Solar forecast", "Measured solar",
                      "Grid carbon"]
     assert "0.41 kWh" in facts[3] and "estimated" in facts[4]
+    last = next(row for row in fixture_payload("soc-full", "activity")["soc"]
+                if row["at"] == "2026-01-16T11:30:00+00:00")
+    assert last["planned_pct"] != last["actual_pct"]
+    assert facts[:2] == [f"Overnight plan\n{last['planned_pct']:.1f}%",
+                         f"Actual SoC\n{last['actual_pct']:.1f}%"]
     assert page.evaluate(CROWDING) == []
 
 
@@ -339,7 +567,7 @@ def test_a_plan_made_inside_a_half_hour_starts_there(plan_page):
     payload["timeline"]["now"] = payload["timeline"]["soc"][0]["at"] = made
     page = plan_page(payload, now=FIXED_TIME + timedelta(minutes=20))
     battery = card(page, "Battery")
-    assert battery.locator(".chart-sentence").inner_text() == "30% now. Reaches 33% at 05:30."
+    assert battery.locator(".chart-sentence").inner_text() == "30% at 12:10. Reaches 33% at 05:30."
     battery.get_by_role("slider").press("Home")
     details = battery.locator(".slot-details").inner_text()
     assert "Slot totals cover only the time still to come." in details and "30.0%" in details
@@ -375,7 +603,8 @@ def test_carbon_forecast_end_is_marked(plan_page):
     strip = card(page, "Grid carbon")
     assert strip.locator(".carbon-end").count() == 1
     assert strip.locator(".chart-flag").filter(has_text="forecast ends here").count() == 1
-    assert "The forecast ends at 06:00." in strip.inner_text()
+    assert sentence(page, "Grid carbon") == (
+        "CO2 for each kWh: lowest 85 g now, highest 215 g at 19:00. The forecast ends at 06:00.")
     assert page.evaluate(CROWDING) == []
 
 
@@ -385,7 +614,8 @@ def test_carbon_region_saves_once_and_stays_locked(plan_page, outcome):
 
     def config(route):
         if route.request.method == "GET":
-            route.continue_()
+            # Not zero, the revision of a new installation.
+            route.fulfill(json={**fixture_payload("base", "configuration"), "revision": 7})
             return
         writes.append((json.loads(route.request.post_data),
                        route.request.headers.get("x-ha-spark-request")))
@@ -395,10 +625,9 @@ def test_carbon_region_saves_once_and_stays_locked(plan_page, outcome):
             route.abort()
         else:
             route.fulfill(json={"status": "live" if outcome == "live" else "pending_restart",
-                                "revision": 1})
+                                "revision": 8})
 
     page = plan_page(routes={"/api/config": config})
-    revision = fixture_payload("base", "configuration")["revision"]
     carbon = card(page, "Grid carbon")
     carbon.get_by_role("link").click()
     carbon.get_by_role("combobox").select_option(label="London")
@@ -420,7 +649,7 @@ def test_carbon_region_saves_once_and_stays_locked(plan_page, outcome):
     else:
         assert carbon.get_by_role("button", name="Save region").is_disabled()
     page.wait_for_load_state("networkidle")
-    assert writes == [({"changes": {"carbon_region": 13}, "expected_revision": revision}, "config")]
+    assert writes == [({"changes": {"carbon_region": 13}, "expected_revision": 7}, "config")]
 
 
 def test_no_plan_still_shows_cell_safety_carbon_and_replan(plan_page):
