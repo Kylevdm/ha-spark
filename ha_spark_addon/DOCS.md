@@ -300,11 +300,16 @@ export windows, command results and notices, not half-hour asks or Axle events.
 ### Statistics screen
 
 Choose **Day**, **Week**, **Month**, **Year** or **All time**. **Previous** and **Next** step
-by that period on the household clock. In Day, choose **Hourly** or **Half-hourly**. Open a
-bucket for captured rates, session credit and cost inputs. Markers show gaps (G), statistics
-fill (F), distributed (D), lower-resolution (H) and unpriced (U) data. Axle, forecast accuracy
-and meter reconciliation can each be unavailable on their own. See [Statistics](#statistics)
-for what the figures count.
+by that period on the household clock. In Day, choose **Hourly** or **Half-hourly**. The
+largest figure is **Battery savings** for the period with its **cost** coverage; a missing
+figure reads **unavailable**, and a dash means unavailable, not zero. The other totals follow
+as rows, then the chart. **Show** picks the chart's series. Select a bar for its numbers, and
+**Open this period** moves to that day or month. **Half-hour audit** holds the captured
+rates, session credit and cost inputs for each bucket; **Daily usage** lists each day's
+figures. **Grid import provenance**, **Forecast accuracy**, **Meter reconciliation** and
+**Axle** disclose their details; each can be unavailable on its own. Markers show gaps (G),
+statistics fill (F), distributed (D), lower-resolution (H) and unpriced (U) data. See
+[Statistics](#statistics) for what the figures count.
 
 ### Settings screen
 
