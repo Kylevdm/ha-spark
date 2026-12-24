@@ -1,15 +1,34 @@
 import json
 from dataclasses import replace
 from datetime import UTC, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 
+from ha_spark.energy import horizon, planner
 from ha_spark.energy.models import DatedChargeWindow, ExportIntent, PlannerConfig
-from ha_spark.energy.planner import compute_plan
+from ha_spark.energy.plan_view import SocPoint
 from ha_spark.energy.soc_integrity import SocStatus
 from tests.sim.house import Charge, Export, Hold, SelfUse
-from tests.sim.pilot import STEP, STEPS_PER_SLOT, action_at, planner_config, planner_inputs, run
+from tests.sim.pilot import (
+    STEP,
+    STEPS_PER_SLOT,
+    PlannerError,
+    action_at,
+    plan_at,
+    planner_config,
+    run,
+)
 from tests.sim.scenario import HALF_HOUR, PlannerSettings, Scenario, generate, half_hour_starts
+
+
+@pytest.fixture(autouse=True)
+def skip_display_soc_series(monkeypatch: pytest.MonkeyPatch) -> None:
+    def empty_series(*args: object, **kwargs: object) -> tuple[SocPoint, ...]:
+        return ()
+
+    # The pilot follows the intent and SoC path, not the display series.
+    monkeypatch.setattr(planner, "_soc_series", empty_series)
 
 
 def _case_json(
@@ -60,7 +79,7 @@ def test_json_day_and_repeatability() -> None:
 
 def test_inputs_keep_whole_slots_and_sum_the_served_local_date() -> None:
     case = Scenario.model_validate_json(_case_json("2026-03-28T23:00:00Z", "23:30", "05:10"))
-    inputs = planner_inputs(case, case.start + timedelta(minutes=37), 32)
+    inputs = plan_at(case, planner_config(case), case.start + timedelta(minutes=37), 32).inputs
     geometry = inputs.geometry
     assert geometry is not None
     assert geometry.slot0_remaining_frac == pytest.approx(23 / 30)
@@ -107,7 +126,7 @@ def test_every_replan_drives_the_house() -> None:
     result = run(case)
     assert len(result.steps) == len(result.replans) * STEPS_PER_SLOT == 144 * STEPS_PER_SLOT
     for i, replan in enumerate(result.replans):
-        assert replan.plan == compute_plan(replan.inputs, result.config, replan.schedule)
+        assert replan.plan == planner.compute_plan(replan.inputs, result.config, replan.schedule)
         if i:
             assert replan.inputs.soc_now == result.steps[i * STEPS_PER_SLOT - 1].soc_after_pct
         geometry = replan.inputs.geometry
@@ -128,7 +147,7 @@ def test_planner_gets_the_household_clock_and_p90() -> None:
     case = Scenario.model_validate_json(_case_json("2026-07-12T22:00:00Z"))
     p90 = tuple(i / 100 for i in range(len(case.load.truth)))
     case = case.model_copy(update={"export_p90_kw": p90})
-    inputs = planner_inputs(case, case.start + HALF_HOUR, 32)
+    inputs = plan_at(case, planner_config(case), case.start + HALF_HOUR, 32).inputs
     assert inputs.now is not None and inputs.geometry is not None
     assert inputs.now == case.start + HALF_HOUR
     assert inputs.now.utcoffset() == timedelta(hours=1)
@@ -251,8 +270,32 @@ def test_run_rejects_non_fixed_tariffs(kind: str) -> None:
         run(Scenario.model_validate_json(json.dumps(data)))
 
 
+def test_forecast_rejects_unknown_horizon_slot(monkeypatch: pytest.MonkeyPatch) -> None:
+    case = Scenario.model_validate_json(_case_json())
+    missing = case.start + STEP
+    original = horizon.compute_horizon_geometry
+
+    def shifted(now: datetime, start: time, end: time, zone: ZoneInfo) -> horizon.HorizonGeometry:
+        geo = original(now, start, end, zone)
+        return replace(geo, slot_starts=(missing, *geo.slot_starts[1:]))
+
+    monkeypatch.setattr(horizon, "compute_horizon_geometry", shifted)
+    with pytest.raises(PlannerError) as caught:
+        plan_at(case, planner_config(case), case.start, 32)
+    assert caught.value.at == case.start
+    cause = caught.value.__cause__
+    assert isinstance(cause, ValueError)
+    assert missing.isoformat() in str(cause)
+
+
 def test_generated_cases_run() -> None:
     for seed in range(10):
         case = generate(seed)
         slots = half_hour_starts(case.start, case.days, case.time_zone)
-        assert len(run(case).steps) == len(slots) * STEPS_PER_SLOT, f"seed {seed}"
+        result = run(case)
+        assert len(result.steps) == len(slots) * STEPS_PER_SLOT, f"seed {seed}"
+        offset = timedelta(minutes=case.replan_offset_min)
+        replans = sorted({case.start, *(at + offset for at in slots)})
+        assert [r.at for r in result.replans] == replans
+        for step in result.steps:
+            assert step.replan_at == max(at for at in replans if at <= step.at)
