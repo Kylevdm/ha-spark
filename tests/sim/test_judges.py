@@ -14,6 +14,7 @@ from ha_spark.energy.models import (
     DaytimePurchase,
     DispatchSlot,
     ExportIntent,
+    ExportSkip,
     FlexibilityEvent,
     FreeSession,
     PlannerConfig,
@@ -40,7 +41,7 @@ def uneven_run() -> pilot.Run:
     })
     assert judge(case) == []
     result = pilot.run(case)
-    assert {p.edge for p in soc_points(result)} == {"start", "after"}
+    assert {p.edge for p in soc_points(result)} == {"start", "after", "target", "required"}
     return result
 
 
@@ -67,7 +68,9 @@ def skip_display(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.parametrize(("bug", "rule", "message"), [
     ("swapped-weights", 9, "after"), ("elapsed-slot", 9, "start"),
     ("refused-bought", 6, "required_kwh with refusals"), ("clock-hour", 8, "window end"),
-    ("no-dno-limit", 5, "DNO limit"), ("cap-for-floor", 9, "after"),
+    ("no-dno-limit", 5, "DNO limit"), ("no-over-limit-refusal", 5, "discharge command"),
+    ("cap-for-floor", 9, "after"), ("early-target-high", 9, "target"),
+    ("no-room-limit", 9, "required"),
     ("no-pre-window-drain", 9, "start"), ("trust-soc", 4, "plan/intent ok=True/True"),
     ("raise", 1, "planted planner error"), ("nan", 1, "charge_intent.target_soc_pct"),
     ("nondeterministic", 2, "planned_cost"), ("over-power", 7, "15.437500 kWh window capacity"),
@@ -81,10 +84,15 @@ def test_planted_bug(
         request.getfixturevalue("skip_display")
     case = (Scenario.model_validate_json(_case_json("2026-03-28T23:00:00Z", "23:30"))
             if bug == "clock-hour" else uneven_case)
+    if bug == "no-room-limit":
+        case = case.model_copy(update={"planner": case.planner.model_copy(update={
+            "strategy": "fill", "target_cap": 45.0,
+        })})
+    export_bug = bug in ("no-dno-limit", "no-over-limit-refusal")
     config = pilot.planner_config(case)
-    base = pilot.plan_at(case, config, case.start, 80 if bug == "no-dno-limit" else 32)
+    base = pilot.plan_at(case, config, case.start, 80 if export_bug else 32)
     inputs = base.inputs
-    if bug == "no-dno-limit":
+    if export_bug:
         config = replace(config, dno_export_limit_kw=1.0)
         start = case.start + HALF_HOUR
         event = FlexibilityEvent(start, start + HALF_HOUR, "export", case.start, 1)
@@ -95,7 +103,7 @@ def test_planted_bug(
     elif bug == "trust-soc":
         inputs = replace(inputs, soc=replace(inputs.soc, status=SocStatus.UNAVAILABLE))
     baseline = pilot.plan_once(inputs, config, base.zone)
-    if bug == "no-dno-limit":
+    if export_bug:
         assert baseline.plan.charge_intent.export is None
         assert any("DNO" in skip.reason for skip in baseline.plan.export_skips)
     if bug == "refused-bought":
@@ -139,6 +147,14 @@ def test_planted_bug(
         if bug == "over-power":
             # A 4.75-hour window at 3.25 kW stores 15.4375 kWh.
             return replace(plan, required_kwh=15.44)
+        if inputs.now == case.start:
+            if bug == "early-target-high":
+                return replace(plan, target_soc=plan.target_soc + 3, charge_intent=replace(
+                    intent, target_soc_pct=intent.target_soc_pct + 3,
+                ))
+            if bug == "no-room-limit":
+                # Fill requests the full window capacity even if the battery has less room.
+                return replace(plan, required_kwh=15.4375)
         return plan
 
     if bug == "clock-hour":
@@ -175,13 +191,34 @@ def test_planted_bug(
             return original_path(geo, net, schedule, export, target, cfg, purchases)
 
         monkeypatch.setattr(planner, "_soc_path", wrong_path)
+    elif bug == "no-over-limit-refusal":
+        select = planner._select_export_suffix
+
+        def admit_clipped(
+            slots: list[planner._EventSlot], available: float, schedule: TariffSchedule,
+            limits: planner._PlanningLimits, reserve: planner._Reserve | None = None,
+        ) -> tuple[list[tuple[planner._EventSlot, float]], tuple[ExportSkip, ...], float]:
+            # Feed clipped power to admission as well as to the energy ledger.
+            min_load = limits.bank.discharge_kw - limits.connection.site_export_kw
+            clipped = [s._replace(load_kw=max(s.load_kw, min_load + s.solar_kw)) for s in slots]
+            chosen, skips, spent = select(clipped, available, schedule, limits, reserve)
+            originals = {s.start: s for s in slots}
+            return [(originals[s.start], kw) for s, kw in chosen], skips, spent
+
+        monkeypatch.setattr(planner, "_select_export_suffix", admit_clipped)
     else:
         monkeypatch.setattr(planner, "compute_plan", mutated)
 
     if rule in (1, 9):
         findings = judge(case)
     else:
-        findings = judge_replan(pilot.plan_once(inputs, config, base.zone), config)
+        changed = pilot.plan_once(inputs, config, base.zone)
+        if bug == "no-over-limit-refusal":
+            export = changed.plan.charge_intent.export
+            assert export is not None
+            assert export.planned_export_kw == config.dno_export_limit_kw
+            assert export.slot_export_kw == (config.dno_export_limit_kw,)
+        findings = judge_replan(changed, config)
     assert any(f.rule == rule and message in f.message for f in findings), findings
     if bug == "refused-bought":
         assert {f.rule for f in findings} == {6}
@@ -198,21 +235,34 @@ class SocMismatch(AssertionError):
 
 
 @pytest.mark.usefixtures("skip_display")
-@pytest.mark.parametrize(("seed", "start_min", "after_min", "hours"), [
-    (0, 3, 26, 24), (4, 36, 360, 23), (5, 36, 504, 25),
-    pytest.param(46, 3, 407, 23, marks=pytest.mark.xfail(
+@pytest.mark.parametrize(("seed", "start_min", "after_min", "hours", "varied"), [
+    (0, 3, 26, 24, False), (4, 36, 360, 23, False), (5, 36, 504, 25, False),
+    (11, 1, 429, 24, True), (21, 1, 351, 23, True),
+    pytest.param(46, 3, 407, 23, False, marks=pytest.mark.xfail(
         strict=True, raises=SocMismatch, reason="#1112: battery above the target cap",
     )),
-    pytest.param(56, 1, 45, 24, marks=pytest.mark.xfail(
+    pytest.param(56, 1, 45, 24, False, marks=pytest.mark.xfail(
         strict=True, raises=SocMismatch, reason="#1113: battery below min_soc",
     )),
 ])
-def test_generated_soc_coverage(seed: int, start_min: int, after_min: int, hours: int) -> None:
+def test_generated_soc_coverage(
+    seed: int, start_min: int, after_min: int, hours: int, varied: bool,
+) -> None:
     case = generate(seed, perfect_forecast=True)
     battery = case.battery.model_copy(update={
         "true_capacity_kwh": case.battery.configured_capacity_kwh,
     })
     case = case.model_copy(update={"battery": battery})
+    if varied:
+        solar = tuple(min(sun, 0.6 * load) for sun, load in zip(
+            case.solar.truth, case.load.truth, strict=True,
+        ))
+        case = case.model_copy(update={
+            "planner": case.planner.model_copy(update={
+                "window_start": time(0, 15), "window_end": time(5, 15), "solar_haircut_k": 1.0,
+            }),
+            "solar": case.solar.model_copy(update={"truth": solar}),
+        })
     config = pilot.planner_config(case)
 
     def inspect(replan: pilot.Replan) -> None:
@@ -220,9 +270,16 @@ def test_generated_soc_coverage(seed: int, start_min: int, after_min: int, hours
 
     result = pilot.run(case, inspect=inspect)
     assert len(result.steps) == 12 * hours
-    counts = Counter(p.edge for p in soc_points(result))
+    points = list(soc_points(result))
+    counts = Counter(p.edge for p in points)
     assert counts["start"] >= start_min
     assert counts["after"] >= after_min
+    if varied:
+        assert any(p.edge == "after" and p.at > case.start
+                   and case.solar.truth[(p.at - case.start - pilot.STEP) // HALF_HOUR] > 0
+                   for p in points)
+        assert any(p.edge == "start" and (p.at - case.start) % HALF_HOUR
+                   and (p.at - case.start) % pilot.STEP == timedelta(0) for p in points)
     if findings := judge_soc(result):
         raise SocMismatch(findings)
 
@@ -233,7 +290,7 @@ def test_generated_soc_coverage(seed: int, start_min: int, after_min: int, hours
     ("tuple", "plan.charge_intent.holds[0]:"), ("naive", "plan.soc_path[0][0]:"),
     ("geometry", "geometry.slot_starts[0]:"), ("infinite", "plan.required_kwh:"),
     ("optional", "plan.charge_intent.expected_window_start_soc:"),
-    ("literal", "plan.limits_source:"),
+    ("literal", "plan.limits_source:"), ("bool-index", "geometry.window_slot_range[0]:"),
 ])
 def test_malformed_fields_are_findings(
     baseline: tuple[pilot.Replan, PlannerConfig], monkeypatch: pytest.MonkeyPatch,
@@ -245,6 +302,8 @@ def test_malformed_fields_are_findings(
     naive = replan.at.replace(tzinfo=None)
     if fault == "geometry":
         geo = replace(geo, slot_starts=(naive, *geo.slot_starts[1:]))
+    elif fault == "bool-index":
+        geo = replace(geo, window_slot_range=(True, geo.window_slot_range[1]))
     bad: object = {
         "none": None, "object": {}, "intent": replace(plan, charge_intent=cast(ChargeIntent, None)),
         "container": replace(plan, soc_path=cast(tuple[tuple[datetime, float], ...], [])),
@@ -255,6 +314,7 @@ def test_malformed_fields_are_findings(
         "optional": replace(plan, charge_intent=replace(
             plan.charge_intent, expected_window_start_soc=float("nan"))),
         "literal": replace(plan, limits_source="guess"),  # type: ignore[arg-type]
+        "bool-index": plan,
         "infinite": replace(plan, required_kwh=float("inf")), "geometry": plan,
     }[fault]  # All malformed variants are fed through the same boundary.
     calls: list[PlannerInputs] = []
@@ -273,7 +333,7 @@ def test_malformed_fields_are_findings(
 
 
 @pytest.mark.parametrize(("fault", "rule", "message"), [
-    ("below-floor", 3, "outside"),
+    ("below-floor", 3, "outside"), ("untrusted-floor", 2, "target_soc changed"),
     ("dated-target", 3, "outside"),
     ("untrusted-window", 4, "1 dated windows, 0 admissions"),
     ("untrusted-purchase", 4, "0 dated windows, 1 admissions"),
@@ -281,6 +341,10 @@ def test_malformed_fields_are_findings(
     ("import-event", 5, "outside export event"),
     ("at-event-end", 5, "outside export event"),
     ("no-export-slots", 5, "DNO limit"),
+    ("planned-export-power", 5, "DNO limit"), ("slot-export-power", 5, "DNO limit"),
+    ("export-p90", 5, "discharge command"), ("export-no-p90", 5, "without P90"),
+    ("export-served-daylight", 5, "without P90"), ("export-tomorrow-solar", 5, "discharge command"),
+    ("export-past-horizon", 5, "not a horizon slot"), ("export-short-p90", 8, "series lengths"),
     ("required_kwh", 6, "required_kwh with refusals"),
     ("target_soc", 6, "target_soc with refusals"),
     ("planned_cost", 6, "planned_cost with refusals"),
@@ -296,7 +360,7 @@ def test_malformed_fields_are_findings(
     ("driver-limit", 7, "3.25 kW effective"),
     ("supply-capacity", 7, "6.085200 kWh window capacity"),
     ("battery-capacity", 7, "window capacity"),
-    ("purchase-energy", 7, "purchase slot 0:"),
+    ("purchase-energy", 7, "purchase slot 0:"), ("purchase-elapsed", 7, "purchase slot 0:"),
     ("purchase-range", 7, "purchase range"),
     ("purchase-ledger", 7, "purchase range"),
     ("purchase-total", 7, "purchase energy_kwh"),
@@ -319,18 +383,20 @@ def test_tampered_replan(
     replan = ordinary
     inputs = ordinary.inputs
     now = ordinary.at
-    start = now + HALF_HOUR
+    start = now + (18 if fault == "export-tomorrow-solar" else 1) * HALF_HOUR
     event = FlexibilityEvent(start, start + HALF_HOUR, "export", now, 1)
-    dispatch = DispatchSlot(now, start)
+    dispatch = DispatchSlot(now, now + HALF_HOUR)
     with_dispatch = replace(inputs, dispatches=(dispatch,), dispatch_purchase_slots=(dispatch,))
-    if rule == 5:
+    if rule == 5 or fault == "export-short-p90":
         inputs = replace(inputs, flexibility_event=event, soc=replace(inputs.soc, value=80))
     elif rule == 6 and fault not in ("unmatched-window", "unoffered-window"):
         inputs = with_dispatch
     elif fault in ("dated-target", "unmatched-window", "purchase-energy", "purchase-range",
-                   "purchase-ledger", "purchase-total", "purchase-combined"):
+                   "purchase-ledger", "purchase-total", "purchase-combined", "purchase-elapsed"):
         inputs = replace(with_dispatch, dispatch_handover=True)
-    elif rule == 4:
+        if fault == "purchase-elapsed":
+            inputs = replace(inputs, now=now + 4 * pilot.STEP)
+    elif rule == 4 or fault == "untrusted-floor":
         inputs = replace(inputs, soc=replace(inputs.soc, status=SocStatus.UNAVAILABLE))
     elif fault == "supply-capacity":
         config = replace(config, supply_max_current_a=10)
@@ -346,6 +412,9 @@ def test_tampered_replan(
         assert purchase.refused
     if fault == "below-floor":
         plan = replace(plan, target_soc=config.min_soc - 1)
+    elif fault == "untrusted-floor":
+        assert inputs.soc.value == 32 and plan.target_soc > 0
+        plan = replace(plan, target_soc=0.0)
     elif fault in ("dated-target", "unmatched-window"):
         window, = intent.daytime_windows
         # Change only the target or only the match to the purchase ledger.
@@ -361,16 +430,37 @@ def test_tampered_replan(
         purchase, = admitted.plan.daytime_purchases
         assert not purchase.refused
         plan = replace(plan, daytime_purchases=(purchase,))
-    elif rule == 5:
+    elif rule == 5 or fault == "export-short-p90":
         export = intent.export
         assert export is not None
         if fault == "import-event":
             inputs = replace(inputs, flexibility_event=replace(event, direction="import"))
+        elif fault == "planned-export-power":
+            export = replace(export, planned_export_kw=config.dno_export_limit_kw + 1)
+        elif fault == "slot-export-power":
+            export = replace(export, slot_export_kw=(config.dno_export_limit_kw + 1,))
+        elif fault == "export-short-p90":
+            inputs = replace(inputs, export_p90_kw=(None,))
+        elif fault == "export-p90":
+            p90 = tuple(1.0 if s == start else None for s in geo.slot_starts)
+            inputs = replace(inputs, export_p90_kw=p90)
+        elif fault in ("export-no-p90", "export-served-daylight", "export-tomorrow-solar"):
+            sun_at = start + timedelta(days=1) if fault == "export-served-daylight" else start
+            assert sun_at in geo.slot_starts and inputs.solar_slots is not None
+            solar = tuple(1.0 if s == sun_at else sun for s, sun in zip(
+                geo.slot_starts, inputs.solar_slots, strict=True,
+            ))
+            # A series with a missing point supplies no evidence for that slot.
+            inputs = replace(inputs, solar_slots=solar, export_p90_kw=(None,) * len(solar))
+        elif fault == "export-past-horizon":
+            slot = geo.slot_starts[-1] + HALF_HOUR
+            inputs = replace(inputs, flexibility_event=replace(event, end=slot + HALF_HOUR))
+            export = replace(export, selected_slots=(slot,))
         else:
             slot = now if fault == "outside-event" else event.end
             export = (replace(export, selected_slots=(), slot_export_kw=())
                       if fault == "no-export-slots" else replace(export, selected_slots=(slot,)))
-            plan = replace(plan, charge_intent=replace(intent, export=export))
+        plan = replace(plan, charge_intent=replace(intent, export=export))
     elif fault == "expected_window_start_soc":
         plan = replace(plan, charge_intent=replace(intent, expected_window_start_soc=17.0))
     elif fault == "target_soc_pct":
@@ -402,6 +492,13 @@ def test_tampered_replan(
         purchase, = plan.daytime_purchases
         purchase = replace(purchase, energy_kwh=1.0, slot_energy_kwh=(1.0,))
         plan = replace(plan, daytime_purchases=(purchase, replace(purchase, session_id="other")))
+    elif fault == "purchase-elapsed":
+        purchase, = plan.daytime_purchases
+        window, = intent.daytime_windows
+        # Leave the start in the past so only clipping to now can catch the extra energy.
+        plan = replace(plan, daytime_purchases=(replace(
+            purchase, start=now, energy_kwh=1.0, slot_energy_kwh=(1.0,),
+        ),), charge_intent=replace(intent, daytime_windows=(replace(window, start=now),)))
     elif fault.startswith("purchase-"):
         purchase, = plan.daytime_purchases
         purchase = {
@@ -439,9 +536,11 @@ def test_tampered_replan(
 
     tampered = replace(replan, plan=plan, inputs=replace(inputs, geometry=geo))
     findings = judge_replan(tampered, config)
-    # A window from an untrusted SoC was never offered either.
-    also = {6} if fault == "untrusted-window" else set()
-    assert {f.rule for f in findings} == {2, rule} | also, findings
+    # The untrusted window has no offer; the tampered floor also differs on alternate replay.
+    also = {"untrusted-window": {6}, "untrusted-floor": {4}}.get(fault, set())
+    # A short P90 series of missing values changes no plan on replay.
+    expected = {rule} if fault == "export-short-p90" else {2, rule}
+    assert {f.rule for f in findings} == expected | also, findings
     assert any(f.rule == rule and message in f.message for f in findings), findings
 
 
@@ -555,7 +654,7 @@ def test_soc_comparison_stops_at_ineligible_slot(uneven_run: pilot.Run, conditio
     ]
 
 
-@pytest.mark.parametrize("rule", [1, 3])
+@pytest.mark.parametrize("rule", [1, 3, 4, 5, 7, 8])
 def test_invalid_plan_never_reaches_house(
     monkeypatch: pytest.MonkeyPatch, uneven_case: Scenario, rule: int,
 ) -> None:
@@ -565,13 +664,35 @@ def test_invalid_plan_never_reaches_house(
     def invalid(inputs: PlannerInputs, cfg: PlannerConfig, schedule: TariffSchedule) -> ChargePlan:
         if rule == 1:
             return cast(ChargePlan, None)
-        return replace(original(inputs, cfg, schedule), target_soc=cfg.target_cap + 1)
+        plan = original(inputs, cfg, schedule)
+        intent = plan.charge_intent
+        if rule == 3:
+            return replace(plan, target_soc=cfg.target_cap + 1)
+        if rule == 4:
+            return replace(plan, soc=replace(plan.soc, status=SocStatus.OK))
+        if rule == 5:
+            assert inputs.geometry is not None
+            start = inputs.geometry.slot_starts[0]
+            end = start + HALF_HOUR
+            export = ExportIntent(("export", start, end), start, end, 0.5, 3.68, (start,), (0.5,))
+            return replace(plan, charge_intent=replace(intent, export=export))
+        if rule == 7:
+            return replace(plan, required_kwh=100.0)
+        return replace(plan, charge_intent=replace(intent, window_end=time(5, 16)))
+
+    def rejected(case: Scenario, config: PlannerConfig, now: datetime, soc: float) -> pilot.Replan:
+        base = original_plan_at(case, config, now, soc)
+        inputs = replace(base.inputs, soc=replace(base.inputs.soc, status=SocStatus.UNAVAILABLE))
+        return pilot.plan_once(inputs, config, base.zone)
 
     def record(plan: ChargePlan, at: datetime, geometry: horizon.HorizonGeometry) -> Action:
         actions.append(at)
         return original_action(plan, at, geometry)
 
     original_action = pilot.action_at
+    original_plan_at = pilot.plan_at
+    if rule == 4:
+        monkeypatch.setattr(pilot, "plan_at", rejected)
     monkeypatch.setattr(planner, "compute_plan", invalid)
     monkeypatch.setattr(pilot, "action_at", record)
     findings = judge(uneven_case)
@@ -653,22 +774,32 @@ def test_cap_exceptions_are_local(
                            ["dated target_soc_pct 100.0%"]), findings
 
 
-def test_only_carried_happy_hour_energy_can_raise_overnight_targets() -> None:
+@pytest.mark.parametrize(("starting_soc", "solar_kwh", "extra_drain_kwh", "carried_soc"), [
+    (85.0, 0.0, 0.0, 94.825), (85.0, 0.2, 0.0, 95.825), (83.0, 0.0, 0.2, 93.075),
+])
+def test_only_carried_happy_hour_energy_can_raise_overnight_targets(
+    starting_soc: float, solar_kwh: float, extra_drain_kwh: float, carried_soc: float,
+) -> None:
     case = Scenario.model_validate_json(_case_json())
     config = pilot.planner_config(case)
-    base = pilot.plan_at(case, config, case.start, 85.0)
+    base = pilot.plan_at(case, config, case.start, starting_soc)
     session = FreeSession("happy_hour", "booked", base.at, base.at + timedelta(hours=1))
-    real = pilot.plan_once(replace(base.inputs, free_sessions=(session,),
-                                   happy_hour_remaining_kwh={"booked": 16.0}), config, base.zone)
-    # 17 kWh initially + 3 kWh bought - 1.035 kWh through 00:30 = 94.825%.
-    assert real.plan.charge_intent.expected_window_start_soc == pytest.approx(94.825)
+    solar = base.inputs.solar_slots
+    assert solar is not None
+    inputs = replace(base.inputs, free_sessions=(session,),
+                     happy_hour_remaining_kwh={"booked": 16.0},
+                     pre_window_drain_kwh=extra_drain_kwh,
+                     solar_slots=(*solar[:2], solar_kwh, *solar[3:]))
+    real = pilot.plan_once(inputs, config, base.zone)
+    # The lower starting SoC leaves room for the whole 3.25 kWh buy despite the extra drain.
+    assert real.plan.charge_intent.expected_window_start_soc == pytest.approx(carried_soc)
     assert real.plan.target_soc == real.plan.charge_intent.target_soc_pct == config.target_cap
-    for target in (94.825, 94.826):
+    for target in (carried_soc, carried_soc + 0.001):
         plan = replace(real.plan, target_soc=target, charge_intent=replace(
             real.plan.charge_intent, target_soc_pct=target,
         ))
         findings = judge_replan(replace(real, plan=plan), config)
-        assert sum(f.rule == 3 for f in findings) == (0 if target == 94.825 else 2), findings
+        assert sum(f.rule == 3 for f in findings) == (0 if target == carried_soc else 2), findings
 
 
 def test_early_replan_path_is_checked(uneven_run: pilot.Run) -> None:

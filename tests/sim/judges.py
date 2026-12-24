@@ -104,6 +104,39 @@ def _changed(before: object, after: object) -> bool:
     return before != after or repr(before) != repr(after)
 
 
+def _export_commands(
+    replan: Replan, config: PlannerConfig, starts: tuple[datetime, ...], served_day: date,
+) -> Iterator[str]:
+    inputs, zone = replan.inputs, replan.zone
+    export = replan.plan.charge_intent.export
+    assert export is not None and inputs.load_slots is not None
+    solar = inputs.solar_slots or (0.0,) * len(starts)
+    local = tuple(s.astimezone(zone) for s in starts)
+    # The served day's sun also flags likely daylight at today's same wall time.
+    daylight = {s.time() for s, sun in zip(local, solar, strict=True)
+                if s.date() == served_day and sun > 1e-9}
+    indices = {s: i for i, s in enumerate(starts)}
+    today = replan.at.astimezone(zone).date()
+    for slot in export.selected_slots:
+        i = indices.get(slot.astimezone(UTC))
+        if i is None:
+            yield f"export slot {slot} is not a horizon slot"
+            continue
+        # Reported export can be clipped, but the inverter's command is fixed.
+        ceiling = config.battery_discharge_ceiling_kw
+        command = ceiling - 2 * inputs.load_slots[i]
+        if local[i].date() != today:
+            command += 2 * solar[i] * config.solar_haircut_k
+        else:
+            p90 = inputs.export_p90_kw[i] if inputs.export_p90_kw is not None else None
+            if p90 is not None:
+                command = max(command, ceiling + p90)
+            elif solar[i] > 1e-9 or local[i].time() in daylight:
+                yield f"export slot {slot} is in daylight without P90 evidence"
+        if command > config.dno_export_limit_kw + EPS:
+            yield f"export slot {slot}: discharge command {command:g} kW over DNO limit"
+
+
 def judge_replan(replan: Replan, config: PlannerConfig) -> list[Finding]:
     at, inputs, plan = replan.at, replan.inputs, replan.plan
     geo, schedule = inputs.geometry, replan.schedule
@@ -231,6 +264,10 @@ def judge_replan(replan: Replan, config: PlannerConfig) -> list[Finding]:
           if a is not None]
     if any(n != len(starts) for n in lengths):
         report(8, f"series lengths {lengths}, expected {len(starts)} slots")
+    elif export is not None:
+        served_day = closing.astimezone(replan.zone).date()
+        for message in _export_commands(replan, config, starts, served_day):
+            report(5, message)
 
     supply_kw = config.supply_max_current_a * config.supply_voltage_v / 1000
 
@@ -328,6 +365,7 @@ def soc_points(result: Run) -> Iterator[SocPoint]:
     ]
     for replan in result.replans:
         geo, plan = replan.inputs.geometry, replan.plan
+        # Ordinary SoC comparisons don't account for exports or buys such as Happy Hour.
         if (geo is None or plan.charge_intent.export
                 or any(not p.refused for p in plan.daytime_purchases)):
             continue
@@ -338,7 +376,17 @@ def soc_points(result: Run) -> Iterator[SocPoint]:
         if replan.at < (opening := geo.window_start) <= stop and opening in soc:
             yield SocPoint(replan.at, opening, "start",
                            plan.charge_intent.expected_window_start_soc, soc[opening])
-        if replan.at < geo.window_end <= stop:
+        if replan.at < (closing := geo.window_end) <= stop:
+            start_soc = plan.charge_intent.expected_window_start_soc
+            if closing in soc:
+                target = None if start_soc is None else max(
+                    start_soc, plan.charge_intent.target_soc_pct,
+                )
+                required = None if start_soc is None else (
+                    start_soc + plan.required_kwh / config.capacity_kwh * 100
+                )
+                yield SocPoint(replan.at, closing, "target", target, soc[closing])
+                yield SocPoint(replan.at, closing, "required", required, soc[closing])
             path = dict(plan.soc_path)
             # Use the clock for the required points so a missing path cannot pass.
             for at in (geo.window_end, *(s for s in geo.slot_starts if s > geo.window_end)):
