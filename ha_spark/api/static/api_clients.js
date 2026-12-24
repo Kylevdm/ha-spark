@@ -141,6 +141,7 @@ export function ApiClientsPage({list, dates, onBusy}) {
         setBusy(true);
         onBusy(true);
         setFieldError("");
+        let unsaved = false;
         try {
             let status = 0, reply, timedOut = false;
             try {
@@ -160,6 +161,9 @@ export function ApiClientsPage({list, dates, onBusy}) {
             if (outcome.kind === "field") {
                 setFieldError(outcome.text);
             } else if (!revoking && outcome.kind === "success") {
+                // The token shows once: keep the section list and Back locked until it is
+                // acknowledged (#1086), so leaving can neither drop nor resend it.
+                unsaved = true;
                 setToken(reply.token);
                 setPhase("token");
             } else {
@@ -169,7 +173,7 @@ export function ApiClientsPage({list, dates, onBusy}) {
             }
         } finally {
             setBusy(false);
-            onBusy(false);
+            onBusy(unsaved);
         }
     }
 
@@ -200,8 +204,7 @@ export function ApiClientsPage({list, dates, onBusy}) {
         ${result ? html`<p role=${result.kind === "success" ? "status" : "alert"}>${result.text}</p>` : null}
         <p class="mode-note">Clients can read ha-spark. They can't change anything.</p>
         ${data && (data.agent_surface !== "on" || !data.agent_expose_port) ? html`<p class="mode-note">
-            A token won't work until the published API is on. Run
-            <code>ha-spark config set agent_surface=on agent_expose_port=true</code>,
+            A token won't work until the published API is on. Run <code>ha-spark config set agent_surface=on agent_expose_port=true</code>,
             map port 8098 in the add-on's Network settings, and restart the add-on.</p>` : null}
         <button type="button" class="settings-primary api-client-new" disabled=${!data || busy || loading}
             onClick=${() => begin("new")}>New client</button>
@@ -224,6 +227,7 @@ export function ApiClientsPage({list, dates, onBusy}) {
                 <label><input type="checkbox" checked=${saved} onChange=${event => {
                     const checked = event.currentTarget.checked;
                     apiClientNavigationLocked = !checked;
+                    onBusy(!checked);
                     setSaved(checked);
                 }}/>
                     I have saved the token</label>

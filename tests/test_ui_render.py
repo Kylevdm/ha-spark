@@ -683,6 +683,81 @@ def test_section_polls_for_pending_restart_without_rebasing_and_stops_on_unmount
 
 
 @pytest.mark.parametrize("preview_origin", ["base"], indirect=True)
+@pytest.mark.parametrize("width", [1280, 390])
+def test_settings_opens_on_household_facts_without_an_extra_request(settings_page, width):
+    page, origin = settings_page
+    page.set_viewport_size({"width": width, "height": 844 if width == 390 else 900})
+    reads = []
+    page.on("request", lambda request: reads.append(urlsplit(request.url).path)
+            if request.url.startswith(f"{origin}/") else None)
+    page.goto(f"{origin}/#/settings", wait_until="networkidle")
+    menu = page.get_by_role("group", name="All settings")
+    heading = page.get_by_role("heading", name="Household facts")
+    facts = menu.get_by_role("button", name="Household facts")
+    pw.expect(menu).to_be_visible()
+    pw.expect(facts).to_have_attribute("aria-current", "page")
+    if width == 1280:
+        # Household facts is open from the start; its facts load once for the list.
+        pw.expect(page.get_by_text("Tell the plan when your use will be different.",
+                                   exact=True)).to_be_visible()
+    else:
+        # Below 48rem the list shows and the rendered Household facts is hidden.
+        assert not heading.is_visible()
+        # Nothing is open here, so no row carries the open section's mark.
+        edge = "el => getComputedStyle(el).borderInlineStart"
+        planning = menu.get_by_role("button", name="Planning")
+        assert facts.evaluate(edge) == planning.evaluate(edge)
+    assert reads.count("/api/facts") == 1
+    assert reads.count("/api/api-clients") == 1
+
+    # Resizing moves only CSS: the section never remounts and nothing is read again.
+    page.set_viewport_size({"width": 390 if width == 1280 else 1280,
+                            "height": 844 if width == 1280 else 900})
+    if width == 1280:
+        assert not heading.is_visible()
+    else:
+        pw.expect(heading).to_be_visible()
+    assert reads.count("/api/facts") == 1
+    assert reads.count("/api/config") == 1
+
+
+@pytest.mark.parametrize("preview_origin", ["base"], indirect=True)
+def test_choosing_household_facts_again_keeps_a_half_filled_fact(settings_page):
+    page, origin = settings_page
+    writes = []
+    page.on("request", lambda request: writes.append(request.url)
+            if request.method != "GET" else None)
+    page.set_viewport_size({"width": 1280, "height": 900})
+    page.goto(f"{origin}/#/settings", wait_until="networkidle")
+    page.get_by_role("button", name="Add a fact", exact=True).click()
+    end = page.locator(".fact-form input[type=date]").last
+    end.fill("2026-02-20")
+    page.get_by_role("group", name="All settings").get_by_role(
+        "button", name="Household facts").click()
+    page.set_viewport_size({"width": 390, "height": 844})
+    pw.expect(end).to_be_visible()
+    pw.expect(end).to_have_value("2026-02-20")
+    assert writes == []
+
+
+@pytest.mark.parametrize("preview_origin", ["base"], indirect=True)
+def test_settings_resize_never_remounts_the_open_section(settings_page):
+    page, origin = settings_page
+    reads = []
+    page.on("request", lambda request: reads.append(urlsplit(request.url).path)
+            if request.url.startswith(f"{origin}/") else None)
+    page.set_viewport_size({"width": 1280, "height": 900})
+    open_settings_section(page, origin, "Planning")
+    edited = page.locator("#setting-min_soc")
+    edited.fill("25")
+    config_reads = reads.count("/api/config")
+    for width, height in ((390, 844), (1280, 900)):
+        page.set_viewport_size({"width": width, "height": height})
+        pw.expect(edited).to_have_value("25")
+    assert reads.count("/api/config") == config_reads
+
+
+@pytest.mark.parametrize("preview_origin", ["base"], indirect=True)
 @pytest.mark.parametrize("zone,next_label,computed_label", [
     ("Asia/Kolkata", "21:30 today", "Computed at 16-01-2026 at 17:30"),
     ("Pacific/Kiritimati", "06:00 today", "Computed at 17-01-2026 at 02:00"),
@@ -906,6 +981,71 @@ def test_api_client_create_locks_browser_back_until_token_is_acknowledged(settin
     pw.expect(popup).to_have_count(0)
     assert token not in page.content()
     assert [post.request.post_data_json for post in posts] == [{"name": "study-assistant"}]
+
+
+@pytest.mark.parametrize("preview_origin", ["base"], indirect=True)
+def test_settings_resize_keeps_an_unsaved_client_token_and_locks_back(settings_page):
+    page, origin = settings_page
+    page.set_viewport_size({"width": 1280, "height": 900})
+    token = "a" * 22 + "." + "b" * 43  # Synthetic; not a store credential.
+    posts = []
+    reads = []
+
+    def hold_create(route):
+        if route.request.method == "POST":
+            posts.append(route)
+        else:
+            reads.append(route.request.url)
+            route.continue_()
+
+    page.route(f"{origin}/api/api-clients", hold_create)
+    page.goto(f"{origin}/#/settings", wait_until="networkidle")
+    page.get_by_role("button", name="API clients").click()
+    back = page.get_by_role("button", name="‹ All settings")
+    menu = page.get_by_role("group", name="All settings")
+    page.get_by_role("button", name="New client").click()
+    form = page.get_by_role("dialog", name="New API client")
+    form.get_by_label("Name", exact=True).fill("study-assistant")
+    with page.expect_request(lambda request: request.method == "POST"):
+        form.get_by_role("button", name="Create and show token").click()
+
+    # The list stays locked while the request runs; resizing sends nothing more.
+    pw.expect(menu.get_by_role("button", name="Household facts")).to_be_disabled()
+    for width, height in ((390, 844), (1280, 900)):
+        page.set_viewport_size({"width": width, "height": height})
+        pw.expect(form.get_by_role("status")).to_have_text("Creating…")
+    page.set_viewport_size({"width": 390, "height": 844})
+    pw.expect(back).to_be_visible()
+    pw.expect(back).to_be_disabled()
+    posts[0].fulfill(json={"name": "study-assistant", "token": token})
+
+    # An unsaved token keeps the list and Back locked, at any width.
+    popup = page.get_by_role("dialog", name="Save this token now")
+    pw.expect(popup.locator("code")).to_have_text(token)
+    page.set_viewport_size({"width": 1280, "height": 900})
+    for title in ("Household facts", "Planning", "Meter history"):
+        pw.expect(menu.get_by_role("button", name=title)).to_be_disabled()
+    page.set_viewport_size({"width": 390, "height": 844})
+    pw.expect(popup.locator("code")).to_have_text(token)
+    pw.expect(back).to_be_disabled()
+    assert len(posts) == 1
+    assert len(reads) == 1
+
+    saved = popup.get_by_role("checkbox", name="I have saved the token")
+    box, line = saved.bounding_box(), saved.locator("..").bounding_box()
+    assert line["height"] < 2 * box["height"], "the tick box stands beside its words"
+    saved.check()
+    pw.expect(back).to_be_enabled()
+    saved.uncheck()
+    pw.expect(back).to_be_disabled()
+    saved.check()
+    popup.get_by_role("button", name="Close").click()
+    page.set_viewport_size({"width": 1280, "height": 900})
+    row = page.get_by_role("listitem").filter(has_text="study-assistant")
+    pw.expect(row).to_be_visible()
+    assert token not in page.content()
+    assert len(posts) == 1
+    assert len(reads) == 2
 
 
 @pytest.mark.parametrize("preview_origin", ["base"], indirect=True)

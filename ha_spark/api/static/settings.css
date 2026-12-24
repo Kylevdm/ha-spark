@@ -30,7 +30,6 @@
 }
 .settings-detail .settings-primary { background: var(--accent); color: var(--surface); font-weight: bold; }
 .settings-detail button:disabled, .settings-menu button:disabled { opacity: .65; }
-.settings-hint { display: none; }
 .meter-pull-heading { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
 .meter-pull-chip {
     padding: .1rem .55rem;
@@ -93,6 +92,8 @@
     overflow-wrap: anywhere;
 }
 .api-client-dialog label { display: block; margin-block: .65rem .25rem; }
+.api-client-dialog label:has([type="checkbox"]) { display: flex; align-items: center; gap: .5rem; }
+.api-client-dialog [type="checkbox"] { flex: none; width: 1.15rem; height: 1.15rem; margin: 0; }
 .api-client-name {
     box-sizing: border-box;
     width: 100%;
@@ -127,10 +128,17 @@
 .fact-form small { color: var(--muted); }
 .fact-form .fact-effect { padding: .5rem; background: var(--background); border-radius: .35rem; }
 @media (width < 48rem) {
+    /* Until a section is chosen the page renders Household facts; a phone shows the list. */
+    .settings-split .settings-detail { display: none; }
+    .settings-split .settings-menu button[aria-current] { border-inline-start: 1px solid var(--border); }
     .settings-split.has-page .settings-menu { display: none; }
+    .settings-split.has-page .settings-detail { display: grid; }
 }
 @media (width >= 48rem) {
     .settings-split { display: grid; grid-template-columns: minmax(12rem, 1fr) 2fr; gap: 1.5rem; }
+    .settings-split .settings-detail {
+        border-inline-start: 1px solid var(--border);
+        padding-inline-start: 1.5rem;
+    }
     .settings-detail .settings-back { display: none; }
-    .settings-hint { display: block; }
 }
