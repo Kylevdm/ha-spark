@@ -12,8 +12,11 @@ the planned power for each selected slot. The house enforces physical limits
 Neither the inverter nor the pilot repairs a plan that misses its target.
 The car adds to metered load, not the forecast. Check EV hold every five minutes
 instead of every minute. It blocks discharge, even for export, but unlike the
-real coarse hold it leaves window charging enabled. Debit session allowances
+real coarse hold it leaves window charging enabled. It ends with the car's draw;
+the add-on waits for several clear readings. Debit session allowances
 by metered import, assigning each step to the sessions open at its start.
+Times keep the zone the product's own readers give them. A dynamic price list
+starts at today's local midnight, and all its future prices are already known.
 """
 
 from collections.abc import Callable, Mapping
@@ -23,6 +26,7 @@ from zoneinfo import ZoneInfo
 
 from ha_spark.config import Settings
 from ha_spark.energy import horizon, planner, sources
+from ha_spark.energy.axle import AxleApiError, parse_axle_event
 from ha_spark.energy.dispatch_evidence import (
     DispatchEvidence,
     draw_confirmed_dispatches,
@@ -32,7 +36,6 @@ from ha_spark.energy.horizon import HorizonGeometry
 from ha_spark.energy.models import (
     ChargePlan,
     DispatchSlot,
-    FlexibilityEvent,
     FreeSession,
     PlannerConfig,
     PlannerInputs,
@@ -178,11 +181,16 @@ def _price_points(scenario: Scenario, now: datetime, zone: ZoneInfo) -> tuple[Pr
     if isinstance(tariff, FixedTariff) or tariff.import_prices is None:
         return ()
     limit = now + timedelta(hours=48)
+    midnight = now.astimezone(zone).replace(hour=0, minute=0, second=0, microsecond=0)
     points: list[PricePoint] = []
     for i, price in enumerate(tariff.import_prices):
         start = scenario.start + i * HALF_HOUR
         end = start + HALF_HOUR
-        if isinstance(tariff, IntelligentTariff) and not (end > now and start < limit):
+        if isinstance(tariff, IntelligentTariff):
+            listed = end > now and start < limit
+        else:
+            listed = start >= midnight.astimezone(UTC)
+        if not listed:
             continue
         points.append(PricePoint(start.astimezone(zone), end.astimezone(zone), price))
     return tuple(points)
@@ -195,19 +203,32 @@ def plan_at(
     now = now.astimezone(UTC)
     zone = ZoneInfo(scenario.time_zone)
     local = now.astimezone(zone)
-    ev, axle = scenario.ev, scenario.axle_event
+    ev, axle, kind = scenario.ev, scenario.axle_event, scenario.tariff.kind
     plugged = ev is not None and ev.start <= now < ev.end
     power = ev.charge_kw if ev is not None and plugged else 0.0
     evidence = DispatchEvidence() if ev is None else DispatchEvidence(
         plug_value="ev connected" if plugged else "ev disconnected", car_power_kw=power,
+        ev_status_value="charging" if power > 0 else None,
     )
+    # Octopus dispatches reach the planner in UTC, and a Home Assistant entity's in local time.
+    dispatch_zone = UTC if kind == "intelligent" else zone
     unrated = tuple(
-        DispatchSlot(d.start.astimezone(zone), d.end.astimezone(zone), d.charge_in_kwh, d.source)
+        DispatchSlot(d.start.astimezone(dispatch_zone), d.end.astimezone(dispatch_zone),
+                     d.charge_in_kwh, d.source)
         for d in scenario.dispatches if now < d.end
     )
     dispatches, _ = partition_dispatches(unrated, evidence, local)
     sessions = tuple(s for s in scenario.free_sessions if now < s.end)
     imported = session_import_kwh or {}
+    try:
+        event = parse_axle_event({
+            "start_time": axle.start.isoformat(), "end_time": axle.end.isoformat(),
+            "updated_at": axle.updated_at.isoformat(), "import_export": axle.direction,
+        } if axle is not None else None, now=now,
+            rate_gbp_kwh=axle.rate_gbp_kwh if axle is not None else 1.0)
+        event_trusted = True
+    except AxleApiError:
+        event, event_trusted = None, False
     inputs = PlannerInputs(
         soc=SocMeasurement(
             status=SocStatus.OK, observed_at=local, value=soc_pct, raw_state=str(soc_pct),
@@ -227,12 +248,8 @@ def plan_at(
             s.session_id: max(0.0, s.remaining_kwh - imported.get(s.session_id, 0.0))
             for s in sessions if s.kind == "happy_hour" and s.remaining_kwh is not None
         },
-        flexibility_event=FlexibilityEvent(
-            axle.start.astimezone(zone), axle.end.astimezone(zone), axle.direction,
-            axle.updated_at.astimezone(zone), axle.rate_gbp_kwh,
-        ) if axle is not None and now < axle.end else None,
+        flexibility_event=event, flexibility_event_trusted=event_trusted,
     )
-    kind = scenario.tariff.kind
     settings = Settings.model_construct(
         tariff_provider="octopus_intelligent" if kind == "intelligent" else kind,
         export_event_provider="axle" if axle is not None else "none",

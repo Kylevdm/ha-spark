@@ -26,7 +26,7 @@ from ha_spark.energy.soc_integrity import SocStatus
 from ha_spark.energy.tariff import TariffSchedule
 from tests.sim import pilot
 from tests.sim.house import Action, HouseInvariantError
-from tests.sim.judges import judge, judge_replan, judge_soc, soc_points
+from tests.sim.judges import SocPoint, judge, judge_replan, judge_soc, soc_points
 from tests.sim.scenario import EV, HALF_HOUR, Scenario, generate
 from tests.sim.test_pilot import _case_json
 
@@ -818,6 +818,25 @@ def test_an_idle_car_leaves_every_soc_point(uneven_run: pilot.Run) -> None:
     case = uneven_run.scenario
     idle = case.model_copy(update={"ev": EV(start=case.start, end=case.start + 9 * HALF_HOUR)})
     assert list(soc_points(replace(uneven_run, scenario=idle))) == list(soc_points(uneven_run))
+
+
+@pytest.mark.parametrize("slot", [1, 16])  # Before the charge window, and after it.
+def test_a_drawing_car_only_excludes_its_own_slot(uneven_run: pilot.Run, slot: int) -> None:
+    case = uneven_run.scenario
+    window = case.start + slot * HALF_HOUR, case.start + (slot + 1) * HALF_HOUR
+    car = case.model_copy(update={"ev": EV(start=window[0], end=window[1], charge_kw=4)})
+    kept = list(soc_points(replace(uneven_run, scenario=car)))
+
+    def clear(p: SocPoint) -> bool:
+        # A plan made in the slot compares nothing beyond its own start.
+        return p.at <= window[0] or p.replan_at >= window[1]
+
+    control = [p for p in soc_points(uneven_run) if clear(p)]
+    if slot == 1:  # The next plan, made in the following slot, is compared again.
+        assert any(p.replan_at == window[1] + timedelta(minutes=20) for p in control)
+    else:
+        assert any(p.at == window[0] for p in control)
+    assert kept == control
 
 
 def test_early_replan_path_is_checked(uneven_run: pilot.Run) -> None:

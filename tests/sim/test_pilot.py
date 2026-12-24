@@ -254,6 +254,7 @@ def test_action_precedence_and_trust() -> None:
     assert action_at(plan, end, geometry) == Hold()
     assert action_at(plan, end + HALF_HOUR, geometry) == SelfUse()
     assert action_at(plan, start, geometry, ev_hold=True) == Charge(3.25, 71)
+    assert action_at(plan, hour, geometry, ev_hold=True) == Charge(3.25, 64)
     assert action_at(plan, end + HALF_HOUR, geometry, ev_hold=True) == Hold()
     unavailable = replace(plan.soc, status=SocStatus.UNAVAILABLE)
     untrusted = replace(plan, soc=unavailable, charge_intent=replace(intent, soc=unavailable))
@@ -303,6 +304,17 @@ def test_dynamic_prices_move_the_cheap_slots() -> None:
     last = changed.inputs.dynamic_prices[-1]
     assert last.start.isoformat() == "2026-07-16T02:00:00+01:00"
     assert last.price == .40 and last.end - last.start == HALF_HOUR
+
+
+def test_dynamic_price_list_starts_at_local_midnight() -> None:
+    case = Scenario.model_validate_json(_case_json("2026-07-12T22:30Z", "23:30", "00:30"))
+    case = case.model_copy(update={"tariff": _dynamic(case, .01, .3)})
+    zone = ZoneInfo("Europe/London")
+    # 23:30 on 12 July is the first price; it leaves the list at midnight.
+    assert _plan(case).inputs.dynamic_prices[0].price == .01
+    later = _plan(case, case.start + HALF_HOUR).inputs.dynamic_prices
+    assert later[0] == PricePoint(datetime(2026, 7, 13, 0, tzinfo=zone),
+                                 datetime(2026, 7, 13, 0, 30, tzinfo=zone), .3)
 
 
 def test_intelligent_prices_keep_the_window_and_clip_the_feed() -> None:
@@ -356,6 +368,25 @@ def test_bst_dispatch_is_outside_the_local_window() -> None:
     assert not base.schedule.controlled_windows and not base.plan.charge_intent.holds
 
 
+class UnheldDispatch(AssertionError):
+    pass
+
+
+@pytest.mark.xfail(strict=True, raises=UnheldDispatch,
+                   reason="#1120: Octopus dispatches are compared in UTC")
+def test_intelligent_bst_dispatch_is_held() -> None:
+    case = Scenario.model_validate_json(_case_json("2026-07-13T04:30Z"))
+    changed = _plan(case.model_copy(update={
+        "tariff": IntelligentTariff(rate_peak=.31, rate_offpeak=.08, rate_export=.11),
+        "dispatches": (DispatchSlot(start=case.start, end=case.start + HALF_HOUR),),
+    }))
+    dispatch, = changed.inputs.dispatches
+    if dispatch.start.tzinfo is not UTC or dispatch.end.tzinfo is not UTC:
+        pytest.fail("the pilot must send UTC, as the Octopus reader does")
+    if not changed.plan.charge_intent.holds:
+        raise UnheldDispatch
+
+
 def test_dispatch_purchase_needs_draw_and_unplugging_drops_the_hold(case: Scenario) -> None:
     start = case.start
     end = start + 2 * HALF_HOUR
@@ -374,6 +405,9 @@ def test_dispatch_purchase_needs_draw_and_unplugging_drops_the_hold(case: Scenar
     assert not base.inputs.dispatch_purchase_slots and not base.plan.daytime_purchases
     idle = _plan(offered.model_copy(update={"ev": ev.model_copy(update={"charge_kw": 0})}), now)
     assert idle.inputs.dispatches and not idle.inputs.dispatch_purchase_slots
+    slow = _plan(offered.model_copy(update={"ev": ev.model_copy(update={"charge_kw": 1})}), start)
+    assert slow.inputs.dispatch_purchase_slots and slow.inputs.ev_charging
+    assert not idle.inputs.ev_charging
     assert idle.inputs.car_plugged_in and idle.inputs.ev_hold_charging is False
     away = _plan(offered, ev.end)
     assert away.inputs.unrated_dispatches == active.inputs.dispatches
@@ -456,13 +490,21 @@ def test_axle_prices_and_exports_only_for_export_events(export_case: Scenario) -
     assert not base.schedule.export_prices and base.plan.charge_intent.export is None
     event = first.inputs.flexibility_event
     assert event is not None
-    assert event.start.tzinfo == event.end.tzinfo == ZoneInfo("Europe/London")
+    assert (event.start, event.end, event.updated_at) == (axle.start, axle.end, axle.updated_at)
     export = first.plan.charge_intent.export
     assert export is not None and export.selected_slots == (axle.start,)
     assert sum(s.flows.export_kwh for s in result.steps[6:12]) == pytest.approx(1.265)
     assert ended.inputs.flexibility_event is None
     import_event = axle.model_copy(update={"direction": "import"})
     importing = run(case.model_copy(update={"axle_event": import_event}))
+    assert importing.replans[0].inputs.flexibility_event is None
+    assert importing.replans[0].inputs.flexibility_event_trusted
+    # The product refuses an event dated in the future instead of planning from it.
+    future = axle.model_copy(update={"updated_at": case.start + timedelta(minutes=6)})
+    refused = _plan(case.model_copy(update={"axle_event": future}))
+    assert refused.inputs.flexibility_event is None
+    assert not refused.inputs.flexibility_event_trusted
+    assert not refused.plan.charge_intent.export_trusted
     assert importing.replans[0].schedule.export_prices[:3] == (.11, .11, .11)
     assert all(r.plan.charge_intent.export is None for r in importing.replans)
     assert sum(s.flows.export_kwh for s in importing.steps[6:12]) == 0
@@ -519,6 +561,17 @@ def test_judging_tariffs_and_events(case: Scenario, export_case: Scenario, featu
         )})
     if features in ("axle", "overlap"):
         case = case.model_copy(update={"axle_event": axle, "battery": export_case.battery})
+    first, later = _plan(case), _plan(case, axle.start)
+    if features == "overlap":
+        # The plan won't buy from a dispatch during a paid export.
+        assert later.inputs.dispatch_purchase_slots and not later.plan.daytime_purchases
+    if features in ("handover", "refusal"):
+        assert [p.refused for p in later.plan.daytime_purchases] == [features == "refusal"]
+    if features == "sessions":
+        assert {p.overlay for p in first.plan.daytime_purchases} == {
+            "free_electricity", "happy_hour"}
+    if features in ("axle", "overlap"):
+        assert first.inputs.flexibility_event is not None
     findings = judge(case)
     if features == "dynamic" and findings:
         assert all(f.rule == 9 and ": expected " in f.message and f.message.startswith("after ")
