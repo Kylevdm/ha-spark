@@ -1,0 +1,280 @@
+"""Replayable inputs for invented houses, with truth separate from forecasts."""
+
+from datetime import UTC, datetime, time, timedelta
+from math import pi, sin
+from random import Random
+from typing import Annotated, Literal, Self
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+
+Energy = Annotated[float, Field(ge=0, le=1000)]  # kWh
+Power = Annotated[float, Field(ge=0, le=100)]  # kW
+Percent = Annotated[float, Field(ge=0, le=100)]
+Efficiency = Annotated[float, Field(ge=0.01, le=1)]
+Price = Annotated[float, Field(ge=-10, le=10)]  # GBP/kWh
+HALF_HOUR = timedelta(minutes=30)
+# The planner's horizon can run to the window start two local days ahead: 49 real hours
+# across the autumn clock change, plus the part slot it starts in.
+TAIL_SLOTS = 100
+
+
+def _utc(value: datetime) -> datetime:
+    try:
+        return value.astimezone(UTC)
+    except OverflowError as exc:
+        raise ValueError("instant must fit in the UTC calendar") from exc
+
+
+def _naive(value: time) -> time:
+    if value.tzinfo is not None:
+        raise ValueError("a daily window time is household wall time, without a zone")
+    return value
+
+
+WallTime = Annotated[time, AfterValidator(_naive)]
+Instant = Annotated[AwareDatetime, AfterValidator(_utc)]
+
+
+def half_hour_starts(
+    start: datetime, days: int, time_zone: str, *, include_tail: bool = False
+) -> tuple[datetime, ...]:
+    """Index real half-hours in UTC, ending at the same local wall time days later."""
+    try:
+        zone = ZoneInfo(time_zone)
+    except (ValueError, ZoneInfoNotFoundError) as exc:
+        raise ValueError("time_zone must be an IANA zone name") from exc
+    if start.utcoffset() is None:
+        raise ValueError("start must be timezone-aware")
+    first = start.astimezone(UTC)
+    local = first.astimezone(zone)
+    if local.minute % 30 or local.second or local.microsecond:
+        raise ValueError("start must be on a local half-hour boundary")
+    wall_end = local.replace(tzinfo=None) + timedelta(days=days)
+    # Take the first occurrence of an ambiguous end; a skipped end cannot be represented.
+    end = wall_end.replace(tzinfo=zone, fold=0).astimezone(UTC)
+    if end.astimezone(zone).replace(tzinfo=None) != wall_end:
+        raise ValueError("scenario end falls in a clock gap")
+    count, remainder = divmod(end - first, HALF_HOUR)
+    if remainder:
+        raise ValueError("scenario must span whole real half-hours")
+    return tuple(first + i * HALF_HOUR for i in range(count + (TAIL_SLOTS if include_tail else 0)))
+
+
+class Model(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True, allow_inf_nan=False)
+
+
+class Battery(Model):
+    true_capacity_kwh: float = Field(gt=0, le=1000)
+    configured_capacity_kwh: float = Field(gt=0, le=1000)
+    starting_soc_pct: Percent
+    charge_limit_kw: Power
+    discharge_limit_kw: Power
+    charge_efficiency: Efficiency
+    solar_efficiency: Efficiency = 1.0
+
+    @property
+    def starting_kwh(self) -> float:
+        # Rounding must not start a full battery above its capacity.
+        return min(
+            self.true_capacity_kwh, self.true_capacity_kwh * self.starting_soc_pct / 100
+        )
+
+
+class PlannerSettings(Model):
+    voltage_v: float = Field(gt=0, le=1000)
+    min_soc: Percent
+    target_cap: Percent
+    solar_haircut_k: float = Field(ge=0, le=1)
+    window_start: WallTime
+    window_end: WallTime
+    dno_export_limit_kw: Power
+    supply_max_current_a: float = Field(ge=0, le=1000)
+    supply_voltage_v: float = Field(gt=0, le=1000)
+    buffer_pct: Percent
+    strategy: Literal["deficit", "fill"] = "deficit"
+    driver_kind: Literal["solis", "alphaess"] = "solis"
+
+    @model_validator(mode="after")
+    def check_soc_range(self) -> Self:
+        if self.min_soc >= self.target_cap:
+            raise ValueError("min_soc must be less than target_cap")
+        return self
+
+
+class Series(Model):
+    truth: tuple[Energy, ...]
+    forecast: tuple[Energy, ...] | None = None  # None shares the truth series.
+
+
+class FixedRates(Model):
+    rate_peak: Price
+    rate_offpeak: Price
+    rate_export: Price
+
+
+class FixedTariff(FixedRates):
+    kind: Literal["fixed"] = "fixed"
+
+
+class IntelligentTariff(FixedRates):
+    kind: Literal["intelligent"] = "intelligent"
+    import_prices: tuple[Price, ...] | None = None
+
+
+class DynamicTariff(FixedRates):  # The two rates are the planner's fallback.
+    kind: Literal["dynamic"] = "dynamic"
+    import_prices: tuple[Price, ...]
+
+
+class Window(Model):
+    start: Instant
+    end: Instant
+
+    @model_validator(mode="after")
+    def check_order(self) -> Self:
+        if self.end <= self.start:
+            raise ValueError("end must be after start")
+        return self
+
+
+class DispatchSlot(Window):
+    charge_in_kwh: Energy = 0.0
+    source: str = ""
+
+
+class FreeSession(Window):
+    kind: Literal["free_electricity", "happy_hour"]
+    session_id: str
+    remaining_kwh: Energy | None = None  # Happy Hour allowance; None is unknown, not zero.
+
+
+class AxleEvent(Window):
+    direction: Literal["import", "export"]
+    updated_at: Instant
+    rate_gbp_kwh: Price
+
+
+class EV(Window):
+    charge_kw: Power = 0.0  # Zero describes a plugged-in car not drawing power.
+
+
+class StatusFault(Window):
+    kind: Literal[
+        "soc_unreadable", "soc_stuck", "solar_forecast_missing",
+        "dispatch_unreadable", "event_unreadable", "replan_missed",
+    ]
+
+
+class SocOffset(Window):
+    kind: Literal["soc_offset"] = "soc_offset"
+    offset_pct: float = Field(ge=-100, le=100)
+
+
+class ForecastError(Window):
+    kind: Literal["solar_forecast_wrong", "load_forecast_wrong"]
+    multiplier: float = Field(ge=0, le=10)
+
+
+class ReducedCapacity(Window):
+    kind: Literal["true_capacity_below_configured"] = "true_capacity_below_configured"
+    true_capacity_kwh: float = Field(gt=0, le=1000)
+
+
+Fault = Annotated[
+    StatusFault | SocOffset | ForecastError | ReducedCapacity, Field(discriminator="kind")
+]
+Tariff = Annotated[FixedTariff | DynamicTariff | IntelligentTariff, Field(discriminator="kind")]
+
+
+class Scenario(Model):
+    seed: int = Field(ge=-(2**63), lt=2**63)
+    start: Instant
+    days: int = Field(ge=1, le=7)
+    time_zone: str
+    battery: Battery
+    planner: PlannerSettings
+    load: Series
+    solar: Series
+    tariff: Tariff
+    export_p90_kw: tuple[Power | None, ...] | None = None  # Evidence, not an energy forecast.
+    dispatches: tuple[DispatchSlot, ...] = ()
+    dispatch_handover: bool = False
+    free_sessions: tuple[FreeSession, ...] = ()
+    axle_event: AxleEvent | None = None
+    ev: EV | None = None
+    faults: tuple[Fault, ...] = ()
+
+    @model_validator(mode="after")
+    def check_series_and_capacity(self) -> Self:
+        try:
+            count = len(half_hour_starts(self.start, self.days, self.time_zone, include_tail=True))
+        except OverflowError as exc:
+            raise ValueError("scenario and forecast tail must fit in the calendar") from exc
+        for name, series in (("load", self.load), ("solar", self.solar)):
+            if len(series.truth) != count or (
+                series.forecast is not None and len(series.forecast) != count
+            ):
+                raise ValueError(f"{name} truth and forecast must cover {count} half-hours")
+        prices = None if isinstance(self.tariff, FixedTariff) else self.tariff.import_prices
+        for name, values in (("import prices", prices), ("export P90", self.export_p90_kw)):
+            if values is not None and len(values) != count:
+                raise ValueError(f"{name} must cover {count} half-hours")
+        for fault in self.faults:
+            if isinstance(fault, ReducedCapacity) and (
+                fault.true_capacity_kwh >= self.battery.configured_capacity_kwh
+            ):
+                raise ValueError("capacity fault must be below configured capacity")
+        return self
+
+
+def _local_hour(at: datetime, zone: ZoneInfo) -> float:
+    local = at.astimezone(zone)
+    return local.hour + local.minute / 60
+
+
+def generate(seed: int, *, perfect_forecast: bool = False) -> Scenario:
+    rng = Random(seed)
+    time_zone = "Europe/London"
+    # Bias starts towards clock changes so a short hunt exercises both.
+    month, day = rng.choice(((3, 29), (7, 1), (10, 25)))
+    zone = ZoneInfo(time_zone)
+    start = datetime(2026, month, day, tzinfo=zone) + timedelta(days=rng.randint(-1, 1))
+    slots = half_hour_starts(start, 1, time_zone, include_tail=True)
+    # Size each house so that some plans need no charge, some a part and some hit the cap.
+    load_scale = rng.uniform(4, 24) / 48
+    solar_peak = rng.choice((0.0, rng.uniform(0.2, 2.5)))
+    load = tuple(load_scale * rng.uniform(0.2, 1.8) for _ in slots)
+    solar = tuple(
+        solar_peak * rng.uniform(0.3, 1) * max(0.0, sin(pi * (_local_hour(slot, zone) - 6) / 12))
+        for slot in slots
+    )
+
+    def series(truth: tuple[float, ...]) -> Series:
+        forecast = None if perfect_forecast else tuple(v * rng.uniform(0.6, 1.4) for v in truth)
+        return Series(truth=truth, forecast=forecast)
+
+    capacity = rng.uniform(5, 30)
+    window_start, window_end = rng.choice((
+        (time(23, 30), time(5, 30)), (time(0, 30), time(4, 30)), (time(1), time(6)),
+    ))
+    return Scenario(
+        seed=seed, start=start, days=1, time_zone=time_zone,
+        battery=Battery(
+            configured_capacity_kwh=capacity,
+            true_capacity_kwh=capacity * rng.choice((0.7, 0.85, 1.0)),
+            starting_soc_pct=rng.uniform(0, 100), charge_limit_kw=rng.uniform(2, 6),
+            discharge_limit_kw=rng.uniform(2, 6), charge_efficiency=rng.uniform(0.75, 1),
+        ),
+        planner=PlannerSettings(
+            voltage_v=52, min_soc=rng.uniform(5, 30), target_cap=rng.uniform(75, 100),
+            solar_haircut_k=rng.uniform(0.6, 1), window_start=window_start,
+            window_end=window_end, dno_export_limit_kw=rng.uniform(1, 6),
+            supply_max_current_a=rng.uniform(25, 80), supply_voltage_v=230,
+            buffer_pct=rng.choice((0.0, rng.uniform(5, 30))),
+            strategy=rng.choice(("deficit", "deficit", "fill")),
+        ),
+        load=series(load), solar=series(solar),
+        tariff=FixedTariff(rate_peak=0.31, rate_offpeak=0.08, rate_export=0.11),
+    )
