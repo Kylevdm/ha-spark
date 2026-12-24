@@ -134,3 +134,19 @@ def test_each_screen_has_its_stylesheet_after_the_shared_one() -> None:
     page = (STATIC / "index.html").read_text(encoding="utf-8")
     assert re.findall(r'href="static/([\w-]+)\.css"', page) == ["app", *SCREEN_CSS]
     assert {path.stem for path in STATIC.rglob("*.css")} == {"app", *SCREEN_CSS}
+
+
+def test_no_style_is_left_without_a_use() -> None:
+    script = "\n".join(path.read_text() for path in STATIC.rglob("*.js")
+                       if "vendor" not in path.parts)
+    # Classes a script builds from a value: `is-${copy.tone}`, `soc-${kind}`, carbon bands.
+    built = {f"is-{tone}" for tone in re.findall(r'tone: "(\w+)"', script)}
+    built |= {"soc-planned", "soc-actual", *CARBON}
+    unused = []
+    for path in sorted(STATIC.rglob("*.css")):
+        css = re.sub(r"/\*.*?\*/", "", path.read_text(), flags=re.S)
+        selectors = " ".join(re.findall(r"([^{};]+)\{", css))
+        unused += [f"{path.name}: .{name}"
+                   for name in sorted(set(re.findall(r"\.([a-zA-Z][\w-]*)", selectors)) - built)
+                   if not re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", script)]
+    assert unused == []

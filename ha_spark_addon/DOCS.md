@@ -318,12 +318,12 @@ by that period on the household clock. In Day, choose **Hourly** or **Half-hourl
 largest figure is **Battery savings** for the period with its **cost** coverage; a missing
 figure reads **unavailable**, and a dash means unavailable, not zero. The other totals follow
 as rows, then the chart. **Show** picks the chart's series. Select a bar for its numbers, and
-**Open this period** moves to that day or month. **Half-hour audit** holds the captured
-rates, session credit and cost inputs for each bucket; **Daily usage** lists each day's
-figures. **Grid import provenance**, **Forecast accuracy**, **Meter reconciliation** and
-**Axle** disclose their details; each can be unavailable on its own. Markers show gaps (G),
-statistics fill (F), distributed (D), lower-resolution (H) and unpriced (U) data. See
-[Statistics](#statistics) for what the figures count.
+**Open this period** moves to that day or month. In Half-hourly, **Half-hour audit** holds the
+captured rates, session credit and cost inputs for each bucket; with daily bars, **Daily usage**
+lists each day's figures. **Grid import provenance**, **Forecast accuracy**,
+**Meter reconciliation** and **Axle** disclose their details; each can be unavailable on its own.
+Markers show gaps (G), statistics fill (F), distributed (D), lower-resolution (H) and
+unpriced (U) data. See [Statistics](#statistics) for what the figures count.
 
 ### Settings screen
 
