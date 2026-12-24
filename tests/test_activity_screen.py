@@ -69,7 +69,7 @@ for (const canary of ['private_canary', 'constructor', '__proto__']) {
         ['Other window 23:45–19-07-2026 00:15', 'Accepted 22:00', '£0.40/kWh',
          'Other stop reason']);
 }
-assert.equal(T.nothingWritten, 'Nothing was written while in Observe');
+assert.equal(T.nothingWritten, 'ha-spark wrote nothing by itself in Observe');
 """)
 
 
@@ -90,17 +90,20 @@ assert.equal(modeChangeTime(seen), 'Seen at 09:12');
 """)
 
 
-def test_mode_count_and_ribbon_ignore_other_kinds():
+def test_counts_ignore_other_event_kinds():
     payload = json.dumps(fixture_payload("activity-mode", "activity"))
     run_node(f"const payload = {payload};" + """
 payload.events.push({kind: 'private_canary', at: '2026-01-16T12:12:00+00:00'});
 assert.deepEqual(activity.countItems(payload).slice(-4), [
     ['Mode changes', 3], ['Export windows', 0], ['Command results', 0], ['Notifications', 0],
 ]);
-const cells = activity.dayCells(payload);
-assert.ok(cells[18].marker);  // 09:12 mode change
-assert.ok(cells[17].marker);  // 08:30 Axle event
-assert.ok(!cells[24].marker);  // unsupported event
+// An unknown kind makes no entry: the list holds the day's asks, Axle and mode changes.
+const entries = activity.listEntries(payload, 'all');
+assert.equal(entries.length, activity.planRuns(payload).length + 4);
+assert.equal(entries.filter(entry => entry.kind === 'mode').length, 3);
+assert.equal(entries.filter(entry => entry.kind === 'axle').length, 1);
+assert.ok(entries.some(entry => entry.kind === 'mode' && entry.at === '2026-01-16T09:12:00+00:00'));
+assert.ok(!entries.some(entry => entry.kind === 'private_canary'));
 """)
 
 
@@ -110,7 +113,7 @@ assert.ok(!cells[24].marker);  // unsupported event
     ("activity-empty", [0, 0, 0, 0, 0, "unavailable"]),
     ("activity-fresh", ["unavailable", "unavailable", "unavailable"]),
 ])
-def test_glance_counts(scenario, values):
+def test_counts(scenario, values):
     payload = json.dumps(fixture_payload(scenario, "activity"))
     run_node(f"assert.deepEqual(activity.countItems({payload}).map(([, value]) => value), "
              f"{json.dumps(values)});")
@@ -156,16 +159,13 @@ for (const code of ['private_canary', 'constructor', '__proto__']) {
 """)
 
 
-def test_event_grouping_counts_and_dots():
+def test_event_grouping_counts_and_export_windows():
     payload = json.dumps(fixture_payload("activity-events", "activity"))
     run_node(f"const payload = {payload};" + """
-const {countItems, dayCells, exportWindows} = activity;
+const {countItems, exportWindows} = activity;
 assert.deepEqual(countItems(payload).slice(-4), [
     ['Mode changes', 3], ['Export windows', 1], ['Command results', 3], ['Notifications', 2],
 ]);
-const markers = dayCells(payload);
-for (const index of [18, 19, 20, 22, 39, 40]) assert.ok(markers[index].marker);
-assert.ok(!markers[16].marker);  // ordinary command result, no card
 const [first] = exportWindows(payload);
 assert.deepEqual(first.map(e => e.code), ['armed', 'started', 'cleanup_verified']);
 const second = {...first[0], code: 'accepted', window: {
@@ -176,33 +176,160 @@ assert.deepEqual(groups.map(group => group.map(e => e.code)),
     [['armed', 'armed', 'cleanup_verified'], ['accepted']]);
 assert.deepEqual(exportWindows({events: [{...second, code: 'tripped',
     at: '2026-01-17T00:05:00+00:00'}]}).map(group => group.map(e => e.code)), [['tripped']]);
+// Each window is one entry, placed by its newest event.
+const exports = activity.listEntries(payload, 'export');
+assert.deepEqual(exports.map(entry => entry.at), ['2026-01-16T11:01:00+00:00']);
+assert.deepEqual(exports[0].events.map(event => event.code),
+    ['armed', 'started', 'cleanup_verified']);
 """)
 
 
-def test_ribbon_uses_instant_arithmetic_at_clock_changes():
+def test_six_equal_half_hours_make_one_entry_and_each_split_breaks_it():
     run_node("""
-const {dayCells} = activity;
-const empty = {slots: [], axle_events: []};
-const cells = (start, end, data = empty) => dayCells({day: {start, end}, ...data});
-assert.equal(cells('2026-01-16T00:00:00+00:00', '2026-01-17T00:00:00+00:00').length, 48);
-assert.equal(cells('2026-03-29T00:00:00+00:00', '2026-03-30T00:00:00+01:00').length, 46);
-const autumn = cells('2026-10-25T00:00:00+01:00', '2026-10-26T00:00:00+00:00', {
-    slots: [{slot_start: '2026-10-25T01:00:00+01:00', ask: 'charge', operating_mode: 'observe'},
-            {slot_start: '2026-10-25T01:00:00+00:00', ask: 'hold'},
-            {slot_start: '2026-10-25T01:30:00+00:00', ask: 'canary'}],
-    axle_events: [{start: '2026-10-25T01:05:00+00:00'}],
+const {planRuns, countItems} = activity;
+const start = Date.parse('2026-01-16T05:00:00+00:00');
+const at = i => new Date(start + i * 1800000).toISOString().slice(0, 19) + '+00:00';
+const base = {day: {start: '2026-01-16T00:00:00+00:00', end: '2026-01-17T00:00:00+00:00'},
+              sources: {readiness_slots: 'ok', axle_events: 'ok', activity: 'ok'},
+              axle_events: [], events: []};
+const slot = (i, extra = {}) => ({slot_start: at(i), ask: 'charge',
+    charge_window_fraction: 1, charge_current_a: 24, export_kw: 0, hold_state: 'not_held',
+    operating_mode: 'optimise', native_mode: null, ...extra});
+const payload = changes => ({...base,
+    slots: [10, 11, 12, 13, 14, 15].map(i => slot(i, changes[i]))});
+// Six equal half-hours are one entry that opens to six.
+assert.deepEqual(planRuns(payload({})).map(run => run.slots.length), [6]);
+const [run] = planRuns(payload({}));
+assert.equal(run.at, '2026-01-16T10:00:00+00:00');
+assert.equal(run.endAt, '2026-01-16T13:00:00+00:00');
+assert.equal(run.endClock, '13:00');
+// The counts stay in half-hours, whatever the grouping.
+assert.equal(countItems(payload({})).find(([label]) => label === 'Asked to charge')[1], 6);
+// A changed current, mode, hold or export splits it; so does a missing half-hour.
+const splits = {
+    current: {12: {charge_current_a: 12}},
+    mode: {12: {operating_mode: 'observe'}},
+    hold: {12: {hold_state: 'held'}},
+    export: {12: {export_kw: 2.5}},
+    missing: null,
+};
+for (const [name, change] of Object.entries(splits)) {
+    const slots = payload(change ?? {}).slots;
+    const day = {...base, slots: name === 'missing'
+        ? slots.filter(slot => slot.slot_start !== at(12)) : slots};
+    const runs = planRuns(day);
+    assert.deepEqual(runs.map(entry => entry.slots.length),
+        name === 'missing' ? [2, 3] : [2, 1, 3], name);
+    for (const entry of runs) {
+        assert.equal(new Set(entry.slots.map(slot => slot.slot_start)).size, entry.slots.length);
+    }
+}
+// A recorded event between equal half-hours breaks nothing.
+const withEvent = {...payload({}), events: [
+    {kind: 'mode_change', at: at(13), from: 'optimise', to: 'optimise', seen: false,
+     requester: 'cli'}]};
+assert.deepEqual(planRuns(withEvent).map(run => run.slots.length), [6]);
+""")
+
+
+def test_grouping_uses_instant_arithmetic_at_clock_changes():
+    run_node("""
+const {planRuns, listEntries} = activity;
+const empty = {sources: {}, axle_events: [], events: []};
+const day = (start, end, data = empty) => ({day: {start, end}, ...data});
+// A plain day, a short day and a long day all keep every half-hour.
+const plain = day('2026-01-16T00:00:00+00:00', '2026-01-17T00:00:00+00:00', {
+    slots: [{slot_start: '2026-01-16T01:00:00+00:00', ask: 'charge', operating_mode: 'observe',
+             charge_window_fraction: 1, charge_current_a: 24, export_kw: 0,
+             hold_state: 'not_held'}]});
+assert.deepEqual(planRuns(plain).map(run => [run.at, run.endClock]),
+    [['2026-01-16T01:00:00+00:00', '01:30']]);
+const spring = day('2026-03-29T00:00:00+00:00', '2026-03-30T00:00:00+01:00', {
+    slots: [{slot_start: '2026-03-29T00:30:00+00:00', ask: 'charge', operating_mode: 'optimise',
+             charge_window_fraction: 1, charge_current_a: 24, export_kw: 0, hold_state: 'not_held'},
+            {slot_start: '2026-03-29T02:00:00+01:00', ask: 'charge', operating_mode: 'optimise',
+             charge_window_fraction: 1, charge_current_a: 24, export_kw: 0,
+             hold_state: 'not_held'}]});
+// 46 half-hours: the 00:30 and 02:00 cells are 30 minutes apart as instants, so they are
+// one entry, never compared as wall-clock text. The end lands on the 02:30 household clock.
+assert.deepEqual(planRuns(spring).map(run => [run.slots.length, run.endClock]), [[2, '02:30']]);
+const autumn = day('2026-10-25T00:00:00+01:00', '2026-10-26T00:00:00+00:00', {
+    slots: [{slot_start: '2026-10-25T01:00:00+01:00', ask: 'charge', operating_mode: 'observe',
+             charge_window_fraction: 1, charge_current_a: 24, export_kw: 0, hold_state: 'not_held'},
+            {slot_start: '2026-10-25T01:00:00+00:00', ask: 'hold', operating_mode: 'optimise',
+             charge_window_fraction: 0, charge_current_a: null, export_kw: 0, hold_state: 'held'},
+            {slot_start: '2026-10-25T01:30:00+00:00', ask: 'canary', operating_mode: 'optimise',
+             charge_window_fraction: 0, charge_current_a: null, export_kw: 0,
+             hold_state: 'not_held'}],
+    axle_events: [{direction: 'export', start: '2026-10-25T01:05:00+00:00',
+                   end: '2026-10-25T01:35:00+00:00', accepted_at: '2026-10-25T00:40:00+01:00',
+                   committed_kwh: null, rate_gbp_kwh: null, cancelled_at: null,
+                   stop_reason: null}],
 });
-assert.equal(autumn.length, 50);
-assert.deepEqual(autumn[2], {tone: 'is-charge', observe: true, marker: false});
-assert.deepEqual(autumn[4], {tone: 'is-hold', observe: false, marker: true});
-assert.deepEqual(autumn[5], {tone: 'is-empty', observe: false, marker: false});
+// 50 half-hours: the repeated hour is two entries, sorted by instant.
+const runs = planRuns(autumn);
+assert.equal(runs.length, 3);
+assert.deepEqual(runs.map(run => run.at),
+    ['2026-10-25T01:00:00+01:00', '2026-10-25T01:00:00+00:00', '2026-10-25T01:30:00+00:00']);
+assert.deepEqual(runs.map(run => run.words), ['Charge 24 A', 'Hold', 'Ask not recorded']);
+const entries = listEntries({...autumn, slots: []}, 'all');
+assert.deepEqual(entries.map(entry => [entry.kind, entry.at]),
+    [['axle', '2026-10-25T01:05:00+00:00']]);
+// A run that reaches the day end takes the day's own clock, not a computed one.
+const fullDay = {...autumn, slots: [
+    {...autumn.slots[0], slot_start: '2026-10-25T23:30:00+00:00'}], axle_events: []};
+assert.deepEqual(planRuns(fullDay).map(run => [run.at, run.endAt, run.endClock]),
+    [['2026-10-25T23:30:00+00:00', '2026-10-26T00:00:00+00:00', '24:00']]);
+""")
+
+
+def test_parts_run_newest_first_and_hold_every_entry():
+    run_node("""
+const {dayPartList} = activity;
+const slot = at => ({slot_start: at, ask: 'none', operating_mode: 'optimise',
+    charge_window_fraction: 0, charge_current_a: null, export_kw: 0, hold_state: 'not_held'});
+const payload = {day: {start: '2026-01-16T00:00:00+00:00', end: '2026-01-17T00:00:00+00:00',
+                      date: '2026-01-16'}, sources: {}, axle_events: [], events: [
+    {kind: 'notification', at: '2026-01-16T21:00:00+00:00', code: 'v2l_request'},
+    {kind: 'mode_change', at: '2026-01-16T13:10:00+00:00', from: 'observe', to: 'optimise',
+     seen: false, requester: 'cli'},
+    {kind: 'command', at: '2026-01-16T06:40:00+00:00', command: 'reprobe', outcome: 'applied'},
+], slots: [slot('2026-01-16T23:00:00+00:00'), slot('2026-01-16T22:00:00+00:00'),
+           slot('2026-01-16T09:30:00+00:00'), slot('2026-01-16T03:00:00+00:00')]};
+const parts = activity.dayPartList(payload, 'all');
+assert.deepEqual(parts.map(part => part.title), ['Evening', 'Afternoon', 'Morning', 'Night']);
+// The newest entry leads the page, and each day part leads with its own newest.
+const flat = parts.flatMap(part => part.entries);
+assert.equal(flat[0].at, '2026-01-16T23:00:00+00:00');
+assert.equal(Math.max(...flat.map(entry => Date.parse(entry.at))), Date.parse(flat[0].at));
+for (const part of parts) {
+    const times = part.entries.map(entry => Date.parse(entry.at));
+    assert.deepEqual([...times].sort((a, b) => b - a), times, part.title);
+}
+// Empty parts are left out, and an entry sits where it starts.
+const evening = parts[0].entries.map(entry => entry.at);
+assert.deepEqual(evening, ['2026-01-16T23:00:00+00:00', '2026-01-16T22:00:00+00:00',
+                          '2026-01-16T21:00:00+00:00']);
+const afternoon = parts.find(part => part.title === 'Afternoon');
+assert.deepEqual(afternoon.entries.map(entry => entry.at), ['2026-01-16T13:10:00+00:00']);
+const filtered = activity.dayPartList(payload, 'notification');
+assert.deepEqual(filtered.map(part => [part.title, part.entries.map(entry => entry.at)]),
+    [['Evening', ['2026-01-16T21:00:00+00:00']]]);
+assert.deepEqual(activity.dayPartList({...payload, slots: [], events: []}, 'all'), []);
+// Each part starts exactly on its hour.
+const edges = ['05:59', '06:00', '11:59', '12:00', '16:59', '17:00'].map(time =>
+    ({kind: 'notification', at: `2026-01-16T${time}:00+00:00`, code: 'v2l_request'}));
+assert.deepEqual(activity.dayPartList({...payload, slots: [], events: edges}, 'all')
+    .map(part => [part.title, part.entries.map(entry => entry.at.slice(11, 16))]),
+    [['Evening', ['17:00']], ['Afternoon', ['16:59', '12:00']], ['Morning', ['11:59', '06:00']],
+     ['Night', ['05:59']]]);
 """)
 
 
 def test_row_mode_is_recorded_only_and_fades_native_observe():
     payload = json.dumps(fixture_payload("native", "activity"))
     run_node(f"const payload = {payload};" + """
-const {rowMode, dayCells, modeWords} = activity;
+const {rowMode, planRuns, modeWords} = activity;
 for (const mode of ['observe', 'protect', 'optimise']) {
     assert.equal(rowMode({operating_mode: 'authority_unknown', native_mode: mode}), mode);
     assert.equal(rowMode({operating_mode: 'protect', native_mode: mode}), 'protect');
@@ -211,8 +338,14 @@ for (const mode of ['unknown', null, 'other']) {
     assert.equal(modeWords(rowMode({operating_mode: 'authority_unknown', native_mode: mode})),
                  'mode not recorded');
 }
-assert.equal(dayCells(payload).filter(cell => cell.observe).length,
+// Every native Observe half-hour carries the Observe note, grouped or not: a run only
+// joins slots with the same recorded mode, so counting the runs' slots counts the slots.
+assert.equal(planRuns(payload).flatMap(run => run.mode === 'observe' ? run.slots : []).length,
              payload.slots.filter(slot => slot.native_mode === 'observe').length);
+// Equal asks with different recorded modes never join.
+for (const run of planRuns(payload)) {
+    assert.ok(run.slots.every(slot => activity.rowMode(slot) === run.mode));
+}
 """)
 
 
@@ -243,6 +376,11 @@ const complete = {...payload, soc: [...payload.soc].reverse().map(p => ({...p, a
 const joined = recordedSoc(complete, start, end);
 assert.equal(joined.segments.length, 1);
 assert.equal(joined.segments[0][4].epoch - joined.segments[0][2].epoch, 3600000);
+// The 50 cells of the repeated-hour day are one entry that loses nothing.
+const runs = activity.planRuns(payload);
+assert.deepEqual(runs.flatMap(run => run.slots).length, payload.slots.length);
+assert.deepEqual(runs.map(run => run.slots.length), [payload.slots.length]);
+assert.equal(runs[0].endClock, '12:00');
 """)
 
 
