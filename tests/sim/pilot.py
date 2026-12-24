@@ -98,7 +98,12 @@ def _with_forecasts(
 ) -> PlannerInputs:
     starts = half_hour_starts(scenario.start, scenario.days, scenario.time_zone, include_tail=True)
     by_start = {at: i for i, at in enumerate(starts)}
-    slots = [by_start[at] for at in geometry.slot_starts]
+    try:
+        slots = [by_start[at] for at in geometry.slot_starts]
+    except KeyError as exc:
+        raise PlannerError(inputs.now or geometry.horizon_start) from ValueError(
+            f"Horizon slot {exc.args[0].isoformat()} is not a scenario half-hour"
+        )
     # A date at the edge of the supplied series can have only partial coverage.
     served = [i for i, at in enumerate(starts) if at.astimezone(zone).date() == geometry.served_day]
     load = scenario.load.forecast if scenario.load.forecast is not None else scenario.load.truth

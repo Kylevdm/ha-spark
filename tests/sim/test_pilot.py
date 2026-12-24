@@ -1,15 +1,24 @@
 import json
 from dataclasses import replace
 from datetime import UTC, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 
-from ha_spark.energy import planner
+from ha_spark.energy import horizon, planner
 from ha_spark.energy.models import DatedChargeWindow, ExportIntent, PlannerConfig
 from ha_spark.energy.plan_view import SocPoint
 from ha_spark.energy.soc_integrity import SocStatus
 from tests.sim.house import Charge, Export, Hold, SelfUse
-from tests.sim.pilot import STEP, STEPS_PER_SLOT, action_at, plan_at, planner_config, run
+from tests.sim.pilot import (
+    STEP,
+    STEPS_PER_SLOT,
+    PlannerError,
+    action_at,
+    plan_at,
+    planner_config,
+    run,
+)
 from tests.sim.scenario import HALF_HOUR, PlannerSettings, Scenario, generate, half_hour_starts
 
 
@@ -259,6 +268,24 @@ def test_run_rejects_non_fixed_tariffs(kind: str) -> None:
     data["tariff"].update(kind=kind, import_prices=[0.2] * len(data["load"]["truth"]))
     with pytest.raises(NotImplementedError, match=kind):
         run(Scenario.model_validate_json(json.dumps(data)))
+
+
+def test_forecast_rejects_unknown_horizon_slot(monkeypatch: pytest.MonkeyPatch) -> None:
+    case = Scenario.model_validate_json(_case_json())
+    missing = case.start + STEP
+    original = horizon.compute_horizon_geometry
+
+    def shifted(now: datetime, start: time, end: time, zone: ZoneInfo) -> horizon.HorizonGeometry:
+        geo = original(now, start, end, zone)
+        return replace(geo, slot_starts=(missing, *geo.slot_starts[1:]))
+
+    monkeypatch.setattr(horizon, "compute_horizon_geometry", shifted)
+    with pytest.raises(PlannerError) as caught:
+        plan_at(case, planner_config(case), case.start, 32)
+    assert caught.value.at == case.start
+    cause = caught.value.__cause__
+    assert isinstance(cause, ValueError)
+    assert missing.isoformat() in str(cause)
 
 
 def test_generated_cases_run() -> None:
