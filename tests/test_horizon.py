@@ -123,6 +123,16 @@ def test_slot0_whole_at_a_boundary() -> None:
     assert geom.slot0_remaining_frac == 1.0
 
 
+def test_slot0_window_end_uses_only_the_remaining_minutes() -> None:
+    """A window ending mid-slot must not count the part of slot 0 already elapsed."""
+    now = datetime(2026, 1, 10, 5, 10, tzinfo=UTC)
+    geom = compute_horizon_geometry(now, time(23, 30), time(5, 15), LONDON)
+    # Only 05:10-05:15 overlaps the 20 minutes left in the 05:00-05:30 slot.
+    assert geom.window_fracs[0] == pytest.approx(5.0 / 20.0, abs=APPROX)
+    assert all(frac == 0.0 for frac in geom.window_fracs[1:])
+    assert geom.window_slot_range == (0, 1)
+
+
 # --- DST transitions -----------------------------------------------------------
 
 
@@ -171,6 +181,26 @@ def test_nonexistent_boundary_resolves_forward() -> None:
     assert geom.window_slot_range == (1, 7)
     assert sum(geom.window_fracs) == pytest.approx(6.0, abs=APPROX)
     assert len(geom.slot_starts) == 47
+
+
+def test_spring_forward_gap_can_empty_a_window() -> None:
+    """A window shrunk to no instant by the DST gap must cover no slots."""
+    now = datetime(2026, 3, 29, 0, 10, tzinfo=UTC)
+    geom = compute_horizon_geometry(now, time(1, 0), time(2, 0), LONDON)
+    assert geom.window_start == datetime(2026, 3, 29, 1, 0, tzinfo=UTC)
+    assert geom.window_end == datetime(2026, 3, 29, 1, 0, tzinfo=UTC)
+    assert all(frac == 0.0 for frac in geom.window_fracs)
+    assert geom.window_slot_range == (0, 0)
+    assert geom.served_day == date(2026, 3, 29)
+
+
+def test_now_at_empty_window_start_selects_the_next_window() -> None:
+    """At an empty window's start its end has also arrived, so it is over."""
+    now = datetime(2026, 3, 29, 1, 0, tzinfo=UTC)
+    geom = compute_horizon_geometry(now, time(1, 0), time(2, 0), LONDON)
+    assert geom.window_start == datetime(2026, 3, 30, 0, 0, tzinfo=UTC)
+    assert geom.window_end == datetime(2026, 3, 30, 1, 0, tzinfo=UTC)
+    assert geom.served_day == date(2026, 3, 30)
 
 
 def test_ambiguous_boundary_takes_first_occurrence() -> None:
