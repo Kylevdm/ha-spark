@@ -1,6 +1,6 @@
-/* #1081: Home. The timeline sits beside Now, Next and Later from 900 px (home_timeline.js
-   uses the same width), and savings beside everything else above 64rem, so Home is wider
-   than the other screens. */
+/* #1081: Home. From 900 px Now, Next and Later stand side by side with the two chart cards
+   under them, and above 64rem savings stand beside everything else, so Home is wider than
+   the other screens. The cards' own rules are in plan.css. */
 .workspace:has(.home) > :is(main, .notices) { max-width: 80rem; }
 .home h1 { margin-top: 0; }
 .home-status { display: grid; gap: .75rem; }
@@ -25,7 +25,7 @@
     border-inline-start: .3rem solid var(--warning);
     color: var(--warning);
 }
-.home-hero h2, .home-timeline h2 { margin: 0; font-size: 1rem; }
+.home-hero h2 { margin: 0; font-size: 1rem; }
 .home-hero p { margin: 0; }
 .home-hero h2 + p { margin-top: .25rem; }
 .home-hero .home-figure {
@@ -56,21 +56,22 @@
 .home-computed { margin: .4rem 0 0; color: var(--muted); font-size: .9rem; }
 .home-when { display: block; margin-bottom: .1rem; }
 .home-when time { margin-inline-end: .4rem; color: var(--accent); font-weight: 600; }
-.home-timeline {
-    padding: .7rem 1rem;
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: .5rem;
-    font-size: .9rem;
+.home-day > .home-computed { margin: -.35rem 0 0; }
+.home-charts { display: grid; grid-template-columns: minmax(0, 1fr); gap: .75rem; }
+.home-charts > p { margin: 0; }
+.home-charts-line { color: var(--muted); }
+/* Every mark and word of a plan that isn't running is muted. */
+.home-charts.is-greyed .chart-card {
+    --accent: var(--muted);
+    --hold: var(--muted);
+    --export: var(--muted);
+    --text: var(--muted);
+    color: var(--muted);
 }
-.home-timeline p { margin: .4rem 0; color: var(--muted); }
-.home-timeline-chart { display: block; margin-top: .7rem; font: 12px system-ui, sans-serif; }
-.home-timeline-chart .axis-label { font-size: 12px; }
-.home-blocks { margin: .6rem 0; padding: 0; list-style: none; }
-.home-timeline.is-greyed, .home-plan.is-greyed .home-when time { color: var(--muted); }
-.home-timeline.is-greyed .action { fill: var(--muted); }
+.home-plan.is-greyed .home-when time { color: var(--muted); }
 @media (width >= 900px) {
-    .home-day:has(.home-timeline) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .home-charts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .home-charts > p { grid-column: 1 / -1; }
 }
 .home-ledger {
     margin: 0;
@@ -88,6 +89,11 @@
 }
 .home-row:first-child { border-top: 0; }
 .home-row dt { color: var(--muted); font-weight: 600; }
+@media (width >= 900px) {
+    .home-plan { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); padding-inline: 0; }
+    .home-plan .home-row { align-content: start; margin-block: .7rem; padding: 0 1rem; border-top: 0; }
+    .home-plan .home-row + .home-row { border-inline-start: 1px solid var(--border-soft); }
+}
 .home-row dd { margin: 0; overflow-wrap: anywhere; }
 .home-row-warn dd { color: var(--warning); }
 .home-ledger.is-warning {
@@ -121,7 +127,7 @@
 .home-update span { color: var(--muted); }
 .home-update button { margin: 0; }
 @media (width >= 30rem) {
-    /* Now, Next and Later stay stacked: beside the timeline their column is narrow. */
+    /* Now, Next and Later keep their label above: side by side their columns are narrow. */
     .home-ledger:not(.home-plan) .home-row { grid-template-columns: 7.5rem minmax(0, 1fr); gap: 1rem; }
 }
 /* #857: Home savings */

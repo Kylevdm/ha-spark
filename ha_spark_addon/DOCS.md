@@ -177,10 +177,12 @@ or the integration is out of touch on an integration-owned site. During fallback
 charging, Now says so and the plan's own action is marked **Paused**. **Computed at**
 is when the plan was made.
 
-In a window at least 900 pixels wide, the **Energy timeline** beside them shows the
-plan's charging, holds and export from now to midnight. While SoC isn't trusted it
-shows only holds. "Timeline unavailable" means that the plan couldn't be read, or
-changed in between; the rest of Home still works.
+Under them are two charts from the Plan screen, from now to the end of the plan:
+**What ha-spark plans** and **Battery**, its SoC forecast. They are muted and marked
+**Not applied** or **Paused** when the plan isn't running. While SoC isn't trusted the
+first shows only holds and the second only the reason. "Charts unavailable" means that
+the plan couldn't be read, or didn't match the rows above; the rest of Home still works,
+and **Refresh** reads it again.
 
 Each mapped bank has a line for its [cell safety check](#cell-safety-check). A bank
 that needs attention, such as one whose charging is stopped, shows as a warning

@@ -3,13 +3,12 @@
 import json
 import shutil
 import subprocess
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 import pytest
 
 SCREEN = Path(__file__).resolve().parents[1] / "ha_spark" / "api" / "static" / "home.js"
+CHARTS = SCREEN.with_name("home_charts.js")
 NODE = shutil.which("node")
 pytestmark = pytest.mark.skipif(NODE is None, reason="Node is not installed")
 
@@ -205,69 +204,22 @@ def test_visible_refresh(case: str, expected: dict) -> None:
     assert run_module(script)[case] == expected
 
 
-# --- the energy timeline's blocks (#1081) --------------------------------------------------------
-
-TIMELINE = SCREEN.with_name("home_timeline.js")
+# --- the plan while the status doesn't trust the SoC (#1081) ----------------------------------
 
 
-def rest_of_day(slots: list[tuple[str, list[str]]], now: str) -> dict | None:
-    timeline = {"slot_minutes": 30, "slots": [
-        {"start": start, "actions": actions} for start, actions in slots]}
-    return run_module(
-        f"const {{restOfDay}} = await import({json.dumps(TIMELINE.as_uri())});"
-        f"console.log(JSON.stringify(restOfDay({json.dumps(timeline)}, Date.parse("
-        f"{json.dumps(now)}))));"
-    )
-
-
-def half_hours(start: str, count: int, zone: str = "Europe/London") -> list[str]:
-    first = datetime.fromisoformat(start).astimezone(UTC)
-    return [(first + timedelta(minutes=30 * i)).astimezone(ZoneInfo(zone)).isoformat()
-            for i in range(count)]
-
-
-def words(day: dict, action: str) -> list[str]:
-    return [block["words"] for block in day["blocks"][action]]
-
-
-def test_timeline_has_the_plans_own_half_hours() -> None:
+def test_masked_plan_keeps_only_holds() -> None:
     plan = json.loads((Path(__file__).parent / "fixtures/ui/base/plan.json").read_text())
-    slots = plan["timeline"]["slots"]
-    day = rest_of_day([(s["start"], s["actions"]) for s in slots], plan["timeline"]["now"])
-    assert day is not None
-    for action in ("charge", "hold", "export"):
-        expected = [datetime.fromisoformat(s["start"]).timestamp() * 1000 for s in slots
-                    if action in s["actions"] and s["start"].startswith("2026-01-16")]
-        covered = [at for block in day["blocks"][action]
-                   for at in range(block["from"], block["until"], 30 * 60000)]
-        assert covered == expected
-
-
-def test_timeline_starts_at_now_and_names_the_end() -> None:
-    starts = half_hours("2026-07-01T20:00:00+01:00", 20)
-    slots = [(s, ["charge"] if i < 2 or i > 5 else ["skip"]) for i, s in enumerate(starts)]
-    day = rest_of_day(slots, "2026-07-01T19:10:00Z")  # 20:10 on the household clock
-    assert day is not None
-    assert day["nowLabel"] == "20:10" and day["endsAt"] is None
-    assert words(day, "charge") == ["now to 21:00", "23:00 to midnight"]
-    assert day["blocks"]["charge"][0]["from"] == day["from"]
-
-
-def test_timeline_of_an_old_plan_says_where_it_ends() -> None:
-    slots = [(s, ["hold"]) for s in half_hours("2026-01-15T22:00:00+00:00", 32)]
-    day = rest_of_day(slots, "2026-01-16T09:00:00Z")
-    assert day is not None
-    assert day["endsAt"] == "14:00" and words(day, "hold") == ["now to 14:00"]
-    assert rest_of_day(slots, "2026-01-16T14:00:00Z") is None
-    assert rest_of_day([], "2026-01-16T14:00:00Z") is None
-
-
-@pytest.mark.parametrize("start,hours", [
-    ("2026-03-29T00:00:00+00:00", 23), ("2026-10-25T00:00:00+01:00", 25),
-])
-def test_timeline_reaches_midnight_when_the_clocks_change(start: str, hours: int) -> None:
-    slots = [(s, ["hold"]) for s in half_hours(start, 60)]
-    day = rest_of_day(slots, start)
-    assert day is not None
-    assert day["midnight"] - day["from"] == hours * 3600000
-    assert words(day, "hold") == ["now to midnight"]
+    timeline = plan["timeline"]
+    timeline["slots"][8]["actions"] = ["charge", "hold", "export", "skip"]
+    masked = run_module(
+        f"const {{maskTimeline}} = await import({json.dumps(CHARTS.as_uri())});"
+        f"console.log(JSON.stringify(maskTimeline({json.dumps(timeline)}, 'a reason')));"
+    )
+    holds = [line for line in timeline["lines"] if line["kind"] == "hold"]
+    assert holds and masked == {
+        "now": timeline["now"], "slot_minutes": 30, "headline": {},
+        "slots": [{"start": slot["start"], "actions": ["hold"] if "hold" in slot["actions"] else []}
+                  for slot in timeline["slots"]],
+        "lines": [{key: line[key] for key in ("kind", "start", "end")} for line in holds],
+        "why": {"soc_trusted": False, "soc_reason": "a reason"},
+    }

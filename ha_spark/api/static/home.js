@@ -1,11 +1,11 @@
-// Home (#1081): the charge, Now, Next and Later with the energy timeline, cell safety, the
-// rest of the site, and Battery savings. Everything here is read-only. The status line
+// Home (#1081): the charge, Now, Next and Later with two of Plan's charts, cell safety,
+// the rest of the site, and Battery savings. Everything here is read-only. The status line
 // carries the mode, so there is no Mode row.
 import {html, useEffect, useState}
     from "./vendor/htm-3.1.1-preact-standalone.module.js";
 import {formatDate, formatDateTime, relativeDateTime, utcToHousehold} from "./dates.js";
 import {fallbackSentence} from "./header.js";
-import {EnergyTimeline} from "./home_timeline.js";
+import {HomeCharts} from "./home_charts.js";
 import {BATTERY_SAVINGS_GLOSSARY} from "./statistics.js";
 
 // snapshot_v4.Device.reason codes.
@@ -580,6 +580,7 @@ export function Home({health, refresh, dates}) {
     const fallback = plan?.fallback != null;
     const running = plan != null && !greyed && !fallback;
     const now = loadedAt ?? new Date();
+    const soc = socText(status.soc ?? {});
     return html`<section class="home" aria-label="Home status">
         <h1>Home</h1>
         <div class="home-columns">
@@ -590,20 +591,18 @@ export function Home({health, refresh, dates}) {
                 ${greyed ? html`<p class="home-notice" role="status">
                     ${HOME_TEXT.nothingApplied}</p>` : null}
                 <div class="home-day">
-                    <div>
-                        ${plan == null ? html`<dl class="home-ledger home-plan"
-                                aria-label="Now, Next and Later">
-                            <${Row} label="Now">${HOME_TEXT.noPlan}<//>
-                            <${Row} label="Next">${HOME_TEXT.nextWillAppear}<//>
-                        </dl>` : html`<${PlanRows} plan=${plan} now=${now}
-                            greyed=${greyed} dates=${dates} timeZone=${dates.timeZone}/>
-                        <p class="home-computed">Computed at <time datetime=${plan.generated_at}>${
-                            formatDateTime(utcToHousehold(plan.generated_at, dates.timeZone),
-                                dates.format, dates.now) || "—"}</time></p>`}
-                    </div>
-                    ${plan == null ? null : html`<${EnergyTimeline}
-                        generatedAt=${plan.generated_at} trusted=${plan.soc_trusted === true}
-                        now=${now} greyed=${greyed} reloadCount=${reloadCount}
+                    ${plan == null ? html`<dl class="home-ledger home-plan"
+                            aria-label="Now, Next and Later">
+                        <${Row} label="Now">${HOME_TEXT.noPlan}<//>
+                        <${Row} label="Next">${HOME_TEXT.nextWillAppear}<//>
+                    </dl>` : html`<${PlanRows} plan=${plan} now=${now}
+                        greyed=${greyed} dates=${dates} timeZone=${dates.timeZone}/>
+                    <p class="home-computed">Computed at <time datetime=${plan.generated_at}>${
+                        formatDateTime(utcToHousehold(plan.generated_at, dates.timeZone),
+                            dates.format, dates.now) || "—"}</time></p>
+                    <${HomeCharts} generatedAt=${plan.generated_at} dates=${dates}
+                        trusted=${plan.soc_trusted === true} reloadCount=${reloadCount}
+                        hidden=${soc.value == null ? soc.detail : null}
                         state=${greyed ? HOME_TEXT.notApplied : fallback ? HOME_TEXT.paused : null}/>`}
                 </div>
                 <${CellSafety} safety=${safety} warn=${false}/>
