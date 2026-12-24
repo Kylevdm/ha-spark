@@ -287,7 +287,9 @@ for what the figures count.
 ### Settings screen
 
 Open a section in **Settings** to edit Planning, Tariff, Solar and forecast, Household,
-Notifications, Data sources or Display. Device settings belong in the companion integration’s
+Notifications, Data sources or Display. In a wide window the section list sits beside the open
+section, with **Household facts** open from the start; on a phone you pick a section from the list
+and go back with **‹ All settings**. Device settings belong in the companion integration’s
 options. Carbon region is on **Plan**. Use the [owner CLI](#owner-cli) for settings that aren’t
 shown, including service addresses and safety thresholds.
 

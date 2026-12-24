@@ -235,6 +235,10 @@ function SettingsMenu({dates, config, onConfig}) {
     const apiClients = useApiClients();
     const section = SECTIONS.find(({id}) => id === page);
     const busy = facts.busy || saving;
+    // Until a section is chosen, the open section is Household facts (#1086): its facts
+    // are already loaded for the list, and settings.css hides it below 48rem. Resizing
+    // changes only CSS, so a mounted section is never remounted.
+    const open = page ?? "facts";
     const rows = {
         facts: ["Household facts", factsGist(facts.data, dates.format)],
         ...Object.fromEntries(SECTIONS.map(section => [section.id, [section.title, sectionGist(section, config)]])),
@@ -245,21 +249,21 @@ function SettingsMenu({dates, config, onConfig}) {
         <div class=${page ? "settings-split has-page" : "settings-split"}>
             <div class="settings-menu" role="group" aria-label="All settings">
                 ${Object.entries(rows).map(([key, [title, gist]]) => html`<button key=${key}
-                    type="button" aria-current=${page === key ? "page" : null}
+                    type="button" aria-current=${open === key ? "page" : null}
                     disabled=${busy} onClick=${() => setPage(key)}>
                     <span><strong>${title}</strong><small>${gist}</small></span>
                 </button>`)}
             </div>
             <div class="settings-detail">
                 ${page ? html`<button class="settings-back" type="button" disabled=${busy}
-                    onClick=${() => setPage(null)}>‹ All settings</button>
-                    <h2>${rows[page][0]}</h2>` : html`<p class="settings-hint mode-note">Choose a section.</p>`}
-                ${page === "facts" ? html`<${FactsPage} facts=${facts} format=${dates.format}/>` : null}
+                    onClick=${() => setPage(null)}>‹ All settings</button>` : null}
+                <h2>${rows[open][0]}</h2>
+                ${open === "facts" ? html`<${FactsPage} facts=${facts} format=${dates.format}/>` : null}
                 ${section ? html`<${SettingsSection} key=${page} section=${section}
                     config=${config} onConfig=${onConfig} onBusy=${setSaving}/>` : null}
-                ${page === "apiClients" ? html`<${ApiClientsPage} list=${apiClients}
+                ${open === "apiClients" ? html`<${ApiClientsPage} list=${apiClients}
                     dates=${dates} onBusy=${setSaving}/>` : null}
-                ${page === "meter" ? html`<${MeterPull} dates=${dates}/><${MeterHistory} dates=${dates}/>` : null}
+                ${open === "meter" ? html`<${MeterPull} dates=${dates}/><${MeterHistory} dates=${dates}/>` : null}
             </div>
         </div>
     </section>`;
