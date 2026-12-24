@@ -2,13 +2,21 @@ import json
 from dataclasses import replace
 from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from ha_spark.config import Settings
 from ha_spark.energy import horizon, planner
-from ha_spark.energy.models import DatedChargeWindow, ExportIntent, PlannerConfig, PricePoint
+from ha_spark.energy.models import (
+    ChargeIntent,
+    ChargePlan,
+    DatedChargeWindow,
+    ExportIntent,
+    PlannerConfig,
+    PricePoint,
+)
 from ha_spark.energy.plan_view import SocPoint
 from ha_spark.energy.soc_integrity import MAX_UNCHANGED, SocStatus
 from tests.sim.house import Charge, Export, Hold, SelfUse
@@ -18,7 +26,7 @@ from tests.sim.pilot import (
     STEPS_PER_SLOT,
     PlannerError,
     Replan,
-    _resident_intent,
+    _plan_in_force,
     action_at,
     plan_at,
     plan_once,
@@ -723,21 +731,77 @@ def test_hold_survives_repeated_unreadable_reads(case: Scenario) -> None:
 
 
 def test_only_an_unreadable_source_keeps_the_old_intent(case: Scenario) -> None:
-    base = _plan(case).plan.charge_intent
+    base = _plan(case).plan
     start, end = case.start, case.start + HALF_HOUR
     export = ExportIntent(("export", start, end), start, end, 1, 3.68, (start,), (1,))
-    old = replace(base, holds=((start, end),), export=export,
-                  daytime_windows=(DatedChargeWindow(start, end, 50, 1),))
+    past, current, ahead, new = (DatedChargeWindow(at, at + HALF_HOUR, 50, 1)
+                                 for at in (start - HALF_HOUR, start, end, end + HALF_HOUR))
+    old = replace(base, charge_intent=replace(
+        base.charge_intent, holds=((start, end),), export=export,
+        daytime_windows=(past, current, ahead),
+    ))
+
+    def in_force(old: ChargePlan | None, handover: bool = False, **changes: Any) -> ChargeIntent:
+        plan = replace(base, charge_intent=replace(base.charge_intent, **changes))
+        return _plan_in_force(old, plan, start, handover=handover).charge_intent
+
     # A trusted empty reading clears; an untrusted one doesn't.
-    assert _resident_intent(old, base) == base
-    unreadable = replace(base, hold_trusted=False, export_trusted=False, daytime_trusted=False)
-    kept = _resident_intent(old, unreadable)
-    assert (kept.holds, kept.export, kept.daytime_windows) == (
-        old.holds, old.export, old.daytime_windows)
-    # A window from another, readable source still replaces the old one.
-    window = DatedChargeWindow(end, end + HALF_HOUR, 60, 1)
-    bought = replace(unreadable, daytime_windows=(window,))
-    assert _resident_intent(old, bought).daytime_windows == (window,)
+    assert in_force(old) == base.charge_intent
+    lost: dict[str, Any] = {"hold_trusted": False, "export_trusted": False,
+                            "daytime_trusted": False}
+    kept = in_force(old, **lost)
+    assert (kept.holds, kept.export) == (((start, end),), export)
+    # Only a window already under way is kept, and a readable source still replaces it.
+    assert kept.daytime_windows == (current,)
+    assert in_force(old, **lost, daytime_windows=(new,)).daytime_windows == (new,)
+    # A lost SoC as well keeps the hold, but no export or dated window.
+    unread = replace(base, soc=replace(base.soc, status=SocStatus.UNAVAILABLE),
+                     charge_intent=replace(base.charge_intent, **lost))
+    dark = _plan_in_force(old, unread, start, handover=False).charge_intent
+    assert (dark.holds, dark.export, dark.daytime_windows) == (((start, end),), None, ())
+    # Without trusted holds no export starts, and no window opens through the hold.
+    blind: dict[str, Any] = {"hold_trusted": False, "daytime_trusted": False}
+    other = replace(export, planned_export_kw=2)
+    assert in_force(None, **blind, export=other).export is None
+    assert in_force(old, **blind, export=other).export == export
+    assert in_force(old, **blind).export is None
+    idle = replace(old, charge_intent=replace(old.charge_intent, daytime_windows=()))
+    assert not in_force(idle, **blind, daytime_windows=(current,)).daytime_windows
+    assert in_force(idle, True, **blind, daytime_windows=(current,)).daytime_windows == (current,)
+
+
+@pytest.mark.parametrize("offer", ["export", "session"])
+def test_a_lost_dispatch_read_opens_nothing_through_the_hold(
+    export_case: Scenario, offer: str,
+) -> None:
+    case = export_case
+    start, end = case.start + HALF_HOUR, case.start + 2 * HALF_HOUR
+    case = case.model_copy(update={
+        "dispatches": (DispatchSlot(start=start, end=end),), "replan_offset_min": 5,
+        "faults": (StatusFault(kind="dispatch_unreadable", start=case.start + STEP, end=end),),
+        "axle_event": _axle(case) if offer == "export" else None,
+        "free_sessions": (FreeSession(start=start, end=end, kind="happy_hour", session_id="hour",
+                                      remaining_kwh=6),) if offer == "session" else (),
+    })
+    result = run(case)
+    blind = result.replans[1].plan.charge_intent
+    assert blind.export if offer == "export" else blind.daytime_windows
+    assert all(s.action == Hold() for s in result.steps[6:12])
+
+
+def test_programmed_charge_survives_a_lost_soc(case: Scenario) -> None:
+    fault = StatusFault(kind="soc_unreadable", start=case.start + 7 * HALF_HOUR,
+                        end=case.start + 11 * HALF_HOUR)
+    base, bad = run(case), run(case.model_copy(update={"faults": (fault,)}))
+    lost = [s for s in bad.steps if fault.start <= s.at < fault.end]
+    assert not next(r for r in bad.replans if r.at == fault.start).plan.soc.ok
+    before = next(r for r in bad.replans if r.at == fault.start - HALF_HOUR).plan.charge_intent
+    assert {s.action for s in lost} == {Charge(3.25, before.target_soc_pct)}
+    assert bad.steps[-1].at == base.steps[-1].at
+    # With no earlier plan there is nothing programmed to continue.
+    blind = fault.model_copy(update={"start": case.start, "end": case.start + 6 * HALF_HOUR})
+    first = run(case.model_copy(update={"faults": (blind,)}))
+    assert not any(isinstance(s.action, Charge) for s in first.steps[:36])
 
 
 def test_unreadable_event_keeps_resident_export(export_case: Scenario) -> None:
@@ -746,6 +810,9 @@ def test_unreadable_event_keeps_resident_export(export_case: Scenario) -> None:
     offered = case.model_copy(update={"axle_event": axle})
     fault = StatusFault(kind="event_unreadable", start=axle.start, end=axle.start + HALF_HOUR)
     base, bad = run(offered), run(offered.model_copy(update={"faults": (fault,)}))
+    # With no event source configured there is nothing to lose.
+    unset = case.model_copy(update={"faults": (fault,)})
+    assert _plan(unset, axle.start) == _plan(case, axle.start)
     assert not bad.replans[1].inputs.flexibility_event_trusted
     assert bad.replans[1].inputs.flexibility_event is None
     assert base.replans[1].inputs.flexibility_event_trusted

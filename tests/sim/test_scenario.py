@@ -1,6 +1,6 @@
 import json
 from collections import defaultdict
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from hashlib import sha256
 from zoneinfo import ZoneInfo
 
@@ -89,6 +89,61 @@ def test_hard_seeds_cover_faults_and_events() -> None:
     }
     perfect = generate(1, hard=True, perfect_forecast=True)
     assert perfect.solar.forecast is perfect.load.forecast is None
+
+
+def test_hard_seeds_put_things_where_they_matter() -> None:
+    cases = [generate(seed, hard=True) for seed in range(200)]
+    lost: defaultdict[str, list[bool]] = defaultdict(list)
+    hours: list[float] = []
+    evenings: list[bool] = []
+    covered: list[bool] = []
+    spreads: list[float] = []
+    edges = 0
+    for case in cases:
+        zone, planner = ZoneInfo(case.time_zone), case.planner
+        axle = (case.axle_event,) if case.axle_event else ()
+        start = case.start.astimezone(zone)
+        for at in (start, start + timedelta(days=case.days)):  # Seed 122 redraws a repeated hour.
+            assert at.utcoffset() == at.replace(fold=1).utcoffset()
+        for fault in case.faults:
+            hours.append((fault.end - fault.start) / timedelta(hours=1))
+            hidden: dict[str, tuple[Window, ...]] = {
+                "dispatch_unreadable": case.dispatches, "event_unreadable": axle,
+            }
+            if fault.kind in hidden:
+                lost[fault.kind].append(any(fault.start < e.end and e.start < fault.end
+                                            for e in hidden[fault.kind]))
+            assert axle or fault.kind != "event_unreadable"
+        evenings.extend(17 <= e.start.astimezone(zone).hour < 21 for e in axle)
+        edges += any(at.astimezone(zone).time() in (planner.window_start, planner.window_end)
+                     for d in case.dispatches for at in (d.start, d.end))
+        if case.ev and case.dispatches:
+            covered.append((case.ev.start, case.ev.end) in {
+                (d.start, d.end) for d in case.dispatches})
+        clocks = [at.astimezone(zone) for at in half_hour_starts(case.start, case.days,
+                                                                case.time_zone)]
+        if isinstance(case.tariff, IntelligentTariff) and case.tariff.import_prices:
+            cheap = {at.time() for at, price in zip(clocks, case.tariff.import_prices, strict=False)
+                     if price == .07}
+            # Every window covers 04:00; its opening may fall in the skipped hour.
+            assert time(4) in cheap and not {planner.window_end, time(12)} & cheap
+        assert case.load.forecast is not None and case.solar.forecast is not None
+        assert case.solar.forecast != case.solar.truth or not any(case.solar.truth)
+        ratios = []
+        for day in {at.date() for at in clocks}:
+            slots = [i for i, at in enumerate(clocks) if at.date() == day]
+            if len(slots) >= 46:
+                ratios.append(sum(case.load.forecast[i] for i in slots)
+                              / sum(case.load.truth[i] for i in slots))
+        if len(ratios) > 1:
+            spreads.append(max(ratios) - min(ratios))
+    assert all(sum(seen) >= .3 * len(seen) > 1 for seen in lost.values()) and len(lost) == 2
+    assert min(hours) == 1 and max(hours) == 6
+    assert sum(evenings) >= .9 * len(evenings)
+    assert edges >= 40
+    assert sum(covered) > .6 * len(covered)
+    # Whole days are wrong by different amounts, not only single half-hours.
+    assert sum(s > .2 for s in spreads) > len(spreads) / 3
 
 
 def test_generated_replan_offsets_vary() -> None:

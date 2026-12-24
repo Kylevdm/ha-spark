@@ -4,6 +4,8 @@ Plan at the start, then every real half-hour plus the offset unless a replan is
 missed. Check SoC without the product's energy-flow check or fallback charging
 schedule. Lost capacity takes its share of stored energy between steps, outside
 the step balance; restored capacity adds no energy.
+While SoC is untrusted the overnight charge already programmed keeps running to
+its old target, and exports and dated windows stop.
 Spread each slot's true load and solar evenly over six steps.
 Sample intent at each five-minute step start,
 so an edge inside a step takes effect at the next step. Request the effective
@@ -39,7 +41,6 @@ from ha_spark.energy.dispatch_evidence import (
 )
 from ha_spark.energy.horizon import HorizonGeometry
 from ha_spark.energy.models import (
-    ChargeIntent,
     ChargePlan,
     DispatchSlot,
     FreeSession,
@@ -282,7 +283,7 @@ def plan_at(
         event_trusted = True
     except AxleApiError:
         event, event_trusted = None, False
-    if any(f.kind == "event_unreadable" for f in faults):
+    if axle is not None and any(f.kind == "event_unreadable" for f in faults):
         event, event_trusted = None, False
     settings = Settings.model_construct(
         tariff_provider="octopus_intelligent" if kind == "intelligent" else kind,
@@ -330,14 +331,33 @@ def action_at(
     return Hold() if ev_hold or intent.hold_active(at) else SelfUse()
 
 
-def _resident_intent(old: ChargeIntent, new: ChargeIntent) -> ChargeIntent:
-    return replace(
-        new,
-        holds=new.holds if new.hold_trusted else old.holds,
-        export=new.export if new.export_trusted or new.export is not None else old.export,
-        daytime_windows=(new.daytime_windows if new.daytime_trusted or new.daytime_windows
-                         else old.daytime_windows),
-    )
+def _plan_in_force(
+    old: ChargePlan | None, new: ChargePlan, at: datetime, *, handover: bool,
+) -> ChargePlan:
+    """What the inverter does after a replan: an unreadable source clears and starts nothing."""
+    intent = new.charge_intent
+    before = old.charge_intent if old is not None else None
+    if old is not None and before is not None and old.soc.ok and not new.soc.ok:
+        # Nothing is written without a trusted SoC, so the programmed charge stays.
+        new = replace(new, soc=old.soc, effective_limits=old.effective_limits)
+        intent = replace(intent, soc=before.soc, target_soc_pct=before.target_soc_pct,
+                         export=None, export_trusted=True, daytime_windows=(), daytime_trusted=True)
+    holds, export, windows = intent.holds, intent.export, intent.daytime_windows
+    if not intent.hold_trusted:
+        holds = before.holds if before is not None else ()
+        if export is not None:
+            export = before.export if before is not None else None
+        if not handover:
+            windows = tuple(w for w in windows
+                            if not any(s < w.end and w.start < e for s, e in holds))
+    if before is not None:
+        if export is None and not intent.export_trusted:
+            export = before.export
+        if not windows and not intent.daytime_trusted:
+            windows = tuple(w for w in before.daytime_windows if w.start <= at < w.end)
+    return replace(new, charge_intent=replace(
+        intent, holds=holds, export=export, daytime_windows=windows,
+    ))
 
 
 def run(scenario: Scenario, *, inspect: Callable[[Replan], None] | None = None) -> Run:
@@ -381,11 +401,8 @@ def run(scenario: Scenario, *, inspect: Callable[[Replan], None] | None = None) 
                 if inspect is not None:
                     inspect(replan)
                 replans.append(replan)
-                new = replan.plan
-                active_plan = new if active_plan is None else replace(
-                    new,
-                    charge_intent=_resident_intent(active_plan.charge_intent, new.charge_intent),
-                )
+                active_plan = _plan_in_force(active_plan, replan.plan, start,
+                                             handover=scenario.dispatch_handover)
             active = replans[-1]
             geometry = active.inputs.geometry
             assert geometry is not None

@@ -1,5 +1,6 @@
 """Replayable inputs for invented houses, with truth separate from forecasts."""
 
+from collections.abc import Callable
 from datetime import UTC, date, datetime, time, timedelta
 from math import pi, sin
 from random import Random
@@ -304,25 +305,38 @@ def _hard_series(
     ))
 
 
-def _hard_tariff(rng: Random, count: int) -> Tariff:
+def _hard_tariff(rng: Random, clocks: tuple[time, ...], opening: time, closing: time) -> Tariff:
     kind = rng.randrange(3)
     if kind == 0:
         return FixedTariff(rate_peak=.31, rate_offpeak=.08, rate_export=.11)
-    prices = tuple(rng.uniform(-.035, .45) for _ in range(count))
     if kind == 1:
+        prices = tuple(rng.uniform(-.035, .45) for _ in clocks)
         return DynamicTariff(rate_peak=.31, rate_offpeak=.08, rate_export=.11, import_prices=prices)
+    # The published list has two rates, here a little below the configured ones.
+    published = tuple(
+        .07 if (opening <= at < closing if opening < closing else at >= opening or at < closing)
+        else .28 for at in clocks
+    )
     return IntelligentTariff(rate_peak=.31, rate_offpeak=.08, rate_export=.11,
-                             import_prices=rng.choice((None, prices)))
+                             import_prices=rng.choice((None, published)))
 
 
-def _hard_fault(rng: Random, window: Window, battery: Battery) -> Fault:
-    start, end = window.start, window.end
+def _hard_fault(
+    rng: Random, window: Callable[[int, list[int]], Window], battery: Battery,
+    dispatches: list[int], events: list[int],
+) -> Fault:
+    statuses: tuple[FaultStatus, ...] = (
+        "soc_unreadable", "soc_stuck", "solar_forecast_missing",
+        "dispatch_unreadable", "event_unreadable", "replan_missed",
+    )
     kind = rng.randrange(10)
+    while kind == 4 and not events:  # Without an event source there is nothing to lose.
+        kind = rng.randrange(10)
+    # Half of the lost reads begin just before what they hide; elsewhere they change nothing.
+    near = {3: dispatches, 4: events}.get(kind, []) if rng.random() < .5 else []
+    span = window(rng.randint(2, 12), [i - 1 for i in near if i > 1])
+    start, end = span.start, span.end
     if kind < 6:
-        statuses: tuple[FaultStatus, ...] = (
-            "soc_unreadable", "soc_stuck", "solar_forecast_missing",
-            "dispatch_unreadable", "event_unreadable", "replan_missed",
-        )
         return StatusFault(kind=statuses[kind], start=start, end=end)
     if kind == 6:
         return SocOffset(start=start, end=end, offset_pct=rng.uniform(-25, 25))
@@ -390,10 +404,12 @@ def _hard_day(
         replan_offset_min=case.replan_offset_min, battery=case.battery, planner=case.planner,
         load=_hard_series(rng, load, dates, perfect),
         solar=_hard_series(rng, solar, dates, perfect),
-        tariff=_hard_tariff(rng, len(slots)), dispatches=tuple(dispatches), ev=ev,
+        tariff=_hard_tariff(rng, tuple(s.time() for s in local), case.planner.window_start,
+                            case.planner.window_end), dispatches=tuple(dispatches), ev=ev,
         dispatch_handover=bool(dispatches) and rng.random() < .5, free_sessions=tuple(sessions),
         axle_event=axle, export_p90_kw=(tuple(2 * v * 1.2 for v in solar)
                                       if rng.random() < .5 else None),
-        faults=tuple(_hard_fault(rng, window(rng.randint(2, 12)), case.battery)
+        faults=tuple(_hard_fault(rng, window, case.battery,
+                                 [slots.index(d.start) for d in dispatches], overlap)
                      for _ in range(rng.randrange(3))),
     )
