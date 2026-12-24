@@ -65,22 +65,24 @@ def step(
     export_limit = export_limit_kw * STEP_HOURS
     grid_charge = solar_charge = stored_grid = stored_solar = discharged = battery_export = 0.0
 
+    charge_limit = battery.charge_limit_kw
+    if isinstance(action, Charge):
+        charge_limit = min(charge_limit, action.limit_kw)
+    room = min(charge_limit * STEP_HOURS, capacity - stored_kwh)
+    spare_solar = surplus
     if isinstance(action, Export):
-        # Solar takes the export headroom first; don't charge and discharge together.
+        # Solar takes the export headroom first. The battery stores only what is left over,
+        # which exists only when the battery exports nothing.
         battery_export = min(action.export_kw * STEP_HOURS, max(0.0, export_limit - surplus))
-    else:
-        charge_limit = battery.charge_limit_kw
-        if isinstance(action, Charge):
-            charge_limit = min(charge_limit, action.limit_kw)
-        room = min(charge_limit * STEP_HOURS, capacity - stored_kwh)
-        solar_charge = min(surplus, room / battery.solar_efficiency)
-        stored_solar = solar_charge * battery.solar_efficiency
-        if isinstance(action, Charge) and solar_charge == surplus:
-            target = capacity * action.target_soc_pct / 100
-            wanted = min(room, target - stored_kwh) - stored_solar
-            supply_room = supply_limit_kw * STEP_HOURS - deficit
-            grid_charge = max(0.0, min(supply_room, wanted / battery.charge_efficiency))
-            stored_grid = grid_charge * battery.charge_efficiency
+        spare_solar = max(0.0, surplus - export_limit)
+    solar_charge = min(spare_solar, room / battery.solar_efficiency)
+    stored_solar = solar_charge * battery.solar_efficiency
+    if isinstance(action, Charge) and solar_charge == surplus:
+        target = capacity * action.target_soc_pct / 100
+        wanted = min(room, target - stored_kwh) - stored_solar
+        supply_room = supply_limit_kw * STEP_HOURS - deficit
+        grid_charge = max(0.0, min(supply_room, wanted / battery.charge_efficiency))
+        stored_grid = grid_charge * battery.charge_efficiency
 
     if isinstance(action, (SelfUse, Export)):
         available = max(0.0, stored_kwh - capacity * min_soc / 100)

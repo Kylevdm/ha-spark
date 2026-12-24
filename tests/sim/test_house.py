@@ -2,7 +2,16 @@ from random import Random
 
 import pytest
 
-from tests.sim.house import STEP_MINUTES, Action, Charge, Export, Hold, SelfUse, step
+from tests.sim.house import (
+    STEP_MINUTES,
+    Action,
+    Charge,
+    Export,
+    Hold,
+    HouseInvariantError,
+    SelfUse,
+    step,
+)
 from tests.sim.scenario import Battery, generate, half_hour_starts
 
 BATTERY = Battery(
@@ -16,6 +25,10 @@ BATTERY = Battery(
     [
         # 4.8 kW stores .4; buying .5 loses .1, on top of .2 for load.
         (Charge(4.8, 100), 6, .2, 0, (6.4, .7, 0, 0, .1)),
+        # The 6 kW battery limit caps a 9 kW request: storing .5 costs .625.
+        (Charge(9, 100), 6, 0, 0, (6.5, .625, 0, 0, .125)),
+        # Solar supplies .2 of the .3 to the target; the last .1 costs .125.
+        (Charge(6, 50), 5.7, 0, .2, (6, .125, 0, 0, .025)),
         # 1 kWh supply less .75 load buys .25, storing .2 and losing .05.
         (Charge(6, 100), 6, .75, 0, (6.2, 1, 0, 0, .05)),
         # Load alone exceeds 1 kWh supply; it is still served.
@@ -28,14 +41,20 @@ BATTERY = Battery(
         (Hold(), 6, .4, .1, (6, .3, 0, 0, 0)),
         # Hold still stores the .3 solar surplus after .1 load.
         (Hold(), 6, .1, .4, (6.3, 0, 0, 0, 0)),
+        # Of .7 surplus, the 6 kW charge limit stores .5; export .2.
+        (Hold(), 6, .1, .8, (6.5, 0, .2, 0, 0)),
         # Site exports .25 (3 kW); battery also covers the .15 deficit.
         (Export(6), 6, .2, .05, (5.6, 0, .25, 0, 0)),
         # The floor is 3; .15 is available, .1 for load and .05 to export.
         (Export(6), 3.15, .1, 0, (3, 0, .05, 0, 0)),
         # .1 solar surplus leaves .15 of export headroom for the battery.
         (Export(6), 6, .1, .2, (5.85, 0, .25, 0, 0)),
-        # Solar fills the .25 export cap, so curtail .15 without discharging.
-        (Export(6), 6, .1, .5, (6, 0, .25, .15, 0)),
+        # Solar fills the .25 export cap; the battery stores the other .15.
+        (Export(6), 6, .1, .5, (6.15, 0, .25, 0, 0)),
+        # With room for only .1 of it, curtail .05.
+        (Export(6), 11.9, .1, .5, (12, 0, .25, .05, 0)),
+        # The 6 kW discharge limit covers load and export together.
+        (Export(6), 6, .4, 0, (5.5, 0, .1, 0, 0)),
         # After .1 load and .1 stored, .6 remains: export .25 and curtail .35.
         (SelfUse(), 11.9, .1, .8, (12, 0, .25, .35, 0)),
         # The 3 kWh floor prevents discharge but does not add energy.
@@ -67,6 +86,11 @@ def test_full_battery_starts_at_capacity() -> None:
         min_soc=25, supply_limit_kw=12, export_limit_kw=3,
     )
     assert new == 1.289
+
+
+def test_starting_energy_must_fit_the_battery() -> None:
+    with pytest.raises(HouseInvariantError, match="starting battery energy"):
+        step(BATTERY, 12.1, Hold(), 0, 0, min_soc=25, supply_limit_kw=12, export_limit_kw=3)
 
 
 def test_solar_and_grid_share_charge_limit() -> None:

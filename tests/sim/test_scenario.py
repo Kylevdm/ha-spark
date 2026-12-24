@@ -100,6 +100,9 @@ def test_json_round_trip() -> None:
         ("export_p90_kw", [1.0]),
         ("faults", [{"kind": "soc_stuck", "offset_pct": 3,
                      "start": "2026-10-25T00:00:00Z", "end": "2026-10-25T01:00:00Z"}]),
+        # Above the largest generated battery, so it isn't a reduction.
+        ("faults", [{"kind": "true_capacity_below_configured", "true_capacity_kwh": 900,
+                     "start": "2026-10-25T00:00:00Z", "end": "2026-10-25T01:00:00Z"}]),
     ],
 )
 def test_invalid_scenarios(key: str, value: object) -> None:
@@ -111,6 +114,13 @@ def test_invalid_scenarios(key: str, value: object) -> None:
         data[key] = value
     with pytest.raises(ValidationError):
         Scenario.model_validate_json(json.dumps(data))
+
+
+def test_scenario_cannot_end_in_a_clock_gap() -> None:
+    # 01:30 doesn't exist in London on 29 March 2026.
+    start = datetime(2026, 3, 28, 1, 30, tzinfo=ZoneInfo("Europe/London"))
+    with pytest.raises(ValueError, match="clock gap"):
+        half_hour_starts(start, 1, "Europe/London")
 
 
 def test_dated_windows_compare_instants() -> None:
