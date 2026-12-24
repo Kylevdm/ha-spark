@@ -51,6 +51,12 @@ BATTERY = Battery(
         (Export(6), 6, .1, .2, (5.85, 0, .25, 0, 0)),
         # Solar fills the .25 export cap; the battery stores the other .15.
         (Export(6), 6, .1, .5, (6.15, 0, .25, 0, 0)),
+        # Of the .65 left over, the 6 kW charge limit stores .5; curtail .15.
+        (Export(6), 6, .1, 1.0, (6.5, 0, .25, .15, 0)),
+        # Solar above the requested .1 is still exported, up to the site's .25.
+        (Export(1.2), 6, .1, .3, (5.95, 0, .25, 0, 0)),
+        # The battery exports the requested .1 on top of .1 load, not the site's .25.
+        (Export(1.2), 6, .1, 0, (5.8, 0, .1, 0, 0)),
         # With room for only .1 of it, curtail .05.
         (Export(6), 11.9, .1, .5, (12, 0, .25, .05, 0)),
         # The 6 kW discharge limit covers load and export together.
@@ -102,6 +108,17 @@ def test_solar_and_grid_share_charge_limit() -> None:
     # Lose .1 on solar and .0375 on grid charge. No export.
     assert (new, flows.import_kwh, flows.loss_kwh, flows.export_kwh) == pytest.approx(
         (6.25, .1875, .1375, 0)
+    )
+
+
+def test_stored_export_surplus_has_solar_losses() -> None:
+    battery = BATTERY.model_copy(update={"solar_efficiency": .5})
+    new, flows = step(
+        battery, 6, Export(6), .1, .5, min_soc=25, supply_limit_kw=12, export_limit_kw=3,
+    )
+    # .25 is exported; the other .15 stores .075 and loses .075.
+    assert (new, flows.export_kwh, flows.curtailed_kwh, flows.loss_kwh) == pytest.approx(
+        (6.075, .25, 0, .075)
     )
 
 
