@@ -8,6 +8,7 @@ test_golden_baseline.py.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
@@ -231,6 +232,23 @@ def test_dynamic_provider_still_honours_daytime_dispatches() -> None:
     )
     sched = _dynamic().schedule(inputs, cfg())
     assert sched.controlled_windows == ((day.start, day.end),)
+
+
+@pytest.mark.parametrize(
+    ("hour", "minute", "held"),
+    [pytest.param(4, 30, True, id="after-end"), pytest.param(23, 30, False, id="at-start")],
+)
+def test_dynamic_provider_places_a_utc_dispatch_on_the_household_clock(
+    hour: int, minute: int, held: bool,
+) -> None:
+    """In summer 04:30 UTC is 05:30 local, past the window; 23:30 UTC is 00:30, inside it."""
+    now = datetime(2026, 7, 12, 23, 0, tzinfo=ZoneInfo("Europe/London"))
+    start = datetime(2026, 7, 13, hour, minute, tzinfo=UTC)
+    slot = DispatchSlot(start, start + timedelta(minutes=30))
+    inputs = replace(_dynamic_inputs([0.1] * 48), now=now, dispatches=(slot,))
+    sched = _dynamic().schedule(inputs, cfg(window_start=time(0, 30), window_end=time(5, 15)))
+    assert sched.prices  # the dynamic path, not its fixed fallback
+    assert sched.controlled_windows == (((slot.start, slot.end),) if held else ())
 
 
 def test_dynamic_provider_falls_back_without_prices() -> None:
@@ -634,6 +652,27 @@ def test_geometry_tariffs_keep_naive_dispatches_on_the_household_clock(
     for provider in (DynamicTariffProvider(fixed), OctopusIntelligentProvider(fixed)):
         live = provider.schedule(inp, config)
         assert live.prices[slot - 1:slot + 2] == (0.30, 0.123, 0.30)
+
+
+@pytest.mark.parametrize("now_kind", ["aware", "naive", "missing"])
+def test_dispatch_clock_is_kept_without_both_an_aware_start_and_zone(now_kind: str) -> None:
+    # A distant household zone, so reading a naive start on the host's clock fails too.
+    zone = ZoneInfo("Pacific/Auckland" if now_kind == "aware" else "Europe/London")
+    local = datetime(2026, 7, 13, 5, 30, tzinfo=zone)
+    now = {"aware": local, "naive": local.replace(tzinfo=None), "missing": None}[now_kind]
+    # The naive 05:00 is inside; reading it as UTC would move it outside.
+    # With no zone, keep the supplied 05:30 clock even though it has an offset.
+    start = local.replace(minute=0, tzinfo=None) if now_kind == "aware" else local
+    end = start + timedelta(minutes=30)
+    config = cfg(window_start=time(0, 30), window_end=time(5, 15))
+    inputs = PlannerInputs(
+        soc=_soc(50), solar_tomorrow_kwh=0, predicted_home_load_kwh=24,
+        now=now, dispatches=(DispatchSlot(start, end),),
+    )
+    plan = compute_plan(inputs, config, fixed_schedule(inputs, config))
+    assert plan.charge_intent is not None
+    expected = () if now_kind == "aware" else ((start, end),)
+    assert plan.charge_intent.holds == plan.charge_intent.unrated_holds == expected
 
 
 def test_validate_octopus_intelligent_still_requires_dispatch_auth() -> None:
