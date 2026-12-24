@@ -135,7 +135,7 @@ export function outcomeCopy(outcome) {
     return {tone: copy.tone, label: copy.label, body, time: replyTime(outcome?.generated_at)};
 }
 
-// The result card under the Plan heading: one border tone per outcome, a
+// The result card under a heading: one border tone per outcome, a
 // label, one or two plain sentences and the reply time when the body has one.
 export function OutcomeCard({outcome, dismiss}) {
     const copy = outcomeCopy(outcome);
@@ -157,15 +157,17 @@ function Waiting() {
     </div>`;
 }
 
-// The Replan control: asks for a fresh plan through the CLI's replan path.
+// The Replan control: asks for a fresh plan through the CLI's replan path. Its outcome
+// goes to the caller, which shows it at the top of the screen; the last one goes first.
 // The daemon alone decides and writes; nothing here plans anything.
-export function Controls({health, reload, outcome, onOutcome}) {
+export function Controls({health, reload, onOutcome}) {
     const [busy, setBusy] = useState(false);
     const repair = health.configuration?.status === "configuration_repair";
     const disabled = busy || health.daemon !== "running" || repair;
     async function replan() {
         if (disabled) return;
         setBusy(true);
+        onOutcome(null);
         try {
             const response = await fetch("api/replan", {
                 cache: "no-store",
@@ -190,7 +192,5 @@ export function Controls({health, reload, outcome, onOutcome}) {
     return html`<div class="plan-controls">
         <button type="button" onClick=${replan} disabled=${disabled}>Replan</button>
         ${busy ? html`<${Waiting}/>` : null}
-        ${!busy && outcome ? html`<${OutcomeCard} outcome=${outcome}
-            dismiss=${() => onOutcome(null)}/>` : null}
     </div>`;
 }

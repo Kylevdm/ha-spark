@@ -200,31 +200,43 @@ including the savings.
 
 ### Plan view
 
-In **Why this plan**, read **Answer** for the charge target, **Timeline** for reasons in order,
-or **Ledger** for the limits and full explanation. **Forecast for this plan** compares the plan's
-cost with no-battery cost and shows any export revenue. These aren't measured savings.
+**Plan** opens with the plan in one sentence, then the mode, the fallback state and when the plan
+was computed. In **Why this plan**, read **Answer** for the charge target, **Timeline** for
+reasons in order, or **Ledger** for the limits and full explanation. **Forecast for this plan**
+compares the plan's cost with no-battery cost and shows any export revenue. These aren't measured
+savings.
 
-The half-hour chart uses the household clock. It shows forecast SoC, solar before (dashed) and
-after (dotted) adjustment, load, prices and action lanes. Select a reason to highlight its span,
-or a half-hour to see the inputs and actions. Daytime purchases appear with evidence, price and
+Five cards show the plan on the household clock, from now to its end:
+
+| Card | Shows |
+|---|---|
+| **What ha-spark plans** | Each charge, hold, export and skipped export as a block with its word |
+| **Battery** | The SoC forecast, with the figure now and the highest one, the minimum and the target |
+| **Prices** | The import price, and the export price when there is one. A tariff with many prices gets a column for each half-hour |
+| **Solar and house use** | Solar after adjustment (shaded) and before it (dashed), and house use |
+| **Grid carbon** | The NESO forecast for your region |
+
+Tap a card, or use the arrow keys on it, to choose a half-hour: a line marks it on every card and
+its numbers appear under the card you used. Select a plan line under the first card to mark its
+span. Daytime purchases appear with evidence, price and
 reason, including refusals. See [Daytime cheap and free charging](#daytime-cheap-and-free-charging)
 for when the plan can act on one. The [balancing charge](#balancing-charge) line explains why
 it's due, even when there's no energy to buy.
 
 Untrusted SoC hides SoC-dependent figures, costs and charge, export and skip actions, even for an
-older plan. A daily model has no slot chart. Before the first plan, it says **no plan yet**.
+older plan; the first card then shows only holds and says so. A daily model has no half-hour cards. Before the first plan, it says **no plan yet**.
 
 #### Today so far
 
-The span before the plan's horizon compares today's solar with what was
-forecast. The forecast is the value the plan was using before each half-hour
+**Today so far**, beside **From now**, shows what was recorded from midnight until the plan was
+made. It compares today's solar with what was forecast. The forecast is the value the plan was using before each half-hour
 began, not a forecast revised afterwards. Measured solar comes from the
 `derive_solar_generation_entity` statistic, and appears only when Home Assistant
-has five-minute statistics for that entity; otherwise the span says measured
+has five-minute statistics for that entity; otherwise the card says measured
 solar isn't available and why. Half-hours without a trustworthy measurement are
-left blank. A **now** marker separates today so far from the plan.
+left blank.
 
-The chart also compares two SoC traces. **Overnight plan** (dashed) is what the
+The Battery card compares two SoC traces. **Overnight plan** (dashed) is what the
 last plan made before midnight expected for the day; later replans don't change
 it. **Actual** (solid) uses trusted readings only. Half-hours without both are
 left blank. After an add-on restart, the overnight trace
@@ -236,7 +248,8 @@ for the rest of that day is blank.
 Requests close together can combine. Each is recorded under your Home Assistant user. The
 plan view refreshes when the request finishes.
 
-When it finishes, a card says what happened:
+The button is at the foot of the screen. When the request finishes, a card at the top says what
+happened:
 
 | Card | Meaning |
 |---|---|
@@ -256,7 +269,7 @@ NESO forecast. Find your region at
 <https://carbonintensity.org.uk/>. ha-spark sends no postcode or location. With no region
 selected, it makes no requests. Clearing the region turns the strip off.
 
-It refreshes every 30 minutes, marks past periods **estimated**, and warns when the cache is
+It refreshes every 30 minutes, marks past periods **estimated** (in **Today so far**), and warns when the cache is
 more than two hours old. Gaps remain blank. If the cached forecast no longer covers the current
 half-hour, the strip shows unavailable. Carbon is display only; it changes neither the plan
 nor readiness. Data: [NESO Carbon Intensity API, CC BY 4.0](https://github.com/carbon-intensity/terms/).

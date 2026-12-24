@@ -54,7 +54,6 @@ const gbp = value => `£${number(value, 2)}`;
 
 export function WhyAnswer({headline, why}) {
     return html`
-        <p class="why-answer-summary">${why.summary}</p>
         ${why.soc_reason && html`<p class="why-note">${why.soc_reason}</p>`}
         <dl class="why-vitals">
             ${why.soc_trusted && html`
