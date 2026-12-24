@@ -220,6 +220,9 @@ def seed_optimise_with_hold_and_transition(path: Path) -> None:
     execution_context().authority = None
 
 
+REPAIR_READY_TIMEOUT = 30.0
+
+
 @asynccontextmanager
 async def repairing_daemon(path: Path, monkeypatch: pytest.MonkeyPatch):
     """`run_forever` on an invalid store; every actuating seam records instead of acting."""
@@ -231,6 +234,8 @@ async def repairing_daemon(path: Path, monkeypatch: pytest.MonkeyPatch):
     events: list[str] = []
     states: list[AppState] = []
     planned = asyncio.Event()
+    # Set once repair has built its app and handed the server to serve_in_background.
+    served = asyncio.Event()
 
     def record(name: str, result: object = None):
         async def recorder(*args: object, **kwargs: object) -> object:
@@ -246,6 +251,7 @@ async def repairing_daemon(path: Path, monkeypatch: pytest.MonkeyPatch):
         return object()
 
     async def serve(server: object) -> asyncio.Task[None]:
+        served.set()
         return asyncio.create_task(asyncio.sleep(0))
 
     async def stop(server: object, task: asyncio.Task[None]) -> None:
@@ -281,11 +287,13 @@ async def repairing_daemon(path: Path, monkeypatch: pytest.MonkeyPatch):
     settings = Settings()
     task = asyncio.create_task(scheduler.run_forever(settings, poll_seconds=0))
     try:
-        for _ in range(200):
-            reply = await submit_socket(settings, "authority_status")
-            if reply is not None:
-                break
-            await asyncio.sleep(0.01)
+        try:
+            await asyncio.wait_for(served.wait(), REPAIR_READY_TIMEOUT)
+        except TimeoutError:
+            pytest.fail(
+                f"repair daemon did not build and serve its app within "
+                f"{REPAIR_READY_TIMEOUT:g} s (run_forever task done: {task.done()})"
+            )
         yield settings, events, states, planned
     finally:
         task.cancel()
