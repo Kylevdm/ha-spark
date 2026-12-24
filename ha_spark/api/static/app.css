@@ -86,7 +86,6 @@ button:disabled { cursor: not-allowed; opacity: .6; }
     border-radius: .35rem;
     font-family: inherit;
 }
-pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 dialog { max-width: min(36rem, 95vw); background: var(--surface); color: var(--text); }
 :focus-visible { outline: .2rem solid var(--accent); outline-offset: .15rem; }
 
@@ -181,19 +180,11 @@ dialog { max-width: min(36rem, 95vw); background: var(--surface); color: var(--t
 }
 
 /* Classes used by more than one screen, and the chart classes. */
-.plan-costs { display: flex; flex-wrap: wrap; gap: 1rem; }
-.plan-costs > div { padding: 1rem; }
-.plan-costs > div { background: var(--surface); border: 1px solid var(--border); border-radius: .5rem; }
-.plan-costs dt { color: var(--muted); }
-.plan-costs dd { margin: .5rem 0 0; overflow-wrap: anywhere; }
-.plan-costs dd { font-size: 1.4rem; }
 .chart-scroll { overflow-x: auto; border: 1px solid var(--border); background: var(--surface); }
 .chart-scroll svg { display: block; font: 12px system-ui, sans-serif; }
 .slot-grid, .lane-rule { stroke: var(--border); stroke-width: 1; }
-.lane-label, .axis-label { fill: var(--muted); }
-.axis-label { font-size: 10px; }
+.axis-label { fill: var(--muted); font-size: 10px; }
 .series { fill: none; stroke-width: 2; }
-.series-key { font-weight: bold; }
 .soc-forecast { stroke: var(--accent); }
 .soc-point { fill: var(--accent); }
 .soc-min { stroke: var(--muted); stroke-dasharray: 3 3; }
@@ -205,21 +196,12 @@ dialog { max-width: min(36rem, 95vw); background: var(--surface); color: var(--t
 .soc-planned .soc-dot { fill: var(--accent); }
 .soc-actual .soc-dot { fill: var(--text); }
 .series.solar_raw_kwh { stroke: var(--solar); stroke-dasharray: 5 3; }
-.series-key.solar_raw_kwh { fill: var(--solar); }
 .series.solar_measured_kwh { stroke: var(--solar); }
-.series-key.solar_measured_kwh { fill: var(--solar); }
 .series.solar_kwh { stroke: var(--solar); stroke-dasharray: 1 3; stroke-linecap: round; }
-.series-key.solar_kwh { fill: var(--solar); }
-.series.load_kwh, .series.import_price { stroke: var(--accent); }
-.series-key.load_kwh, .series-key.import_price { fill: var(--accent); }
-.series.export_price { stroke: var(--export); }
-.series-key.export_price { fill: var(--export); }
 .action { fill: var(--accent); }
 .action.hold { fill: var(--hold); }
 .action.export { fill: var(--export); }
 .action.skip { fill: var(--muted); }
-.now-marker { stroke: var(--text); stroke-width: 2; stroke-dasharray: 3 3; }
-.now-label { fill: var(--text); }
 .slot-hit { fill: transparent; cursor: pointer; }
 .slot-hit:hover, .slot-hit.selected, .slot-hit:focus-visible { fill: var(--accent); fill-opacity: .12; }
 .slot-details dl { display: flex; flex-wrap: wrap; gap: 1rem; }
