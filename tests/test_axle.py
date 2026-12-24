@@ -20,6 +20,8 @@ from ha_spark.energy.soc_integrity import SocMeasurement, SocStatus
 from ha_spark.energy.sources import build_schedule
 from ha_spark.energy.tariff import AxleTariffProvider, FixedTariffProvider
 from ha_spark.ha.rest import HomeAssistantRest
+from tests.test_planner import cfg
+from tests.test_planner_slots_view import LONDON, slot_inputs
 
 NOW = datetime(2026, 9, 12, 16, 0, tzinfo=UTC)
 HORIZON = datetime(2026, 9, 12, 23, 30, tzinfo=UTC)
@@ -477,3 +479,57 @@ async def test_axle_ha_mirror_failures_never_expose_the_auth_token(
     assert secret not in caplog.text
     assert secret not in str(caught.value)
     assert secret not in repr(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("configured_rate", "event_rate", "expected"),
+    [
+        (1.25, 1.0, (0.05, 1.25, 1.25, 0.05, 0.05, 0.05, 0.05, 0.05)),
+        (None, 1.0, (0.05, 1.0, 1.0, 0.05, 0.05, 0.05, 0.05, 0.05)),
+        (1.25, None, (0.05,) * 8),
+    ],
+)
+def test_axle_provider_rate_precedence_and_no_event(
+    configured_rate: float | None,
+    event_rate: float | None,
+    expected: tuple[float, ...],
+) -> None:
+    """Configured rate overrides the event's, absent keeps it, no event pays export."""
+    event = None if event_rate is None else FlexibilityEvent(
+        start=datetime(2026, 9, 12, 17, 0, tzinfo=UTC),
+        end=datetime(2026, 9, 12, 18, 0, tzinfo=UTC),
+        direction="export",
+        updated_at=datetime(2026, 9, 12, 15, 55, tzinfo=UTC),
+        rate_gbp_kwh=event_rate,
+    )
+    inputs = PlannerInputs(
+        soc=_soc(),
+        solar_tomorrow_kwh=0.0,
+        predicted_home_load_kwh=1.0,
+        load_slots=(0.5,) * 8,
+        horizon_start=datetime(2026, 9, 12, 16, 30, tzinfo=UTC),
+        flexibility_event=event,
+    )
+    schedule = AxleTariffProvider(
+        fallback=FixedTariffProvider(0.07, 0.30, 0.05),
+        event_rate_gbp_kwh=configured_rate,
+    ).schedule(inputs, _cfg())
+    assert schedule.export_prices == expected
+
+
+def test_axle_event_after_mid_slot_replan_prices_only_covered_slots() -> None:
+    """A mid-slot replan maps the London-time event onto horizon slots 2 and 3 only."""
+    config = cfg()
+    now = datetime(2026, 1, 12, 12, 10, tzinfo=LONDON)
+    event = FlexibilityEvent(
+        start=datetime(2026, 1, 12, 13, 0, tzinfo=LONDON),
+        end=datetime(2026, 1, 12, 14, 0, tzinfo=LONDON),
+        direction="export",
+        updated_at=datetime(2026, 1, 12, 12, 0, tzinfo=LONDON),
+        rate_gbp_kwh=1.5,
+    )
+    inputs = slot_inputs(now, config, flexibility_event=event)
+    schedule = AxleTariffProvider(
+        fallback=FixedTariffProvider(0.07, 0.30, 0.0),
+    ).schedule(inputs, config)
+    assert [i for i, price in enumerate(schedule.export_prices) if price == 1.5] == [2, 3]
