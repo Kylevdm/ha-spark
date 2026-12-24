@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from ha_spark.config import Settings
 from ha_spark.energy import horizon, planner, sources, tariff
 from ha_spark.energy.models import (
     ChargeIntent,
@@ -20,6 +21,7 @@ from ha_spark.energy.models import (
     FreeSession,
     PlannerConfig,
     PlannerInputs,
+    PricePoint,
 )
 from ha_spark.energy.plan_view import SocPoint as DisplaySocPoint
 from ha_spark.energy.soc_integrity import SocStatus
@@ -790,6 +792,16 @@ def test_soc_comparison_eligibility_with_fault(uneven_run: pilot.Run, kind: Faul
     assert list(soc_points(changed)) == (points if kind == "replan_missed" else [
         p for p in points if p.at <= start or p.replan_at >= end and p.at <= later.start
     ])
+    if kind == "soc_unreadable":
+        # A later plan that differs can't extend a comparison the fault already ended.
+        geo = uneven_run.replans[0].inputs.geometry
+        assert geo is not None
+        buy = DatedChargeWindow(geo.horizon_end - HALF_HOUR, geo.horizon_end, 50)
+        replans = tuple(replace(r, plan=replace(r.plan, charge_intent=replace(
+            r.plan.charge_intent, daytime_windows=(buy,)))) if r.at > geo.window_end else r
+            for r in uneven_run.replans)
+        early = [p for p in soc_points(replace(changed, replans=replans)) if p.replan_at < start]
+        assert early == [p for p in points if p.at <= start]
 
 
 @pytest.mark.parametrize("rule", [1, 3, 4, 5, 7, 8])
@@ -1294,15 +1306,53 @@ def test_happy_hour_allowance(baseline: tuple[pilot.Replan, PlannerConfig]) -> N
     most = (16 - 1.6 - 1.435) * 0.88
     assert over(100, most + 0.01) and not over(100, most - 0.01)
 
+    # Two booked hours that each use their own allowance.
+    other = replace(session, session_id="other", start=session.end,
+                    end=session.end + 2 * HALF_HOUR)
+    both = pilot.plan_once(replace(
+        inputs, free_sessions=(session, other),
+        happy_hour_remaining_kwh={"booked": 6, "other": 6},
+    ), config, base.zone)
+    first_buy, second_buy = both.plan.daytime_purchases
+    assert (first_buy.energy_kwh + second_buy.energy_kwh) / 0.88 > 6 - 1.6
+    assert judge_replan(both, config) == []
 
+
+def test_dispatch_share_counts_only_the_time_left(
+    baseline: tuple[pilot.Replan, PlannerConfig],
+) -> None:
+    base, config = baseline
+    # Twenty minutes of dispatch, ten of them gone: half of what is left of the slot.
+    dispatch = DispatchSlot(base.at, base.at + timedelta(minutes=20))
+    now = base.at + timedelta(minutes=10)
+    replan = pilot.plan_once(
+        replace(base.inputs, now=now.astimezone(base.zone), dispatches=(dispatch,)),
+        config, base.zone, settings=Settings.model_construct(tariff_provider="octopus_intelligent"),
+    )
+    assert replan.schedule.cheap_fracs[0] == pytest.approx(0.5)
+    assert judge_replan(replan, config) == []
+    wrong = replace(replan.schedule, cheap_fracs=(1.0, *replan.schedule.cheap_fracs[1:]))
+    assert any(f.rule == 8 and "dispatch overlap" in f.message
+               for f in judge_replan(replace(replan, schedule=wrong), config))
+
+
+@pytest.mark.parametrize("provider", ["fixed", "octopus_intelligent", "dynamic"])
 @pytest.mark.parametrize("hours", [1, 4])
 def test_dispatch_hold_follows_the_local_window(
     baseline: tuple[pilot.Replan, PlannerConfig], hours: int,
+    provider: Literal["fixed", "octopus_intelligent", "dynamic"],
 ) -> None:
     base, config = baseline
     start = base.at + timedelta(hours=hours)
     dispatch = DispatchSlot(start, start + HALF_HOUR)
-    replan = pilot.plan_once(replace(base.inputs, dispatches=(dispatch,)), config, base.zone)
+    assert base.inputs.geometry is not None
+    # Only a dynamic tariff reads these: its cheap slots are then 02:30 on, not the window.
+    prices = tuple(PricePoint(at, at + HALF_HOUR, 0.1 if 9 <= i < 19 else 0.3)
+                   for i, at in enumerate(base.inputs.geometry.slot_starts))
+    inputs = replace(base.inputs, dispatches=(dispatch,),
+                     dynamic_prices=prices if provider == "dynamic" else ())
+    replan = pilot.plan_once(inputs, config, base.zone,
+                             settings=Settings.model_construct(tariff_provider=provider))
     assert bool(replan.plan.charge_intent.holds) is (hours == 1)
     assert judge_replan(replan, config) == []
     holds = () if hours == 1 else ((dispatch.start, dispatch.end),)

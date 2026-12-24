@@ -365,8 +365,9 @@ def judge_replan(replan: Replan, config: PlannerConfig) -> list[Finding]:
         for message in _export_funding(replan, config, starts, closing, opening, admitted):
             report(5, message)
 
-    if inputs.dispatches and replan.settings.tariff_provider != "dynamic":
-        intervals = [(d.start.astimezone(UTC), d.end.astimezone(UTC)) for d in inputs.dispatches]
+    intervals = [(d.start.astimezone(UTC), d.end.astimezone(UTC)) for d in inputs.dispatches]
+    # On a dynamic tariff these fractions mark the cheapest slots, not the window and dispatches.
+    if intervals and replan.settings.tariff_provider != "dynamic":
         for i, (slot, actual) in enumerate(zip(starts, schedule.cheap_fracs, strict=False)):
             left, right = max(at, slot), slot + HALF_HOUR
             discount = sum(max(timedelta(0), min(b, right) - max(a, left)) / (right - left)
@@ -376,15 +377,15 @@ def judge_replan(replan: Replan, config: PlannerConfig) -> list[Finding]:
                 report(8, f"dispatch overlap in slot {slot}: "
                        f"cheap fraction {actual:g} != {expected:g}")
                 break
-        # The tariff classifies a dispatch by its start on the household clock.
-        a, b = config.window_start, config.window_end
-        for start, end in intervals:
-            clock = start.astimezone(replan.zone).time()
-            overnight = a <= clock <= b if a <= b else clock >= a or clock <= b
-            held = any(s.astimezone(UTC) == start and e.astimezone(UTC) == end
-                       for s, e in intent.holds)
-            if held == overnight:
-                report(8, f"dispatch {start}–{end}: hold {held}, expected {not overnight} locally")
+    # The tariff classifies a dispatch by its start on the household clock.
+    a, b = config.window_start, config.window_end
+    for start, end in intervals:
+        clock = start.astimezone(replan.zone).time()
+        overnight = a <= clock <= b if a <= b else clock >= a or clock <= b
+        held = any(s.astimezone(UTC) == start and e.astimezone(UTC) == end
+                   for s, e in intent.holds)
+        if held == overnight:
+            report(8, f"dispatch {start}–{end}: hold {held}, expected {not overnight} locally")
 
     def energy(slot: datetime, load: float, start: datetime, end: datetime) -> float:
         lo, hi = max(slot, at, start.astimezone(UTC)), min(slot + HALF_HOUR, end.astimezone(UTC))
