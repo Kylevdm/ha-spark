@@ -703,6 +703,10 @@ def test_settings_opens_on_household_facts_without_an_extra_request(settings_pag
     else:
         # Below 48rem the list shows and the rendered Household facts is hidden.
         assert not heading.is_visible()
+        # Nothing is open here, so no row carries the open section's mark.
+        edge = "el => getComputedStyle(el).borderInlineStart"
+        planning = menu.get_by_role("button", name="Planning")
+        assert facts.evaluate(edge) == planning.evaluate(edge)
     assert reads.count("/api/facts") == 1
     assert reads.count("/api/api-clients") == 1
 
@@ -715,6 +719,25 @@ def test_settings_opens_on_household_facts_without_an_extra_request(settings_pag
         pw.expect(heading).to_be_visible()
     assert reads.count("/api/facts") == 1
     assert reads.count("/api/config") == 1
+
+
+@pytest.mark.parametrize("preview_origin", ["base"], indirect=True)
+def test_choosing_household_facts_again_keeps_a_half_filled_fact(settings_page):
+    page, origin = settings_page
+    writes = []
+    page.on("request", lambda request: writes.append(request.url)
+            if request.method != "GET" else None)
+    page.set_viewport_size({"width": 1280, "height": 900})
+    page.goto(f"{origin}/#/settings", wait_until="networkidle")
+    page.get_by_role("button", name="Add a fact", exact=True).click()
+    end = page.locator(".fact-form input[type=date]").last
+    end.fill("2026-02-20")
+    page.get_by_role("group", name="All settings").get_by_role(
+        "button", name="Household facts").click()
+    page.set_viewport_size({"width": 390, "height": 844})
+    pw.expect(end).to_be_visible()
+    pw.expect(end).to_have_value("2026-02-20")
+    assert writes == []
 
 
 @pytest.mark.parametrize("preview_origin", ["base"], indirect=True)
@@ -734,6 +757,7 @@ def test_settings_resize_never_remounts_the_open_section(settings_page):
     assert reads.count("/api/config") == config_reads
 
 
+@pytest.mark.parametrize("preview_origin", ["base"], indirect=True)
 @pytest.mark.parametrize("zone,next_label,computed_label", [
     ("Asia/Kolkata", "21:30 today", "Computed at 16-01-2026 at 17:30"),
     ("Pacific/Kiritimati", "06:00 today", "Computed at 17-01-2026 at 02:00"),
