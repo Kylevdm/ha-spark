@@ -29,6 +29,11 @@ def test_seed_and_forecast() -> None:
     ) > 50
 
 
+def test_generated_replan_offsets_vary() -> None:
+    offsets = {generate(seed).replan_offset_min for seed in range(30)}
+    assert 0 in offsets and len(offsets) > 1
+
+
 @pytest.mark.parametrize(("month", "day", "hours"), [(3, 28, 23), (10, 24, 25)])
 def test_local_wall_time_and_real_slots(month: int, day: int, hours: int) -> None:
     zone = ZoneInfo("Europe/London")
@@ -91,6 +96,7 @@ def test_json_round_trip() -> None:
     ("key", "value"),
     [
         ("days", "1"), ("days", 0), ("days", 8), ("extra", True),
+        ("replan_offset_min", -5), ("replan_offset_min", 3), ("replan_offset_min", 30),
         ("start", "2026-10-25T00:00:00"), ("start", "2026-10-25T00:01:00Z"),
         ("time_zone", "not/a/zone"), ("load.truth", []), ("solar.forecast", []),
         ("battery.charge_efficiency", 0), ("battery.true_capacity_kwh", float("inf")),

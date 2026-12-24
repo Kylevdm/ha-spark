@@ -192,6 +192,7 @@ class Scenario(Model):
     seed: int = Field(ge=-(2**63), lt=2**63)
     start: Instant
     days: int = Field(ge=1, le=7)
+    replan_offset_min: int = Field(default=0, ge=0, le=25, multiple_of=5)
     time_zone: str
     battery: Battery
     planner: PlannerSettings
@@ -277,4 +278,5 @@ def generate(seed: int, *, perfect_forecast: bool = False) -> Scenario:
         ),
         load=series(load), solar=series(solar),
         tariff=FixedTariff(rate_peak=0.31, rate_offpeak=0.08, rate_export=0.11),
+        replan_offset_min=rng.randrange(0, 30, 5),
     )
