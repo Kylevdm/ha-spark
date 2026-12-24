@@ -106,7 +106,8 @@ def planner_inputs(scenario: Scenario, now: datetime, soc_pct: float) -> Planner
         solar_slots=tuple(solar[i] for i in slots),
         solar_slots_known=(True,) * len(slots),
         export_p90_kw=tuple(p90[i] for i in slots) if p90 is not None else None,
-        now=now,
+        # The planner reads dates and times of day from this clock's zone.
+        now=now.astimezone(ZoneInfo(scenario.time_zone)),
         horizon_start=geometry.horizon_start,
         geometry=geometry,
     )
