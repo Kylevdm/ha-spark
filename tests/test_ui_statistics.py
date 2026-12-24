@@ -372,6 +372,11 @@ def test_loading_unavailable_try_again_and_repair(browser, origin):
         page.goto(f"{origin}/#/statistics")
         page.get_by_text("Loading statistics…", exact=True).wait_for()
         assert not page.get_by_role("region", name="Battery savings").count()
+        # "Loading" is drawn before the request leaves.
+        for _ in range(500):
+            if held:
+                break
+            page.wait_for_timeout(10)
         held.pop().fulfill(json=fixture_payload("base", "history-day"))
         page.get_by_role("region", name="Battery savings").wait_for()
         assert calls == ["range=day&resolution=hour"]
@@ -429,23 +434,32 @@ def test_shared_look_check_with_disclosures_open(browser, origin, width):
         context.close()
 
 
+@pytest.mark.parametrize("date_format", ["dmy_dash", "long"])
 @pytest.mark.parametrize("width", [360, 390, 1280])
-def test_bars_fit_the_screen_and_their_labels_stand_clear(browser, origin, width):
+def test_bars_fit_the_screen_and_their_labels_stand_clear(browser, origin, width, date_format):
     # A whole month of partly covered, unpriced days: the most bars and the most marks.
     month = fixture_payload("base", "history-week")
-    month["range"] |= {"kind": "month", "from": "2026-01-01T00:00:00+00:00"}
+    month["range"] |= {"kind": "month", "from": "2025-10-01T00:00:00+00:00"}
     month["buckets"] = [month["buckets"][0] | {
-        "start": f"2026-01-{day:02d}T00:00:00+00:00", "covered_slots": 40, "priced_slots": 30,
+        "start": f"2025-10-{day:02d}T00:00:00+00:00", "covered_slots": 40, "priced_slots": 30,
         "partial": True, "cost_coverage": 0.62,
     } for day in range(1, 32)]
     context, page = open_page(browser, origin, width)
     try:
         page.route(f"{origin}/api/history?range=month*", reply_with(month))
+        config = page.request.get(f"{origin}/api/config").json()
+        config["settings"]["date_format"] = date_format
+        page.route(f"{origin}/api/config", reply_with(config))
         page.goto(f"{origin}/#/statistics")
         chart = page.locator(".chart-scroll")
         for period in ("Day", "Week", "Month"):
             page.get_by_role("button", name=period, exact=True).click()
             page.locator(".stats-bar").first.wait_for()
+            for bar, hit in zip(chart.locator(".stats-bar").all(),
+                                chart.locator(".slot-hit").all(), strict=True):
+                inner, outer = bar.bounding_box(), hit.bounding_box()
+                assert outer["x"] <= inner["x"]
+                assert inner["x"] + inner["width"] <= outer["x"] + outer["width"]
             if period == "Month":
                 pw.expect(page.locator(".stats-bar")).to_have_count(31)
                 marks = chart.locator('text[text-anchor="middle"]').all()
@@ -453,7 +467,7 @@ def test_bars_fit_the_screen_and_their_labels_stand_clear(browser, origin, width
                 spans = [mark.bounding_box() for mark in marks[::2]]
                 for one, other in zip(spans, spans[1:], strict=False):
                     assert one["x"] + one["width"] <= other["x"] + 0.5
-                shoot(page, SHOTS / f"statistics-month-{width}.png")
+                shoot(page, SHOTS / f"statistics-month-{date_format}-{width}.png")
             assert chart.evaluate("el => el.scrollWidth <= el.clientWidth"), period
             boxes = [text.bounding_box() for text in chart.locator('text[y="196"]').all()]
             assert boxes, period
@@ -461,6 +475,11 @@ def test_bars_fit_the_screen_and_their_labels_stand_clear(browser, origin, width
                 assert one["x"] + one["width"] < other["x"], period
             frame = chart.bounding_box()
             assert boxes[-1]["x"] + boxes[-1]["width"] <= frame["x"] + frame["width"], period
+        # The bars follow a window that gets narrower.
+        page.set_viewport_size({"width": width - 40, "height": 844})
+        page.wait_for_function(
+            "() => { const el = document.querySelector('.chart-scroll');"
+            " return el.scrollWidth <= el.clientWidth; }")
     finally:
         context.close()
 
@@ -479,5 +498,67 @@ def test_a_closed_section_says_when_its_source_is_unavailable(browser, origin):
             "Grid import provenance · unavailable", "Forecast accuracy · partly unavailable",
             "Meter reconciliation · unavailable", "Axle · unavailable",
         ])
+    finally:
+        context.close()
+
+
+def test_rows_periods_and_sections_match_the_payload(browser, origin):
+    week = fixture_payload("base", "history-week")
+    week["unavailable"] |= {"statistics": True}
+    week["provenance_counts"] = {"gap": 1, "absent": 2, "rejected": 4, "statistics_fill": 8}
+    year = week | {"resolution": "month", "range": week["range"] | {"kind": "year"}}
+    year["buckets"] = [week["buckets"][0] | {"start": "2026-01-01T00:00:00+00:00"}]
+    seen: list[str] = []
+    context, page = open_page(browser, origin)
+    try:
+        def history(route: pw.Route) -> None:
+            query = history_query(route.request.url)
+            seen.append(query)
+            if query == "range=week":
+                route.fulfill(json=week)
+            elif query == "range=year":
+                route.fulfill(json=year)
+            else:
+                route.continue_()
+
+        page.route(f"{origin}/api/history*", history)
+        page.goto(f"{origin}/#/statistics")
+        page.get_by_role("button", name="Week", exact=True).click()
+        page.get_by_role("heading", name="Daily history", exact=True).wait_for()
+        totals = week["range_totals"]
+        rows = dict(page.locator(".stats-totals dl > div").evaluate_all(
+            "rows => rows.map(row => [row.children[0].textContent, row.children[1].textContent])"))
+        for label, field in (
+            ("Grid import", "grid_import"), ("Grid export", "grid_export"),
+            ("Solar generation", "solar_generation"), ("Battery charge", "battery_charge"),
+            ("Battery discharge", "battery_discharge"),
+        ):
+            assert rows[label] == f"{totals['components_kwh'][field]:.3f} kWh", label
+        assert rows["Actual cost"] == f"£{totals['actual_cost']:.2f}"
+        assert rows["No-battery cost"] == f"£{totals['no_battery_cost']:.2f}"
+        pw.expect(page.get_by_text("Energy ledger statistics unavailable.")).to_be_visible()
+
+        # Choosing a bar leaves an open section open.
+        section = page.locator(".stats-disclosure", has_text="Grid import provenance")
+        section.locator("summary").click()
+        pw.expect(section).to_contain_text("Statistics fill: 8 ·")
+        pw.expect(section).to_contain_text("Gaps: 7")
+        page.locator(".slot-hit").first.click()
+        page.locator(".stats-selection").wait_for()
+        assert section.evaluate("el => el.open")
+
+        page.get_by_role("button", name="Year", exact=True).click()
+        page.get_by_role("heading", name="Monthly history", exact=True).wait_for()
+        page.locator(".slot-hit").first.click()
+        with page.expect_request(f"{origin}/api/history?range=month&at=2026-01-01"):
+            page.get_by_role("button", name="Open this period").click()
+
+        # A finished period isn't "so far".
+        page.unroute(f"{origin}/api/history*")
+        page.get_by_role("button", name="Week", exact=True).click()
+        pw.expect(page.locator(".stats-coverage")).to_contain_text("Coverage so far")
+        page.get_by_role("button", name="Previous", exact=True).click()
+        pw.expect(page.locator(".stats-coverage")).to_contain_text("336/336")
+        assert "so far" not in page.locator(".stats-coverage").inner_text()
     finally:
         context.close()

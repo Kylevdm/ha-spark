@@ -61,8 +61,8 @@ function stepDate({kind, at}, direction) {
     return day.toISOString().slice(0, 10);
 }
 
-function Metrics({entries, cards = false}) {
-    return html`<dl class=${cards ? "plan-costs" : "stats-metrics"}>
+function Metrics({entries}) {
+    return html`<dl class="stats-metrics">
         ${entries.map(([label, value]) => html`<div key=${label}><dt>${label}</dt><dd>${value}</dd></div>`)}
     </dl>`;
 }
@@ -134,7 +134,9 @@ function HistoryChart({payload, field, selected, select, dates}) {
     const [room, setRoom] = useState(0);
     useLayoutEffect(() => {
         if (!frame.current) return;
-        const observer = new ResizeObserver(([entry]) => setRoom(Math.floor(entry.contentRect.width)));
+        const measure = () => setRoom(frame.current?.clientWidth ?? 0);
+        measure();
+        const observer = new ResizeObserver(measure);
         observer.observe(frame.current);
         return () => observer.disconnect();
     }, []);
@@ -146,7 +148,7 @@ function HistoryChart({payload, field, selected, select, dates}) {
     const grid = day ? slotGrid(Date.parse(data[0].start),
         Date.parse(data.at(-1).start) + halfHour, halfHour) : null;
     // Bars share the room there is; only a long run of months still scrolls.
-    const width = grid?.width ?? Math.max(room, data.length * 8 + 60);
+    const width = grid?.width ?? Math.max(room, data.length * 7 + 60);
     const left = grid?.left ?? 48;
     const right = grid?.right ?? width - 12;
     const slotWidth = grid?.slotWidth ?? (right - left) / data.length;
@@ -159,7 +161,7 @@ function HistoryChart({payload, field, selected, select, dates}) {
     const height = day ? 255 : 204;
     const [labelRoom, axisLabel] = resolution === "hour" ? [44, start => start.slice(11, 16)]
         : resolution === "month" ? [52, start => start.slice(0, 7)]
-        : [dates.format === "long" ? 120 : 70, start => formatDate(start, dates.format, dates.now)];
+        : [dates.format === "long" ? 150 : 70, start => formatDate(start, dates.format, dates.now)];
     const every = Math.ceil(labelRoom / slotWidth);
     return html`<div class="chart-scroll" tabindex="0" ref=${frame} aria-label="Scrollable history chart">
         <svg width=${width} height=${height} viewBox=${`0 0 ${width} ${height}`}
