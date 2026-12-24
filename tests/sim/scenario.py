@@ -323,7 +323,7 @@ def _hard_tariff(rng: Random, clocks: tuple[time, ...], opening: time, closing: 
 
 def _hard_fault(
     rng: Random, window: Callable[[int, list[int]], Window], battery: Battery,
-    dispatches: list[int], events: list[int],
+    dispatch_interiors: list[int], events: list[int],
 ) -> Fault:
     statuses: tuple[FaultStatus, ...] = (
         "soc_unreadable", "soc_stuck", "solar_forecast_missing",
@@ -332,9 +332,10 @@ def _hard_fault(
     kind = rng.randrange(10)
     while kind == 4 and not events:  # Without an event source there is nothing to lose.
         kind = rng.randrange(10)
-    # Half of the lost reads begin just before what they hide; elsewhere they change nothing.
-    near = {3: dispatches, 4: events}.get(kind, []) if rng.random() < .5 else []
-    span = window(rng.randint(2, 12), [i - 1 for i in near if i > 1])
+    # Let a readable dispatch start first, so an unreadable read can keep its hold.
+    near = {3: dispatch_interiors, 4: [i - 1 for i in events if i > 1]}
+    candidates = near.get(kind, []) if rng.random() < .5 else []
+    span = window(rng.randint(2, 12), candidates)
     start, end = span.start, span.end
     if kind < 6:
         return StatusFault(kind=statuses[kind], start=start, end=end)
@@ -410,6 +411,7 @@ def _hard_day(
         axle_event=axle, export_p90_kw=(tuple(2 * v * 1.2 for v in solar)
                                       if rng.random() < .5 else None),
         faults=tuple(_hard_fault(rng, window, case.battery,
-                                 [slots.index(d.start) for d in dispatches], overlap)
+                                 [slots.index(d.start) + 1 for d in dispatches
+                                  if d.end - d.start > HALF_HOUR], overlap)
                      for _ in range(rng.randrange(3))),
     )

@@ -99,6 +99,7 @@ def test_hard_seeds_put_things_where_they_matter() -> None:
     covered: list[bool] = []
     spreads: list[float] = []
     edges = 0
+    inside_dispatch = 0
     for case in cases:
         zone, planner = ZoneInfo(case.time_zone), case.planner
         axle = (case.axle_event,) if case.axle_event else ()
@@ -113,6 +114,8 @@ def test_hard_seeds_put_things_where_they_matter() -> None:
             if fault.kind in hidden:
                 lost[fault.kind].append(any(fault.start < e.end and e.start < fault.end
                                             for e in hidden[fault.kind]))
+            if fault.kind == "dispatch_unreadable":
+                inside_dispatch += any(d.start < fault.start < d.end for d in case.dispatches)
             assert axle or fault.kind != "event_unreadable"
         evenings.extend(17 <= e.start.astimezone(zone).hour < 21 for e in axle)
         edges += any(at.astimezone(zone).time() in (planner.window_start, planner.window_end)
@@ -138,6 +141,7 @@ def test_hard_seeds_put_things_where_they_matter() -> None:
         if len(ratios) > 1:
             spreads.append(max(ratios) - min(ratios))
     assert all(sum(seen) >= .3 * len(seen) > 1 for seen in lost.values()) and len(lost) == 2
+    assert inside_dispatch >= .2 * len(lost["dispatch_unreadable"]) > 1
     assert min(hours) == 1 and max(hours) == 6
     assert sum(evenings) >= .9 * len(evenings)
     assert edges >= 40
