@@ -152,7 +152,7 @@ def judge_replan(replan: Replan, config: PlannerConfig) -> list[Finding]:
 
     def replay(evidence: PlannerInputs = inputs) -> Replan | None:
         try:
-            return plan_once(evidence, config, replan.zone)
+            return plan_once(evidence, config, replan.zone, settings=replan.settings)
         except PlannerError as error:
             out.append(_planner_failure(error))
             return None
@@ -355,13 +355,15 @@ def soc_points(result: Run) -> Iterator[SocPoint]:
     soc = {s.at + STEP: s.soc_after_pct for s in result.steps}
     soc[case.start] = case.battery.starting_soc_pct
     end = result.steps[-1].at + STEP
-    load, solar = case.load, case.solar
+    load, solar, ev = case.load, case.solar, case.ev
     eligible = [
         (load.forecast is None or load.forecast[i] == demand)
         and (solar.forecast is None or solar.forecast[i] == sun)
         and sun <= demand and (not sun or config.solar_haircut_k == 1)
         and 2 * demand <= case.battery.discharge_limit_kw
+        and not (ev and ev.charge_kw > 0 and slot < ev.end and ev.start < slot + HALF_HOUR)
         for i, (demand, sun) in enumerate(zip(load.truth, solar.truth, strict=True))
+        for slot in (case.start + i * HALF_HOUR,)
     ]
     for replan in result.replans:
         geo, plan = replan.inputs.geometry, replan.plan

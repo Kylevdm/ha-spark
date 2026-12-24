@@ -1,25 +1,42 @@
 import json
 from dataclasses import replace
 from datetime import UTC, datetime, time, timedelta
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
 
+from ha_spark.config import Settings
 from ha_spark.energy import horizon, planner
-from ha_spark.energy.models import DatedChargeWindow, ExportIntent, PlannerConfig
+from ha_spark.energy.models import DatedChargeWindow, ExportIntent, PlannerConfig, PricePoint
 from ha_spark.energy.plan_view import SocPoint
 from ha_spark.energy.soc_integrity import SocStatus
 from tests.sim.house import Charge, Export, Hold, SelfUse
+from tests.sim.judges import judge
 from tests.sim.pilot import (
     STEP,
     STEPS_PER_SLOT,
     PlannerError,
+    Replan,
     action_at,
     plan_at,
+    plan_once,
     planner_config,
     run,
 )
-from tests.sim.scenario import HALF_HOUR, PlannerSettings, Scenario, generate, half_hour_starts
+from tests.sim.scenario import (
+    EV,
+    HALF_HOUR,
+    AxleEvent,
+    DispatchSlot,
+    DynamicTariff,
+    FreeSession,
+    IntelligentTariff,
+    PlannerSettings,
+    Scenario,
+    generate,
+    half_hour_starts,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -236,6 +253,8 @@ def test_action_precedence_and_trust() -> None:
     assert action_at(plan, hour, geometry) == Charge(3.25, 64)
     assert action_at(plan, end, geometry) == Hold()
     assert action_at(plan, end + HALF_HOUR, geometry) == SelfUse()
+    assert action_at(plan, start, geometry, ev_hold=True) == Charge(3.25, 71)
+    assert action_at(plan, end + HALF_HOUR, geometry, ev_hold=True) == Hold()
     unavailable = replace(plan.soc, status=SocStatus.UNAVAILABLE)
     untrusted = replace(plan, soc=unavailable, charge_intent=replace(intent, soc=unavailable))
     no_limits = replace(plan, effective_limits=None)
@@ -247,27 +266,268 @@ def test_action_precedence_and_trust() -> None:
         assert action_at(refused, end + HALF_HOUR, geometry) == SelfUse()
 
 
-@pytest.mark.parametrize("feature", ["dispatches", "free_sessions", "axle_event", "ev", "faults"])
-def test_run_rejects_unsupported_inputs(feature: str) -> None:
+def test_run_rejects_faults() -> None:
     data = json.loads(_case_json())
-    window = {"start": data["start"], "end": "2026-01-13T01:00:00Z"}
-    data[feature] = {
-        "dispatches": [window],
-        "free_sessions": [dict(window, kind="free_electricity", session_id="invented")],
-        "axle_event": dict(window, direction="export", updated_at=data["start"], rate_gbp_kwh=1),
-        "ev": window,
-        "faults": [dict(window, kind="soc_unreadable")],
-    }[feature]
-    with pytest.raises(NotImplementedError, match=feature):
+    data["faults"] = [{"kind": "soc_unreadable", "start": data["start"],
+                       "end": "2026-01-13T01:00:00Z"}]
+    with pytest.raises(NotImplementedError, match="faults"):
         run(Scenario.model_validate_json(json.dumps(data)))
 
 
-@pytest.mark.parametrize("kind", ["dynamic", "intelligent"])
-def test_run_rejects_non_fixed_tariffs(kind: str) -> None:
-    data = json.loads(_case_json())
-    data["tariff"].update(kind=kind, import_prices=[0.2] * len(data["load"]["truth"]))
-    with pytest.raises(NotImplementedError, match=kind):
-        run(Scenario.model_validate_json(json.dumps(data)))
+@pytest.fixture
+def case() -> Scenario:
+    return Scenario.model_validate_json(_case_json())
+
+
+def _plan(case: Scenario, now: datetime | None = None) -> Replan:
+    return plan_at(case, planner_config(case), now or case.start, case.battery.starting_soc_pct)
+
+
+def _dynamic(case: Scenario, *first_prices: float) -> DynamicTariff:
+    rates = case.tariff
+    return DynamicTariff(
+        rate_peak=rates.rate_peak, rate_offpeak=rates.rate_offpeak, rate_export=rates.rate_export,
+        import_prices=first_prices + (.40,) * (len(case.load.truth) - len(first_prices)),
+    )
+
+
+def test_dynamic_prices_move_the_cheap_slots() -> None:
+    case = Scenario.model_validate_json(_case_json("2026-07-12T23:30Z", "00:30", "01:30"))
+    base = _plan(case)
+    changed = _plan(case.model_copy(update={"tariff": _dynamic(case, .3, .4, -.02, .02)}))
+    assert changed.plan.slot_prices is not None and base.plan.slot_prices is not None
+    assert changed.plan.slot_prices[:4] == (.3, .4, -.02, .02)
+    assert base.plan.slot_prices[:4] == (.08, .08, .31, .31)
+    assert changed.schedule.cheap_fracs[:4] == (0, 0, 1, 1)
+    assert base.schedule.cheap_fracs[:4] == (1, 1, 0, 0)
+    last = changed.inputs.dynamic_prices[-1]
+    assert last.start.isoformat() == "2026-07-16T02:00:00+01:00"
+    assert last.price == .40 and last.end - last.start == HALF_HOUR
+
+
+def test_intelligent_prices_keep_the_window_and_clip_the_feed() -> None:
+    case = Scenario.model_validate_json(_case_json("2026-07-12T22:00Z"))
+    tariff = IntelligentTariff(rate_peak=.31, rate_offpeak=.08, rate_export=.11)
+    prices = (.7, .25) + (.2,) * 94 + (.19, .99) + (.4,) * (len(case.load.truth) - 98)
+    now = case.start + HALF_HOUR
+    base = _plan(case.model_copy(update={"tariff": tariff}), now)
+    changed = _plan(case.model_copy(update={
+        "tariff": tariff.model_copy(update={"import_prices": prices}),
+    }), now)
+    points = changed.inputs.dynamic_prices
+    zone = ZoneInfo("Europe/London")
+    assert len(points) == 96
+    assert points[0] == PricePoint(datetime(2026, 7, 12, 23, 30, tzinfo=zone),
+                                  datetime(2026, 7, 13, 0, tzinfo=zone), .25)
+    assert points[0].start.tzinfo == points[0].end.tzinfo == zone
+    assert points[-1].end == now + timedelta(hours=48) and points[-1].price == .19
+    assert not base.inputs.dynamic_prices
+    assert base.plan.slot_prices is not None and changed.plan.slot_prices is not None
+    assert base.plan.slot_prices[0] == .31 and changed.plan.slot_prices[0] == .25
+    assert changed.schedule.cheap_fracs == base.schedule.cheap_fracs
+
+
+def test_settings_ignore_env_and_dotenv(
+    case: Scenario, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    for key in ("HA_URL", "HA_TOKEN", "SUPERVISOR_TOKEN", "LOG_LEVEL"):
+        monkeypatch.delenv(key, raising=False)
+    base = _plan(case)
+    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
+    (tmp_path / ".env").write_text("SUPERVISOR_TOKEN=invented-dotenv-token\n", encoding="utf-8")
+    assert _plan(case) == base
+    unset = plan_once(base.inputs, planner_config(case), base.zone)
+    assert unset.settings == Settings.model_construct()
+
+
+def test_bst_dispatch_is_outside_the_local_window() -> None:
+    case = Scenario.model_validate_json(_case_json("2026-07-13T04:30Z"))
+    # 04:30 UTC would be inside; 05:30 BST is outside the window ending at 05:15.
+    dispatch = DispatchSlot(start=case.start, end=case.start + HALF_HOUR)
+    base = _plan(case)
+    changed = _plan(case.model_copy(update={"dispatches": (dispatch,)}))
+    start, end = changed.schedule.controlled_windows[0]
+    assert (start.isoformat(), end.isoformat()) == (
+        "2026-07-13T05:30:00+01:00", "2026-07-13T06:00:00+01:00",
+    )
+    assert changed.plan.charge_intent.holds == ((start, end),)
+    assert changed.inputs.ev_hold_charging is None
+    assert not base.schedule.controlled_windows and not base.plan.charge_intent.holds
+
+
+def test_dispatch_purchase_needs_draw_and_unplugging_drops_the_hold(case: Scenario) -> None:
+    start = case.start
+    end = start + 2 * HALF_HOUR
+    dispatch = DispatchSlot(start=start, end=end, charge_in_kwh=2, source="invented")
+    ev = EV(start=start, end=start + HALF_HOUR, charge_kw=4)
+    offered = case.model_copy(update={
+        "dispatches": (dispatch,), "ev": ev, "dispatch_handover": True,
+    })
+    now = start + STEP
+    active = _plan(offered, now)
+    base = _plan(offered.model_copy(update={"dispatches": ()}), now)
+    slot, = active.inputs.dispatch_purchase_slots
+    assert (slot.start, slot.end, slot.charge_in_kwh, slot.source) == (now, ev.end, 2, "invented")
+    purchase, = active.plan.daytime_purchases
+    assert not purchase.refused and active.inputs.dispatch_handover
+    assert not base.inputs.dispatch_purchase_slots and not base.plan.daytime_purchases
+    idle = _plan(offered.model_copy(update={"ev": ev.model_copy(update={"charge_kw": 0})}), now)
+    assert idle.inputs.dispatches and not idle.inputs.dispatch_purchase_slots
+    assert idle.inputs.car_plugged_in and idle.inputs.ev_hold_charging is False
+    away = _plan(offered, ev.end)
+    assert away.inputs.unrated_dispatches == active.inputs.dispatches
+    assert not away.inputs.dispatches and not away.inputs.dispatch_purchase_slots
+    assert not away.plan.charge_intent.holds
+    assert not _plan(offered, end).inputs.unrated_dispatches
+
+
+def test_free_electricity_overlay_is_executed() -> None:
+    case = Scenario.model_validate_json(_case_json("2026-07-12T22:00Z"))
+    free = FreeSession(start=case.start, end=case.start + HALF_HOUR,
+                       kind="free_electricity", session_id="free")
+    base = _plan(case)
+    result = run(case.model_copy(update={"free_sessions": (free,)}))
+    first, later, *_ = result.replans
+    session, = first.inputs.free_sessions
+    assert (session.start.isoformat(), session.end.isoformat()) == (
+        "2026-07-12T23:00:00+01:00", "2026-07-12T23:30:00+01:00",
+    )
+    assert first.inputs.free_electricity_trusted and not later.inputs.free_sessions
+    assert first.schedule.import_overlays[:1] == ("free_electricity",)
+    assert first.schedule.battery_import_prices[:1] == (0,)
+    assert not base.schedule.import_overlays and not base.plan.charge_intent.daytime_windows
+    window, = first.plan.charge_intent.daytime_windows
+    assert (window.start, window.end, window.energy_kwh) == (free.start, free.end, 1.625)
+    assert all(isinstance(s.action, Charge) for s in result.steps[:6])
+    assert result.steps[5].after_kwh == pytest.approx(8.025)
+
+
+def test_happy_hour_debits_metered_import(case: Scenario) -> None:
+    start = case.start
+    known = FreeSession(start=start, end=start + 2 * HALF_HOUR, kind="happy_hour",
+                        session_id="known", remaining_kwh=5)
+    unknown = FreeSession(start=known.end, end=known.end + HALF_HOUR, kind="happy_hour",
+                          session_id="unknown")
+    result = run(case.model_copy(update={"free_sessions": (known, unknown)}))
+    first, partly_used, ended, *_ = result.replans
+    base = _plan(case)
+    assert first.inputs.happy_hour_trusted
+    assert first.inputs.happy_hour_remaining_kwh == {"known": 5}
+    assert first.schedule.import_overlays[:3] == ("happy_hour", "happy_hour", None)
+    assert not base.inputs.happy_hour_remaining_kwh and not base.schedule.import_overlays
+    used = sum(s.flows.import_kwh for s in result.steps[:6])
+    assert used == pytest.approx(.18 + 1.625 / .88)
+    assert partly_used.inputs.happy_hour_remaining_kwh == {"known": pytest.approx(5 - used)}
+    assert [s.session_id for s in ended.inputs.free_sessions] == ["unknown"]
+    assert not ended.inputs.happy_hour_remaining_kwh and not ended.schedule.import_overlays
+
+
+def test_happy_hour_counts_only_its_own_import_and_stops_at_zero(case: Scenario) -> None:
+    start = case.start
+    late = FreeSession(start=start + HALF_HOUR, end=start + 3 * HALF_HOUR, kind="happy_hour",
+                       session_id="late", remaining_kwh=1)
+    # The car imports 3 kWh in each half-hour, before the session as well as during it.
+    ev = EV(start=start, end=late.end, charge_kw=6)
+    result = run(case.model_copy(update={"free_sessions": (late,), "ev": ev}))
+    assert [r.inputs.happy_hour_remaining_kwh for r in result.replans[:3]] == [
+        {"late": 1}, {"late": 1}, {"late": 0},
+    ]
+
+
+def _axle(case: Scenario) -> AxleEvent:
+    return AxleEvent(start=case.start + HALF_HOUR, end=case.start + 2 * HALF_HOUR,
+                     direction="export", updated_at=case.start, rate_gbp_kwh=1.5)
+
+
+@pytest.fixture
+def export_case(case: Scenario) -> Scenario:
+    battery = case.battery.model_copy(update={"starting_soc_pct": 80})
+    return case.model_copy(update={"battery": battery})
+
+
+def test_axle_prices_and_exports_only_for_export_events(export_case: Scenario) -> None:
+    case = export_case
+    axle = _axle(case)
+    base = _plan(case)
+    result = run(case.model_copy(update={"axle_event": axle}))
+    first, _, ended, *_ = result.replans
+    assert first.schedule.export_prices[:3] == (.11, 1.5, .11)
+    assert not base.schedule.export_prices and base.plan.charge_intent.export is None
+    event = first.inputs.flexibility_event
+    assert event is not None
+    assert event.start.tzinfo == event.end.tzinfo == ZoneInfo("Europe/London")
+    export = first.plan.charge_intent.export
+    assert export is not None and export.selected_slots == (axle.start,)
+    assert sum(s.flows.export_kwh for s in result.steps[6:12]) == pytest.approx(1.265)
+    assert ended.inputs.flexibility_event is None
+    import_event = axle.model_copy(update={"direction": "import"})
+    importing = run(case.model_copy(update={"axle_event": import_event}))
+    assert importing.replans[0].schedule.export_prices[:3] == (.11, .11, .11)
+    assert all(r.plan.charge_intent.export is None for r in importing.replans)
+    assert sum(s.flows.export_kwh for s in importing.steps[6:12]) == 0
+
+
+def test_ev_load_and_hold_arrive_between_replans(export_case: Scenario) -> None:
+    case = export_case
+    axle = _axle(case)
+    ev = EV(start=axle.start + STEP, end=axle.end + STEP, charge_kw=6)
+    control = case.model_copy(update={"axle_event": axle})
+    result = run(control.model_copy(update={"ev": ev}))
+    before, drawing = result.replans[1:3]
+    assert not before.inputs.ev_charging and before.inputs.ev_hold_charging is False
+    assert drawing.inputs.ev_charging and drawing.inputs.ev_hold_charging is True
+    base = _plan(control, axle.start)
+    assert not base.inputs.ev_charging and base.inputs.ev_hold_charging is None
+    assert before.inputs.load_slots == base.inputs.load_slots
+    assert isinstance(result.steps[6].action, Export)
+    held = result.steps[7]
+    assert held.at == ev.start and held.replan_at == before.at and held.action == Hold()
+    assert held.flows.load_kwh == held.flows.import_kwh == pytest.approx(.235 / 6 + .5)
+    assert held.after_kwh == held.before_kwh and held.flows.export_kwh == 0
+    assert isinstance(result.steps[13].action, SelfUse)
+
+
+class DynamicSocMismatch(AssertionError):
+    pass
+
+
+@pytest.mark.parametrize("features", [
+    pytest.param("dynamic", marks=pytest.mark.xfail(
+        strict=True, raises=DynamicSocMismatch,
+        reason="#1119: the path debits the full 05:00 slot although the window ends at 05:15",
+    )),
+    "handover", "refusal", "sessions", "axle", "overlap",
+])
+def test_judging_tariffs_and_events(case: Scenario, export_case: Scenario, features: str) -> None:
+    start = case.start
+    axle = _axle(case)
+    if features == "dynamic":
+        case = case.model_copy(update={"tariff": _dynamic(case, -.05, .40)})
+    if features in ("handover", "refusal", "overlap"):
+        case = case.model_copy(update={
+            "tariff": IntelligentTariff(rate_peak=.31, rate_offpeak=.08, rate_export=.11),
+            "dispatches": (DispatchSlot(start=axle.start, end=axle.end),),
+            "ev": EV(start=axle.start, end=axle.end, charge_kw=4),
+            "dispatch_handover": features != "refusal",
+        })
+    if features == "sessions":
+        case = case.model_copy(update={"free_sessions": (
+            FreeSession(start=start, end=axle.start, kind="free_electricity", session_id="free"),
+            FreeSession(start=axle.start, end=axle.end, kind="happy_hour", session_id="hour",
+                        remaining_kwh=6),
+        )})
+    if features in ("axle", "overlap"):
+        case = case.model_copy(update={"axle_event": axle, "battery": export_case.battery})
+    findings = judge(case)
+    if features == "dynamic" and findings:
+        assert all(f.rule == 9 and ": expected " in f.message and f.message.startswith("after ")
+                   for f in findings)
+        for finding in findings:
+            expected, actual = finding.message.split(": expected ")[1].split("%, house ")
+            assert float(actual.rstrip("%")) - float(expected) == pytest.approx(1.275)
+        raise DynamicSocMismatch(findings[0], f"{len(findings)} findings")
+    assert findings == []
 
 
 def test_forecast_rejects_unknown_horizon_slot(monkeypatch: pytest.MonkeyPatch) -> None:
