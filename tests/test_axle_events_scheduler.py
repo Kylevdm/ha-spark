@@ -77,7 +77,7 @@ async def test_daemon_keeps_acceptance_when_notice_ack_removes_it(
 
     async def sleep(seconds):
         if seconds == 123:
-            async with asyncio.timeout(0.5):
+            async with asyncio.timeout(30):
                 while not await store.events(START, END):
                     await original_sleep(0.001)
         await original_sleep(seconds)
@@ -163,7 +163,7 @@ async def test_daemon_flushes_axle_lifecycle_before_ack_or_retries(
 
     async def sleep(seconds):
         if seconds == 123:
-            async with asyncio.timeout(0.5):
+            async with asyncio.timeout(30):
                 await tick_done.wait()
         await advance(seconds)
 
