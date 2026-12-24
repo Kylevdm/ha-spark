@@ -844,3 +844,88 @@ def test_home_says_why_it_is_empty(browser, preview_origin, change, words):
         assert not page.locator(".home-hero, .home-plan, .home-charts").count()
     finally:
         page.context.close()
+
+
+@BASE
+def test_a_late_plan_reply_never_replaces_a_newer_plan(browser, preview_origin):
+    _, origin = preview_origin
+    page = new_page(browser, 390)
+    held: list[pw.Route] = []
+    try:
+        page.clock.install(time=FIXED_TIME)
+        page.route("**/api/plan", lambda route: held.append(route))
+        page.goto(f"{origin}/#/home")
+        first = take(page, held)
+
+        later = "2026-01-16T12:01:00+00:00"
+        idle = {**fixture_payload("base", "plan"), "generated_at": later}
+        for slot in idle["timeline"]["slots"]:
+            slot["actions"] = []
+        idle["timeline"]["lines"] = []
+        route_status(page, lambda status: status["plan"].update(generated_at=later))
+        page.clock.fast_forward(60_000)
+        take(page, held).fulfill(json=idle)
+        nothing = "No charge, hold or export is planned."
+        pw.expect(card(page, PLAN)).to_contain_text(nothing)
+
+        first.fulfill(json=fixture_payload("base", "plan"))
+        page.wait_for_timeout(300)
+        pw.expect(card(page, PLAN)).to_contain_text(nothing)
+    finally:
+        page.context.close()
+
+
+@BASE
+def test_the_cards_clock_updates_on_return_and_stops_on_leaving(browser, preview_origin):
+    _, origin = preview_origin
+    page = new_page(browser, 390)
+    try:
+        page.add_init_script("""(() => {
+            const live = new Set(), set = window.setInterval, clear = window.clearInterval;
+            window.setInterval = (...args) => { const id = set(...args); live.add(id); return id; };
+            window.clearInterval = id => { live.delete(id); clear(id); };
+            let watching = 0;
+            const add = document.addEventListener, remove = document.removeEventListener;
+            document.addEventListener = function (type, ...rest) {
+                if (type === "visibilitychange") watching += 1;
+                return add.call(this, type, ...rest);
+            };
+            document.removeEventListener = function (type, ...rest) {
+                if (type === "visibilitychange") watching -= 1;
+                return remove.call(this, type, ...rest);
+            };
+            window.leftRunning = () => [live.size, watching];
+        })()""")
+        page.goto(f"{origin}/#/settings", wait_until="networkidle")
+        before = page.evaluate("leftRunning()")
+        page.evaluate("location.hash = '#/home'")
+        drawn(page)
+        pw.expect(card(page, BATTERY)).to_contain_text("30% now.")
+        assert page.evaluate("leftRunning()") != before
+
+        # The tab slept for ten minutes: its timers didn't run, and it is looked at again.
+        page.clock.set_fixed_time("2026-01-16T12:10:00Z")
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        pw.expect(card(page, BATTERY)).to_contain_text("30% at 12:00.", timeout=3000)
+
+        page.evaluate("location.hash = '#/settings'")
+        page.locator(".home").wait_for(state="detached")
+        page.wait_for_function("before => String(leftRunning()) === String(before)", arg=before,
+                               timeout=3000)
+    finally:
+        page.context.close()
+
+
+@BASE
+def test_battery_card_needs_the_plans_trust_as_well(browser, preview_origin):
+    _, origin = preview_origin
+    page = new_page(browser, 390)
+    try:
+        # The charge itself is still shown; only the plan isn't trusted.
+        route_status(page, lambda status: status["plan"].update(soc_trusted=False))
+        page.goto(f"{origin}/#/home", wait_until="networkidle")
+        pw.expect(page.locator(".home-hero")).to_contain_text("30")
+        pw.expect(card(page, BATTERY)).to_contain_text("No forecast is shown")
+        assert "%" not in card(page, BATTERY).inner_text()
+    finally:
+        page.context.close()
