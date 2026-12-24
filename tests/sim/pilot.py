@@ -1,0 +1,162 @@
+"""Run one ideal inverter on a fixed tariff, without live sources or writes.
+
+Read exact SoC and replan every real half-hour. Spread that slot's true load
+and solar evenly over six steps. Sample intent at each five-minute step start,
+so an edge inside a step takes effect at the next step. Request the effective
+bank limit, with no current pacing, rounding, or device lag. Stop buying grid
+energy at the target, but prevent discharge until the window ends. Both charge
+and hold allow passive solar charging even above the target. Export requests
+the planned power for each selected slot. The house enforces physical limits
+(including connection headroom), with the configured minimum SoC as its floor.
+Neither the inverter nor the pilot repairs a plan that misses its target.
+"""
+
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from ha_spark.energy.horizon import HorizonGeometry, compute_horizon_geometry
+from ha_spark.energy.models import ChargePlan, PlannerConfig, PlannerInputs
+from ha_spark.energy.planner import compute_plan
+from ha_spark.energy.soc_integrity import SocMeasurement, SocStatus
+from ha_spark.energy.tariff import TariffSchedule, apply_import_overlay, fixed_schedule
+from tests.sim.house import STEP_MINUTES, Action, Charge, Export, Flows, Hold, SelfUse, step
+from tests.sim.scenario import HALF_HOUR, FixedTariff, Scenario, half_hour_starts
+
+STEP = timedelta(minutes=STEP_MINUTES)
+STEPS_PER_SLOT = HALF_HOUR // STEP
+
+
+@dataclass(frozen=True)
+class Replan:
+    at: datetime
+    inputs: PlannerInputs
+    schedule: TariffSchedule
+    plan: ChargePlan
+
+
+@dataclass(frozen=True)
+class HouseStep:
+    at: datetime
+    before_kwh: float
+    after_kwh: float
+    soc_after_pct: float
+    action: Action
+    flows: Flows
+
+
+@dataclass(frozen=True)
+class Run:
+    scenario: Scenario
+    config: PlannerConfig
+    replans: tuple[Replan, ...]
+    steps: tuple[HouseStep, ...]
+
+
+def planner_config(scenario: Scenario) -> PlannerConfig:
+    settings, battery, tariff = scenario.planner, scenario.battery, scenario.tariff
+    if not isinstance(tariff, FixedTariff):
+        raise NotImplementedError(f"the pilot does not support {tariff.kind} tariffs yet")
+    for feature in ("dispatches", "free_sessions", "axle_event", "ev", "faults"):
+        if getattr(scenario, feature):
+            raise NotImplementedError(f"the pilot does not support {feature} yet")
+    return PlannerConfig(
+        capacity_kwh=battery.configured_capacity_kwh,
+        voltage_v=settings.voltage_v,
+        min_soc=settings.min_soc,
+        target_cap=settings.target_cap,
+        max_current_a=battery.charge_limit_kw * 1000 / settings.voltage_v,
+        solar_haircut_k=settings.solar_haircut_k,
+        window_start=settings.window_start,
+        window_end=settings.window_end,
+        battery_discharge_ceiling_kw=battery.discharge_limit_kw,
+        dno_export_limit_kw=settings.dno_export_limit_kw,
+        supply_max_current_a=settings.supply_max_current_a,
+        supply_voltage_v=settings.supply_voltage_v,
+        rate_offpeak=tariff.rate_offpeak,
+        rate_peak=tariff.rate_peak,
+        rate_export=tariff.rate_export,
+        buffer_pct=settings.buffer_pct,
+        charge_efficiency=battery.charge_efficiency,
+        strategy=settings.strategy,
+        driver_kind=settings.driver_kind,
+    )
+
+
+def planner_inputs(scenario: Scenario, now: datetime, soc_pct: float) -> PlannerInputs:
+    zone = ZoneInfo(scenario.time_zone)
+    settings = scenario.planner
+    geometry = compute_horizon_geometry(now, settings.window_start, settings.window_end, zone)
+    starts = half_hour_starts(scenario.start, scenario.days, scenario.time_zone, include_tail=True)
+    by_start = {at: i for i, at in enumerate(starts)}
+    slots = [by_start[at] for at in geometry.slot_starts]
+    # A date at the edge of the supplied series can have only partial coverage.
+    served = [i for i, at in enumerate(starts) if at.astimezone(zone).date() == geometry.served_day]
+    load = scenario.load.forecast if scenario.load.forecast is not None else scenario.load.truth
+    solar = scenario.solar.forecast if scenario.solar.forecast is not None else scenario.solar.truth
+    p90 = scenario.export_p90_kw
+    return PlannerInputs(
+        soc=SocMeasurement(
+            status=SocStatus.OK, observed_at=now, value=soc_pct, raw_state=str(soc_pct),
+            reported_at=now, age_s=0.0, max_age_s=600.0,
+        ),
+        solar_tomorrow_kwh=sum(solar[i] for i in served),
+        predicted_home_load_kwh=sum(load[i] for i in served),
+        load_slots=tuple(load[i] for i in slots),
+        solar_slots=tuple(solar[i] for i in slots),
+        solar_slots_known=(True,) * len(slots),
+        export_p90_kw=tuple(p90[i] for i in slots) if p90 is not None else None,
+        # The planner reads dates and times of day from this clock's zone.
+        now=now.astimezone(ZoneInfo(scenario.time_zone)),
+        horizon_start=geometry.horizon_start,
+        geometry=geometry,
+    )
+
+
+def action_at(plan: ChargePlan, at: datetime, geometry: HorizonGeometry) -> Action:
+    at = at.astimezone(UTC)
+    intent = plan.charge_intent
+    if plan.soc.ok and plan.effective_limits is not None:
+        if (export := intent.export) is not None:
+            for start, power in zip(export.selected_slots, export.slot_export_kw, strict=True):
+                start = start.astimezone(UTC)
+                if start <= at < start + HALF_HOUR:
+                    return Export(power)
+        power = plan.effective_limits.banks[0].charge_kw
+        for window in intent.daytime_windows:
+            if window.start <= at < window.end:
+                return Charge(power, window.target_soc_pct)
+        if geometry.window_start <= at < geometry.window_end:
+            return Charge(power, intent.target_soc_pct)
+    return Hold() if intent.hold_active(at) else SelfUse()
+
+
+def run(scenario: Scenario) -> Run:
+    config = planner_config(scenario)
+    battery = scenario.battery
+    stored = battery.starting_kwh
+    # Preserve the exact initial reading instead of round-tripping through true capacity.
+    soc_pct = battery.starting_soc_pct
+    supply_limit_kw = config.supply_max_current_a * config.supply_voltage_v / 1000
+    replans: list[Replan] = []
+    steps: list[HouseStep] = []
+    for i, at in enumerate(half_hour_starts(scenario.start, scenario.days, scenario.time_zone)):
+        inputs = planner_inputs(scenario, at, soc_pct)
+        geometry = inputs.geometry
+        assert geometry is not None
+        schedule = apply_import_overlay(fixed_schedule(inputs, config), inputs, config)
+        plan = compute_plan(inputs, config, schedule)
+        replans.append(Replan(at, inputs, schedule, plan))
+        load = scenario.load.truth[i] / STEPS_PER_SLOT
+        solar = scenario.solar.truth[i] / STEPS_PER_SLOT
+        for j in range(STEPS_PER_SLOT):
+            start = at + j * STEP
+            action = action_at(plan, start, geometry)
+            before = stored
+            stored, flows = step(
+                battery, before, action, load, solar, min_soc=config.min_soc,
+                supply_limit_kw=supply_limit_kw, export_limit_kw=config.dno_export_limit_kw,
+            )
+            soc_pct = stored / battery.true_capacity_kwh * 100
+            steps.append(HouseStep(start, before, stored, soc_pct, action, flows))
+    return Run(scenario, config, tuple(replans), tuple(steps))
