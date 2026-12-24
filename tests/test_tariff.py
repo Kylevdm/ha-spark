@@ -654,13 +654,15 @@ def test_geometry_tariffs_keep_naive_dispatches_on_the_household_clock(
         assert live.prices[slot - 1:slot + 2] == (0.30, 0.123, 0.30)
 
 
-@pytest.mark.parametrize("now_kind", ["london", "naive", "missing"])
+@pytest.mark.parametrize("now_kind", ["aware", "naive", "missing"])
 def test_dispatch_clock_is_kept_without_both_an_aware_start_and_zone(now_kind: str) -> None:
-    local = datetime(2026, 7, 13, 5, 30, tzinfo=ZoneInfo("Europe/London"))
-    now = {"london": local, "naive": local.replace(tzinfo=None), "missing": None}[now_kind]
+    # A distant household zone, so reading a naive start on the host's clock fails too.
+    zone = ZoneInfo("Pacific/Auckland" if now_kind == "aware" else "Europe/London")
+    local = datetime(2026, 7, 13, 5, 30, tzinfo=zone)
+    now = {"aware": local, "naive": local.replace(tzinfo=None), "missing": None}[now_kind]
     # The naive 05:00 is inside; reading it as UTC would move it outside.
     # With no zone, keep the supplied 05:30 clock even though it has an offset.
-    start = local.replace(minute=0, tzinfo=None) if now_kind == "london" else local
+    start = local.replace(minute=0, tzinfo=None) if now_kind == "aware" else local
     end = start + timedelta(minutes=30)
     config = cfg(window_start=time(0, 30), window_end=time(5, 15))
     inputs = PlannerInputs(
@@ -669,7 +671,7 @@ def test_dispatch_clock_is_kept_without_both_an_aware_start_and_zone(now_kind: s
     )
     plan = compute_plan(inputs, config, fixed_schedule(inputs, config))
     assert plan.charge_intent is not None
-    expected = () if now_kind == "london" else ((start, end),)
+    expected = () if now_kind == "aware" else ((start, end),)
     assert plan.charge_intent.holds == plan.charge_intent.unrated_holds == expected
 
 

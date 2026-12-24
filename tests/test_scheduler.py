@@ -4263,22 +4263,26 @@ async def test_a_fresh_overnight_dispatch_is_not_a_hold(
         pytest.param("00:30", "05:15", "2027-01-13T05:30", 30, True, id="winter-outside"),
         pytest.param("00:30", "04:30", "2027-01-13T00:30", 30, False, id="winter-inside"),
         pytest.param("00:30", "02:15", "2027-03-28T02:30", 30, True, id="after-clock-change"),
+        # The second 01:15 that night: on the clock from before the change it reads 02:15.
+        pytest.param("00:30", "02:00", "2026-10-25T01:15", 30, False, id="after-autumn-change"),
     ],
 )
+@pytest.mark.parametrize("zone_name", ["Europe/London", "America/New_York"])
 @respx.mock
 async def test_planner_and_reconcile_classify_dispatch_on_the_household_clock(
     monkeypatch: pytest.MonkeyPatch, provider: str, offset_hours: int,
     window_start: str, window_end: str, local_start: str, minutes: int, held: bool,
+    zone_name: str,
 ) -> None:
     device = _IntentRecordingDevice()
     monkeypatch.setattr(scheduler, "inverter_device", lambda *_a: device)
     settings = _dispatch_settings(
-        timezone="Europe/London", tariff_provider=provider,
+        timezone=zone_name, tariff_provider=provider,
         charge_window_start=window_start, charge_window_end=window_end,
         dispatch_entity="" if provider == "octopus_intelligent" else "binary_sensor.dispatch",
     )
     zone = ZoneInfo(settings.timezone)
-    local = datetime.fromisoformat(local_start).replace(tzinfo=zone)
+    local = datetime.fromisoformat(local_start).replace(tzinfo=zone, fold=1)
     offset = timezone(timedelta(hours=offset_hours))
     start = local.astimezone(offset)
     end = start + timedelta(minutes=minutes)
