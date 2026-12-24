@@ -3,6 +3,11 @@ import {formatDate, formatDateTime, utcToHousehold} from "./dates.js";
 import {fallbackSentence, headerStatus, modeWord, transitionSentence} from "./header.js";
 
 const TARGETS = ["observe", "protect", "optimise"];
+const MODE_DESCRIPTION = {
+    observe: "Previews plans without making automatic changes to hardware.",
+    protect: "Keeps the house battery from feeding the car while you control the charging schedule.",
+    optimise: "Runs the automatic energy plan within the safety checks and confirmed limits.",
+};
 const CONFIRM_MODE = {
     protect: "Enable Protect? ha-spark will apply and release battery-to-car holds. Your charging "
         + "schedule remains yours; leaving Optimise first hands over the fallback charging schedule.",
@@ -127,8 +132,8 @@ function Details({view, deck, supervisions}) {
 
 function ArmExport({event, disabled, onArm}) {
     const form = useRef(null);
-    return html`<section class="mode-card">
-        <h2>Supervise this export</h2>
+    return html`<div class="mode-export-form">
+        <h3>Supervise this export</h3>
         <p>Export is supervised only. Be present for preparation and verified cleanup; keep an
             abort path (End supervision) ready and check the battery stops exporting afterwards.
             Confirm each inverter's rated AC output.</p>
@@ -142,19 +147,17 @@ function ArmExport({event, disabled, onArm}) {
                     ([inverter, value]) => [inverter, Number(value)])),
             })}>Arm supervised export</button>
         </form>
-    </section>`;
+    </div>`;
 }
 
-function StatusDeck({view, readOnly, disabled, arm, end, dates, startManual, choose}) {
-    const deck = modeDeck(view, dates);
+function StatusDeck({view, deck, supervisions, readOnly, disabled, arm, end, dates, startManual, choose}) {
     const native = view.authority_owner === "integration";
     const manual = native && view.manual_session;
     const planned = view.planned_export;
-    const supervisions = list(view.supervisions);
     const {notices} = headerStatus({authority: {save_failed: view.save_failed}, operating_mode: view.mode});
     return html`<div class="mode-deck">
-        <section class="mode-card mode-current">
-            <h2>Operating mode: ${deck.mode}</h2>
+        <section class="mode-current">
+            <h2><span class="mode-note">Operating mode:</span> ${deck.mode}</h2>
             <p>${deck.transition ?? (manual ? "Paused while you have manual control."
                 : deck.transitionState === "None" ? "No change in progress."
                 : `Transition state: ${deck.transitionState.toLowerCase()}.`)}</p>
@@ -199,6 +202,8 @@ function StatusDeck({view, readOnly, disabled, arm, end, dates, startManual, cho
             ${planned ? html`<p>${windowWords(planned.start, planned.end, dates)}${
                 list(planned.inverters).length ? ` · ${planned.inverters.join(", ")}` : ""}</p>`
                 : html`<p>No export event is planned.</p>`}
+            ${planned && view.mode === "optimise" && !readOnly ? html`<${ArmExport}
+                event=${planned} disabled=${disabled} onArm=${arm}/>` : null}
         </section>
         ${native ? html`<section class="mode-card">
             <h2>Active supervisions</h2>
@@ -213,22 +218,20 @@ function StatusDeck({view, readOnly, disabled, arm, end, dates, startManual, cho
                 </li>`)}</ul>` : html`<p>${deck.mode === "Unknown"
                     ? "Supervision state is unknown." : "No active supervisions."}</p>`}
         </section>` : null}
-        ${planned && view.mode === "optimise" && !readOnly ? html`<${ArmExport}
-            event=${planned} disabled=${disabled} onArm=${arm}/>` : null}
-        <${Details} view=${view} deck=${deck} supervisions=${supervisions}/>
     </div>`;
 }
 
-function EntryChecks({view, disabled, choose}) {
-    const {checks} = modeDeck(view);
+function EntryChecks({view, checks, disabled, choose}) {
     const unknown = view.mode === "authority_unknown";
     const manual = view.authority_owner === "integration" && view.manual_session;
     return html`<section class="mode-card mode-rail" aria-labelledby="mode-change">
         <h2 id="mode-change">Change operating mode</h2>
         <p class="mode-note">Entry preconditions (checked again when requested)</p>
         ${checks.map(({target, result, reasons}) => html`<div class="mode-check" key=${target}>
-            <h3>${modeWord(target)}</h3>
-            <p>${result}</p>
+            <h3>${modeWord(target)}${!manual && view.mode === target
+                ? html` <span class="mode-in-force">In force</span>` : null}</h3>
+            <p>${MODE_DESCRIPTION[target]}</p>
+            <p class="mode-note">${result}</p>
             ${reasons.length ? html`<ul>${reasons.map((reason, index) => html`<li key=${index}>${reason}</li>`)}</ul>` : null}
             ${manual && manual.return_to === target ? html`<p>Returns here when manual control ends.</p>`
                 : !unknown || target === "observe" ? html`<button type="button" disabled=${disabled}
@@ -545,26 +548,37 @@ function ModePanel({health, healthFailed, refresh, daemonRunning, repair, dates,
         void submit(pending);
     }
 
+    const deck = displayed ? modeDeck(displayed, dates) : null;
+    const supervisions = list(displayed?.supervisions);
     return html`<section class="mode-screen">
-        <h1>Site operating mode</h1>
+        <h1>Mode</h1>
         <p class="mode-note">Home Assistant administrators only. Settings and agents cannot change authority.</p>
-        <div class="mode-status" role="status" aria-live="polite">
-            ${outcome || daemonRunning ? (reloaded && notice.reloadedText) || notice.text : "daemon not running"}
-            ${notice.reasons?.length ? html`<ul>${notice.reasons.map((reason, index) =>
-                html`<li key=${index}>${reason}</li>`)}</ul>` : null}
-            ${notice.detail ? html`<p>${notice.detail}</p>` : null}
+        <div class="mode-feedback">
+            <div>
+                <div class="mode-status" role="status" aria-live="polite">
+                    ${outcome || daemonRunning ? (reloaded && notice.reloadedText) || notice.text : "daemon not running"}
+                    ${notice.reasons?.length ? html`<ul>${notice.reasons.map((reason, index) =>
+                        html`<li key=${index}>${reason}</li>`)}</ul>` : null}
+                    ${notice.detail ? html`<p>${notice.detail}</p>` : null}
+                </div>
+                <div aria-live="polite">${reloaded === false ? html`
+                    <p class="header-notice">Status could not be reloaded</p>` : null}</div>
+                ${outcome && !daemonRunning ? html`<p class="header-notice">daemon not running</p>` : null}
+                ${readOnly ? html`<p class="header-notice">Configuration needs repair: protection and optimisation are
+                    suspended until a valid configuration is imported.</p>` : null}
+            </div>
+            <button type="button" disabled=${busy} onClick=${() => reload(true)}>Refresh status</button>
         </div>
-        <div aria-live="polite">${reloaded === false ? "Status could not be reloaded" : null}</div>
-        ${outcome && !daemonRunning ? html`<p>daemon not running</p>` : null}
-        <button type="button" disabled=${busy} onClick=${() => reload(true)}>Refresh status</button>
-        ${readOnly ? html`<p>Configuration needs repair: protection and optimisation are
-            suspended until a valid configuration is imported.</p>` : null}
-        ${displayed ? html`<div class="mode-layout">
-            <${StatusDeck} view=${displayed} readOnly=${readOnly} disabled=${disabled} arm=${arm}
-                end=${end} dates=${dates} startManual=${startManual} choose=${choose}/>
-            ${!readOnly && displayed.preconditions ? html`<${EntryChecks}
-                view=${displayed} disabled=${disabled} choose=${choose}/>` : null}
-        </div>` : null}
+        <div class="mode-content">
+            ${displayed ? html`<div class="mode-layout">
+                <${StatusDeck} view=${displayed} deck=${deck} supervisions=${supervisions}
+                    readOnly=${readOnly} disabled=${disabled} arm=${arm}
+                    end=${end} dates=${dates} startManual=${startManual} choose=${choose}/>
+                ${!readOnly && displayed.preconditions ? html`<${EntryChecks}
+                    view=${displayed} checks=${deck.checks} disabled=${disabled} choose=${choose}/>` : null}
+            </div>
+            <${Details} view=${displayed} deck=${deck} supervisions=${supervisions}/>` : null}
+        </div>
         ${manualDraft ? html`<${ManualSheet} draft=${manualDraft} dates=${dates} disabled=${disabled}
             submit=${submit} cancel=${() => setManualDraft(null)}/>` : null}
         <${Confirmation} pending=${pending} disabled=${disabled || !view} confirm=${confirm}

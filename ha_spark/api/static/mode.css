@@ -1,14 +1,45 @@
-/* #856: Mode deck */
 .mode-screen { overflow-wrap: anywhere; }
-.mode-status { margin-block: .85rem .25rem; }
+.mode-feedback {
+    display: flex;
+    align-items: start;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: .5rem 1rem;
+    margin-block: 1rem;
+}
+.mode-feedback > div { flex: 1 1 16rem; }
+.mode-feedback button { margin: 0; }
+.mode-status { padding-block: .45rem; }
 .mode-layout, .mode-deck { display: grid; gap: .75rem; align-content: start; min-width: 0; }
-.mode-layout { margin-top: .75rem; }
-.mode-current { border-inline-start: .25rem solid var(--accent); }
-.mode-screen > button { margin-inline: 0 .4rem; }
+.mode-current {
+    padding-block: 1rem;
+    border-block: 1px solid var(--border);
+}
+.mode-current h2 { margin: 0 0 .6rem; font: 500 clamp(2.5rem, 6.4vw, 4.2rem)/1 var(--serif); }
+.mode-current h2 .mode-note { display: block; margin-bottom: .25rem; font: .9rem system-ui; }
+.mode-current p { margin: .4rem 0 0; }
+.mode-screen button { min-height: 2.75rem; }
+.mode-current button, .mode-check button, .mode-supervisions button, .mode-export-form button {
+    margin-block: .65rem 0;
+    margin-inline: 0;
+}
 .mode-supervisions { list-style: none; }
 .mode-card ul.mode-supervisions { padding: 0; }
-.mode-supervisions li, .mode-check { border-top: 1px solid var(--border-soft); padding-top: .65rem; }
-.mode-check { margin-top: .75rem; }
+.mode-supervisions li, .mode-check, .mode-export-form {
+    border-top: 1px solid var(--border-soft);
+    padding-top: .75rem;
+}
+.mode-supervisions li + li, .mode-check, .mode-export-form { margin-top: .85rem; }
+.mode-check h3 { display: flex; align-items: baseline; flex-wrap: wrap; gap: .35rem .6rem; }
+.mode-in-force {
+    color: var(--accent);
+    border: 1px solid var(--border);
+    border-radius: 1rem;
+    padding: .05rem .45rem;
+    font-size: .8rem;
+    font-weight: 600;
+}
+.mode-details { margin-top: .75rem; }
 .mode-details summary { cursor: pointer; font-weight: 600; }
 .mode-details summary::marker { color: var(--accent); }
 .mode-details dl { margin-bottom: 0; }
@@ -69,5 +100,9 @@
     .mode-manual-sheet { width: 100%; max-width: 100%; margin: auto 0 0; border-radius: .65rem .65rem 0 0; }
 }
 @media (width > 64rem) {
-    .mode-layout { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); align-items: start; }
+    .mode-layout:has(.mode-rail) {
+        grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+        align-items: start;
+        gap: 1.5rem;
+    }
 }
