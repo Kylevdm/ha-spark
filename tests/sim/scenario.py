@@ -1,6 +1,7 @@
 """Replayable inputs for invented houses, with truth separate from forecasts."""
 
-from datetime import UTC, datetime, time, timedelta
+from collections.abc import Callable
+from datetime import UTC, date, datetime, time, timedelta
 from math import pi, sin
 from random import Random
 from typing import Annotated, Literal, Self
@@ -160,11 +161,14 @@ class EV(Window):
     charge_kw: Power = 0.0  # Zero describes a plugged-in car not drawing power.
 
 
+FaultStatus = Literal[
+    "soc_unreadable", "soc_stuck", "solar_forecast_missing",
+    "dispatch_unreadable", "event_unreadable", "replan_missed",
+]
+
+
 class StatusFault(Window):
-    kind: Literal[
-        "soc_unreadable", "soc_stuck", "solar_forecast_missing",
-        "dispatch_unreadable", "event_unreadable", "replan_missed",
-    ]
+    kind: FaultStatus
 
 
 class SocOffset(Window):
@@ -235,7 +239,7 @@ def _local_hour(at: datetime, zone: ZoneInfo) -> float:
     return local.hour + local.minute / 60
 
 
-def generate(seed: int, *, perfect_forecast: bool = False) -> Scenario:
+def generate(seed: int, *, perfect_forecast: bool = False, hard: bool = False) -> Scenario:
     rng = Random(seed)
     time_zone = "Europe/London"
     # Bias starts towards clock changes so a short hunt exercises both.
@@ -246,11 +250,7 @@ def generate(seed: int, *, perfect_forecast: bool = False) -> Scenario:
     # Size each house so that some plans need no charge, some a part and some hit the cap.
     load_scale = rng.uniform(4, 24) / 48
     solar_peak = rng.choice((0.0, rng.uniform(0.2, 2.5)))
-    load = tuple(load_scale * rng.uniform(0.2, 1.8) for _ in slots)
-    solar = tuple(
-        solar_peak * rng.uniform(0.3, 1) * max(0.0, sin(pi * (_local_hour(slot, zone) - 6) / 12))
-        for slot in slots
-    )
+    load, solar = _truth(rng, slots, zone, load_scale, solar_peak)
 
     def series(truth: tuple[float, ...]) -> Series:
         forecast = None if perfect_forecast else tuple(v * rng.uniform(0.6, 1.4) for v in truth)
@@ -260,7 +260,7 @@ def generate(seed: int, *, perfect_forecast: bool = False) -> Scenario:
     window_start, window_end = rng.choice((
         (time(23, 30), time(5, 30)), (time(0, 30), time(4, 30)), (time(1), time(6)),
     ))
-    return Scenario(
+    case = Scenario(
         seed=seed, start=start, days=1, time_zone=time_zone,
         battery=Battery(
             configured_capacity_kwh=capacity,
@@ -279,4 +279,137 @@ def generate(seed: int, *, perfect_forecast: bool = False) -> Scenario:
         load=series(load), solar=series(solar),
         tariff=FixedTariff(rate_peak=0.31, rate_offpeak=0.08, rate_export=0.11),
         replan_offset_min=rng.randrange(0, 30, 5),
+    )
+    return _hard_day(case, rng, zone, load_scale, solar_peak, perfect_forecast) if hard else case
+
+
+def _truth(
+    rng: Random, slots: tuple[datetime, ...], zone: ZoneInfo, load_scale: float, solar_peak: float,
+) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    return (
+        tuple(load_scale * rng.uniform(0.2, 1.8) for _ in slots),
+        tuple(solar_peak * rng.uniform(0.3, 1) * max(0.0, sin(pi * (_local_hour(s, zone) - 6) / 12))
+              for s in slots),
+    )
+
+
+def _hard_series(
+    rng: Random, truth: tuple[float, ...], dates: tuple[date, ...], perfect: bool,
+) -> Series:
+    if perfect:
+        return Series(truth=truth)
+    factors = {day: rng.uniform(0.6, 1.5) for day in dict.fromkeys(dates)}
+    return Series(truth=truth, forecast=tuple(
+        value * rng.uniform(0.6, 1.4) * factors[day]
+        for value, day in zip(truth, dates, strict=True)
+    ))
+
+
+def _hard_tariff(rng: Random, clocks: tuple[time, ...], opening: time, closing: time) -> Tariff:
+    kind = rng.randrange(3)
+    if kind == 0:
+        return FixedTariff(rate_peak=.31, rate_offpeak=.08, rate_export=.11)
+    if kind == 1:
+        prices = tuple(rng.uniform(-.035, .45) for _ in clocks)
+        return DynamicTariff(rate_peak=.31, rate_offpeak=.08, rate_export=.11, import_prices=prices)
+    # The published list has two rates, here a little below the configured ones.
+    published = tuple(
+        .07 if (opening <= at < closing if opening < closing else at >= opening or at < closing)
+        else .28 for at in clocks
+    )
+    return IntelligentTariff(rate_peak=.31, rate_offpeak=.08, rate_export=.11,
+                             import_prices=rng.choice((None, published)))
+
+
+def _hard_fault(
+    rng: Random, window: Callable[[int, list[int]], Window], battery: Battery,
+    dispatches: list[int], events: list[int],
+) -> Fault:
+    statuses: tuple[FaultStatus, ...] = (
+        "soc_unreadable", "soc_stuck", "solar_forecast_missing",
+        "dispatch_unreadable", "event_unreadable", "replan_missed",
+    )
+    kind = rng.randrange(10)
+    while kind == 4 and not events:  # Without an event source there is nothing to lose.
+        kind = rng.randrange(10)
+    # Half of the lost reads begin just before what they hide; elsewhere they change nothing.
+    near = {3: dispatches, 4: events}.get(kind, []) if rng.random() < .5 else []
+    span = window(rng.randint(2, 12), [i - 1 for i in near if i > 1])
+    start, end = span.start, span.end
+    if kind < 6:
+        return StatusFault(kind=statuses[kind], start=start, end=end)
+    if kind == 6:
+        return SocOffset(start=start, end=end, offset_pct=rng.uniform(-25, 25))
+    if kind < 9:
+        return ForecastError(kind="solar_forecast_wrong" if kind == 7 else "load_forecast_wrong",
+                             start=start, end=end, multiplier=rng.choice((.5, 1.5, 2.0)))
+    return ReducedCapacity(start=start, end=end, true_capacity_kwh=rng.uniform(.5, .85) * min(
+        battery.true_capacity_kwh, battery.configured_capacity_kwh,
+    ))
+
+
+def _hard_day(
+    case: Scenario, rng: Random, zone: ZoneInfo, load_scale: float, solar_peak: float,
+    perfect: bool,
+) -> Scenario:
+    days = rng.randint(1, 3)
+    midnight = case.start.astimezone(zone)
+    while True:
+        start = midnight + rng.randrange(48) * HALF_HOUR
+        end = start + timedelta(days=days)
+        if all(at.utcoffset() == at.replace(fold=1).utcoffset() for at in (start, end)):
+            break
+    slots = half_hour_starts(start, days, case.time_zone, include_tail=True)
+    count = len(slots) - TAIL_SLOTS
+    local = tuple(s.astimezone(zone) for s in slots)
+    dates = tuple(s.date() for s in local)
+    load, solar = _truth(rng, slots, zone, load_scale, solar_peak)
+
+    def window(length: int, candidates: list[int] | None = None) -> Window:
+        starts = [i for i in candidates or [] if i + length <= count]
+        i = rng.choice(starts) if starts else rng.randrange(count - length + 1)
+        return Window(start=slots[i], end=slots[i + length])
+
+    axle = None
+    overlap = []
+    if rng.random() < .5:
+        event = window(rng.randint(2, 4), [i for i, s in enumerate(local[:count])
+                                          if 17 <= s.hour < 21])
+        axle = AxleEvent(start=event.start, end=event.end, updated_at=slots[0],
+                         direction="export", rate_gbp_kwh=rng.uniform(.7, 2))
+        overlap = [slots.index(event.start)]
+    edges = [i for i, s in enumerate(local[:count]) if s.time() in (
+        case.planner.window_start, case.planner.window_end,
+    )]
+    dispatches = []
+    for _ in range(rng.randrange(3)):
+        length = rng.randint(1, 4)
+        near_window = edges + [i - length for i in edges if i >= length]
+        slot = window(length, rng.choice((None, near_window, overlap)))
+        dispatches.append(DispatchSlot(start=slot.start, end=slot.end, source="invented",
+                                       charge_in_kwh=length * 2))
+    ev = None
+    if rng.random() < (.85 if dispatches else .35):
+        draw = rng.choice(dispatches) if dispatches and rng.random() < .85 else window(4)
+        ev = EV(start=draw.start, end=draw.end, charge_kw=rng.choice((3.6, 7.0)))
+    sessions = []
+    for kind in ("free_electricity", "happy_hour"):
+        if rng.random() < .5:
+            session = window(rng.randint(1, 4))
+            allowance = rng.choice((None, 3.0, 6.0)) if kind == "happy_hour" else None
+            sessions.append(FreeSession(kind=kind, session_id=kind, start=session.start,
+                                        end=session.end, remaining_kwh=allowance))
+    return Scenario(
+        seed=case.seed, start=start, days=days, time_zone=case.time_zone,
+        replan_offset_min=case.replan_offset_min, battery=case.battery, planner=case.planner,
+        load=_hard_series(rng, load, dates, perfect),
+        solar=_hard_series(rng, solar, dates, perfect),
+        tariff=_hard_tariff(rng, tuple(s.time() for s in local), case.planner.window_start,
+                            case.planner.window_end), dispatches=tuple(dispatches), ev=ev,
+        dispatch_handover=bool(dispatches) and rng.random() < .5, free_sessions=tuple(sessions),
+        axle_event=axle, export_p90_kw=(tuple(2 * v * 1.2 for v in solar)
+                                      if rng.random() < .5 else None),
+        faults=tuple(_hard_fault(rng, window, case.battery,
+                                 [slots.index(d.start) for d in dispatches], overlap)
+                     for _ in range(rng.randrange(3))),
     )
