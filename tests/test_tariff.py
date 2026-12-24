@@ -722,3 +722,85 @@ def test_project_prices_last_match_and_partial_overlap() -> None:
         ),
     )
     assert _project_prices(starts, points, HORIZON, absolute=True) == [0.20, 0.20, None]
+
+
+# --- part-elapsed slot 0 and clock changes ---
+
+
+def test_fixed_dispatch_fractions_on_part_elapsed_slot0_and_later_part_slot() -> None:
+    """Dispatch fractions use slot 0's remaining length and a later slot's full half-hour."""
+    config = cfg()
+    schedule = FixedTariffProvider(0.069, 0.30, 0.0).schedule(
+        _geom_inputs(
+            at(MON, 12, 10),
+            dispatches=(
+                DispatchSlot(start=at(MON, 12, 0), end=at(MON, 12, 20)),
+                DispatchSlot(start=at(MON, 14, 0), end=at(MON, 14, 15)),
+            ),
+        ),
+        config,
+    )
+    assert schedule.cheap_fracs[:5] == pytest.approx((0.5, 0.0, 0.0, 0.0, 0.5), abs=APPROX)
+
+
+def test_dynamic_carry_cycle_marks_on_part_elapsed_slot0() -> None:
+    """A straddling cycle slot marks slot 0 over its remaining part only."""
+    window = (time(23, 45), time(5, 45))
+    prices = [0.01 if i % 2 else 0.40 for i in range(48)]
+    points = _cycle_points(at(SUN, 23, 45), prices)
+    schedule = _dynamic().schedule(
+        _geom_inputs(at(MON, 2, 10), points, window=window),
+        cfg(window_start=window[0], window_end=window[1]),
+    )
+    assert schedule.cheap_fracs[:4] == pytest.approx((0.75, 1.0, 1.0, 0.5), abs=APPROX)
+
+
+@pytest.mark.parametrize(
+    ("start_min", "slot", "expected"),
+    [(10, 0, 0.15), (40, 1, None)],
+)
+def test_dynamic_explicit_price_requires_full_remaining_slot(
+    start_min: int, slot: int, expected: float | None,
+) -> None:
+    """A live price is purchase evidence only where it covers the whole remaining slot."""
+    now = at(MON, 12, 10)
+    start = at(MON, 12, start_min)
+    points = (PricePoint(start=start, end=start + timedelta(minutes=20), price=0.15),)
+    schedule = _dynamic().schedule(_geom_inputs(now, points), cfg())
+    assert schedule.explicit_import_prices[slot] == expected
+
+
+def test_dst_night_dispatch_uses_absolute_london_instants() -> None:
+    """A London-time dispatch on the spring-forward night lands on its real UTC slots."""
+    now = datetime(2026, 3, 28, 22, 0, tzinfo=LONDON)
+    dispatch = DispatchSlot(
+        start=datetime(2026, 3, 29, 12, 0, tzinfo=LONDON),
+        end=datetime(2026, 3, 29, 13, 0, tzinfo=LONDON),
+    )
+    schedule = fixed_schedule(_geom_inputs(now, dispatches=(dispatch,)), cfg())
+    marked = [j for j, (_, frac) in enumerate(schedule.cycle_cheap_slots) if frac > 0]
+    assert len(schedule.cycle_cheap_slots) == 46
+    assert marked == list(range(10)) + [23, 24]
+    assert schedule.cycle_cheap_slots[23][0] == datetime(2026, 3, 29, 11, 0, tzinfo=UTC)
+
+
+def test_dst_night_dynamic_prices_and_marks_use_absolute_london_instants() -> None:
+    """London-time price points on the spring-forward night mark their real UTC slots."""
+    now = datetime(2026, 3, 28, 22, 0, tzinfo=LONDON)
+    cycle_start = datetime(2026, 3, 28, 23, 30, tzinfo=UTC)
+    prices = [0.05 if 17 <= i <= 28 else 0.30 for i in range(46)]
+    points = tuple(
+        PricePoint(
+            start=(cycle_start + timedelta(minutes=30 * i)).astimezone(LONDON),
+            end=(cycle_start + timedelta(minutes=30 * (i + 1))).astimezone(LONDON),
+            price=price,
+        )
+        for i, price in enumerate(prices)
+    )
+    schedule = _dynamic().schedule(_geom_inputs(now, points), cfg())
+    assert [i for i, frac in enumerate(schedule.cheap_fracs) if frac == 1.0] == list(
+        range(20, 32)
+    )
+    assert [i for i, price in enumerate(schedule.prices) if price == 0.05] == list(
+        range(20, 32)
+    )

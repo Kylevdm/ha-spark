@@ -112,3 +112,74 @@ def test_free_electricity_survives_a_happy_hour_with_no_allowance():
     ))
     result = apply_import_overlay(fixed_schedule(inputs, config), inputs, config)
     assert result.import_overlays[:3] == ("free_electricity", "free_electricity", None)
+
+
+def test_happy_hour_load_in_part_elapsed_slot0_uses_remaining_overlap():
+    """House load in slot 0 counts only the remaining 20 minutes of the half-hour."""
+    config = cfg()
+    now = datetime(2026, 1, 12, 12, 10, tzinfo=LONDON)
+    inputs = slot_inputs(now, config)
+    n = len(inputs.load_slots)
+    start = now.replace(minute=0)
+    inputs = replace(
+        inputs,
+        load_slots=(3.0,) + (1.0,) * (n - 1),
+        free_sessions=(
+            FreeSession("happy_hour", "x", start, start + timedelta(hours=1)),
+        ),
+        happy_hour_remaining_kwh={"x": 16.0},
+    )
+    schedule = fixed_schedule(inputs, config)
+    result = apply_import_overlay(schedule, inputs, config)
+    assert result.import_overlays[:3] == ("happy_hour", "happy_hour", None)
+    assert result.import_allowances[:2] == pytest.approx((11.4, 11.4))
+
+
+def test_zero_price_is_not_negative_so_free_electricity_wins_slot_zero():
+    """A 0.0 live price is not negative; the Free Electricity session takes slot 0."""
+    config = cfg()
+    now = datetime(2026, 1, 12, 12, tzinfo=LONDON)
+    inputs = slot_inputs(
+        now,
+        config,
+        dynamic_prices=(PricePoint(now, now + timedelta(minutes=30), 0.0),),
+        free_sessions=(
+            FreeSession("free_electricity", "x", now, now + timedelta(hours=1)),
+        ),
+    )
+    result = build_schedule(Settings(tariff_provider="dynamic"), inputs, config)
+    assert result.import_overlays[0] == "free_electricity"
+
+
+def test_happy_hour_zero_allowance_buys_nothing():
+    """An allowance of exactly zero leaves the schedule untouched."""
+    config = cfg()
+    now = datetime(2026, 1, 12, 12, tzinfo=LONDON)
+    inputs = slot_inputs(now, config)
+    inputs = replace(
+        inputs,
+        load_slots=(0.0,) * len(inputs.load_slots),
+        free_sessions=(
+            FreeSession("happy_hour", "x", now, now + timedelta(hours=1)),
+        ),
+        happy_hour_remaining_kwh={"x": 1.6},
+    )
+    schedule = fixed_schedule(inputs, config)
+    assert apply_import_overlay(schedule, inputs, config) is schedule
+
+
+def test_schedule_and_load_list_both_short_of_horizon_return_unchanged():
+    """A schedule and load list both one slot short of the horizon are left alone."""
+    config = cfg()
+    now = datetime(2026, 1, 12, 12, tzinfo=LONDON)
+    inputs = slot_inputs(
+        now,
+        config,
+        free_sessions=(
+            FreeSession("free_electricity", "x", now, now + timedelta(hours=1)),
+        ),
+    )
+    full = fixed_schedule(inputs, config)
+    schedule = replace(full, prices=full.prices[:-1])
+    inputs = replace(inputs, load_slots=inputs.load_slots[:-1])
+    assert apply_import_overlay(schedule, inputs, config) is schedule
