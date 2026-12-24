@@ -1,5 +1,4 @@
 from collections import Counter
-from collections.abc import Mapping
 from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from typing import cast
@@ -27,7 +26,7 @@ from ha_spark.energy.tariff import TariffSchedule
 from tests.sim import pilot
 from tests.sim.house import Action, HouseInvariantError
 from tests.sim.judges import SocPoint, judge, judge_replan, judge_soc, soc_points
-from tests.sim.scenario import EV, HALF_HOUR, Scenario, generate
+from tests.sim.scenario import EV, HALF_HOUR, FaultStatus, Scenario, StatusFault, generate
 from tests.sim.test_pilot import _case_json
 
 
@@ -661,6 +660,26 @@ def test_soc_comparison_stops_at_ineligible_slot(uneven_run: pilot.Run, conditio
     ]
 
 
+@pytest.mark.parametrize("kind", ["soc_unreadable", "replan_missed"])
+def test_soc_comparison_eligibility_with_fault(uneven_run: pilot.Run, kind: FaultStatus) -> None:
+    case = uneven_run.scenario
+    start = case.start + 5 * HALF_HOUR
+    end = start + 2 * HALF_HOUR + timedelta(minutes=20)
+    fault = StatusFault(kind=kind, start=start, end=end)
+    # Beyond the last plan with points, so only the nearer fault may stop a comparison.
+    later = StatusFault(kind=kind, start=case.start + 40 * HALF_HOUR,
+                        end=case.start + 41 * HALF_HOUR)
+    points = list(soc_points(uneven_run))
+    assert any(p.replan_at < start == p.at for p in points)
+    assert any(p.replan_at < start < p.at for p in points)
+    assert any(start <= p.replan_at < end for p in points)
+    assert any(p.replan_at == end for p in points)
+    changed = replace(uneven_run, scenario=case.model_copy(update={"faults": (fault, later)}))
+    assert list(soc_points(changed)) == (points if kind == "replan_missed" else [
+        p for p in points if p.at <= start or p.replan_at >= end and p.at <= later.start
+    ])
+
+
 @pytest.mark.parametrize("rule", [1, 3, 4, 5, 7, 8])
 def test_invalid_plan_never_reaches_house(
     monkeypatch: pytest.MonkeyPatch, uneven_case: Scenario, rule: int,
@@ -687,14 +706,6 @@ def test_invalid_plan_never_reaches_house(
             return replace(plan, required_kwh=100.0)
         return replace(plan, charge_intent=replace(intent, window_end=time(5, 16)))
 
-    def rejected(
-        case: Scenario, config: PlannerConfig, now: datetime, soc: float, *,
-        session_import_kwh: Mapping[str, float] | None = None,
-    ) -> pilot.Replan:
-        base = original_plan_at(case, config, now, soc, session_import_kwh=session_import_kwh)
-        inputs = replace(base.inputs, soc=replace(base.inputs.soc, status=SocStatus.UNAVAILABLE))
-        return pilot.plan_once(inputs, config, base.zone)
-
     def record(
         plan: ChargePlan, at: datetime, geometry: horizon.HorizonGeometry, *, ev_hold: bool = False,
     ) -> Action:
@@ -702,9 +713,10 @@ def test_invalid_plan_never_reaches_house(
         return original_action(plan, at, geometry, ev_hold=ev_hold)
 
     original_action = pilot.action_at
-    original_plan_at = pilot.plan_at
     if rule == 4:
-        monkeypatch.setattr(pilot, "plan_at", rejected)
+        start = uneven_case.start
+        fault = StatusFault(kind="soc_unreadable", start=start, end=start + HALF_HOUR)
+        uneven_case = uneven_case.model_copy(update={"faults": (fault,)})
     monkeypatch.setattr(planner, "compute_plan", invalid)
     monkeypatch.setattr(pilot, "action_at", record)
     findings = judge(uneven_case)

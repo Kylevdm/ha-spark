@@ -1,5 +1,7 @@
 import json
-from datetime import UTC, datetime, timedelta
+from collections import defaultdict
+from datetime import UTC, date, datetime, timedelta
+from hashlib import sha256
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -8,6 +10,7 @@ from pydantic import ValidationError
 from tests.sim.scenario import (
     TAIL_SLOTS,
     DynamicTariff,
+    IntelligentTariff,
     Scenario,
     Window,
     generate,
@@ -27,6 +30,65 @@ def test_seed_and_forecast() -> None:
         c.battery.true_capacity_kwh != c.battery.configured_capacity_kwh
         for c in (generate(seed) for seed in range(1, 201))
     ) > 50
+
+
+@pytest.mark.parametrize(("seed", "perfect", "digest"), [
+    (0, False, "ffd31ad888534a3d602879bf99a37eb3c85d7533516cf3dc920873475bf4a1bf"),
+    (1, False, "d7ca6b9d5e43705aa72736b229528f07fe1498ad237a4dc425f9085d19690d5e"),
+    (5, False, "b7102371b4fa78d5001d3808ac8c98c6338c2f12094ce5a5e74102f36f4fef04"),
+    (33, True, "b0dd42b16637db43da498167b88bf200b9fe10df9b1087facada0a6f6ab935f9"),
+])
+def test_easy_seed_json_unchanged(seed: int, perfect: bool, digest: str) -> None:
+    encoded = generate(seed, perfect_forecast=perfect).model_dump_json().encode()
+    assert sha256(encoded).hexdigest() == digest
+
+
+def test_hard_seeds_cover_faults_and_events() -> None:
+    cases = [generate(seed, hard=True) for seed in range(60)]
+    errors: list[float] = []
+    for case in cases:
+        assert generate(case.seed, hard=True) == case
+        assert Scenario.model_validate_json(case.model_dump_json()) == case
+        zone = ZoneInfo(case.time_zone)
+        start = case.start.astimezone(zone)
+        end = start + timedelta(days=case.days)
+        assert all(at.utcoffset() == at.replace(fold=1).utcoffset() for at in (start, end))
+        slots = half_hour_starts(case.start, case.days, case.time_zone)
+        truth: defaultdict[date, float] = defaultdict(float)
+        forecast: defaultdict[date, float] = defaultdict(float)
+        assert case.load.forecast is not None
+        for i, at in enumerate(slots):
+            day = at.astimezone(zone).date()
+            truth[day] += case.load.truth[i]
+            forecast[day] += case.load.forecast[i]
+        errors.extend(abs(forecast[day] / demand - 1) for day, demand in truth.items())
+    assert sum(error > .1 for error in errors) > len(errors) / 2
+    assert {c.days for c in cases} == {1, 2, 3}
+    assert len({c.start.astimezone(ZoneInfo(c.time_zone)).time() for c in cases}) >= 24
+    assert 30 < sum(c.start.month in (3, 10) for c in cases) < 50
+    assert {c.tariff.kind for c in cases} == {"fixed", "dynamic", "intelligent"}
+    assert {c.tariff.import_prices is None for c in cases
+            if isinstance(c.tariff, IntelligentTariff)} == {True, False}
+    assert any(min(c.tariff.import_prices) < 0 for c in cases
+               if isinstance(c.tariff, DynamicTariff))
+    assert {len(c.dispatches) for c in cases} == {0, 1, 2}
+    assert any(c.dispatch_handover and c.ev for c in cases)
+    assert any(c.axle_event and any(d.start < c.axle_event.end and c.axle_event.start < d.end
+                                  for d in c.dispatches) for c in cases)
+    assert any(not c.axle_event and not c.free_sessions and not c.dispatches for c in cases)
+    assert any(c.export_p90_kw for c in cases)
+    assert {(s.kind, s.remaining_kwh is None) for c in cases for s in c.free_sessions} == {
+        ("free_electricity", True), ("happy_hour", True), ("happy_hour", False),
+    }
+    assert {len(c.faults) for c in cases} == {0, 1, 2}
+    assert {f.kind for c in cases for f in c.faults} == {
+        "soc_unreadable", "soc_stuck", "soc_offset", "solar_forecast_missing",
+        "solar_forecast_wrong", "load_forecast_wrong", "dispatch_unreadable",
+        "event_unreadable", "replan_missed",
+        "true_capacity_below_configured",
+    }
+    perfect = generate(1, hard=True, perfect_forecast=True)
+    assert perfect.solar.forecast is perfect.load.forecast is None
 
 
 def test_generated_replan_offsets_vary() -> None:

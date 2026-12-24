@@ -10,7 +10,7 @@ from ha_spark.config import Settings
 from ha_spark.energy import horizon, planner
 from ha_spark.energy.models import DatedChargeWindow, ExportIntent, PlannerConfig, PricePoint
 from ha_spark.energy.plan_view import SocPoint
-from ha_spark.energy.soc_integrity import SocStatus
+from ha_spark.energy.soc_integrity import MAX_UNCHANGED, SocStatus
 from tests.sim.house import Charge, Export, Hold, SelfUse
 from tests.sim.judges import judge
 from tests.sim.pilot import (
@@ -18,6 +18,7 @@ from tests.sim.pilot import (
     STEPS_PER_SLOT,
     PlannerError,
     Replan,
+    _resident_intent,
     action_at,
     plan_at,
     plan_once,
@@ -30,10 +31,16 @@ from tests.sim.scenario import (
     AxleEvent,
     DispatchSlot,
     DynamicTariff,
+    Fault,
+    ForecastError,
     FreeSession,
     IntelligentTariff,
     PlannerSettings,
+    ReducedCapacity,
     Scenario,
+    Series,
+    SocOffset,
+    StatusFault,
     generate,
     half_hour_starts,
 )
@@ -265,14 +272,6 @@ def test_action_precedence_and_trust() -> None:
         ev_hold = replace(refused, charge_intent=replace(intent, ev_hold_active=True))
         assert action_at(ev_hold, end + HALF_HOUR, geometry) == Hold()
         assert action_at(refused, end + HALF_HOUR, geometry) == SelfUse()
-
-
-def test_run_rejects_faults() -> None:
-    data = json.loads(_case_json())
-    data["faults"] = [{"kind": "soc_unreadable", "start": data["start"],
-                       "end": "2026-01-13T01:00:00Z"}]
-    with pytest.raises(NotImplementedError, match="faults"):
-        run(Scenario.model_validate_json(json.dumps(data)))
 
 
 @pytest.fixture
@@ -599,6 +598,200 @@ def test_forecast_rejects_unknown_horizon_slot(monkeypatch: pytest.MonkeyPatch) 
     cause = caught.value.__cause__
     assert isinstance(cause, ValueError)
     assert missing.isoformat() in str(cause)
+
+
+@pytest.mark.parametrize("kind", ["soc_unreadable", "soc_offset"])
+def test_soc_fault(case: Scenario, kind: str) -> None:
+    start, end = case.start, case.start + HALF_HOUR
+    fault = (SocOffset(start=start, end=end, offset_pct=80) if kind == "soc_offset"
+             else StatusFault(start=start, end=end, kind="soc_unreadable"))
+    changed = case.model_copy(update={"faults": (fault,)})
+    base, bad = _plan(case).inputs.soc, _plan(changed).inputs.soc
+    assert base.ok and base.value == 32
+    if kind == "soc_unreadable":
+        assert bad.status is SocStatus.UNAVAILABLE and bad.raw_state == "unavailable"
+        assert bad.value is None and bad.soc_now == 0
+    else:
+        assert bad.ok and bad.value == 100 and bad.reported_at == start
+    assert _plan(changed, end) == _plan(case, end)
+
+
+@pytest.mark.parametrize(("offsets", "reading"), [((10, 5), 47), ((10, -60), 0)])
+def test_soc_offsets_add_and_stop_at_empty(
+    case: Scenario, offsets: tuple[float, ...], reading: float,
+) -> None:
+    faults = tuple(SocOffset(start=case.start, end=case.start + HALF_HOUR, offset_pct=o)
+                   for o in offsets)
+    assert _plan(case.model_copy(update={"faults": faults})).inputs.soc.value == reading
+
+
+@pytest.mark.parametrize("starts_early", [True, False])
+def test_stuck_soc_freezes_at_first_step(case: Scenario, starts_early: bool) -> None:
+    start = case.start
+    first = start if starts_early else start + STEP
+    end = start + MAX_UNCHANGED + 2 * HALF_HOUR
+    faults = (
+        StatusFault(kind="soc_stuck", start=start - STEP if starts_early else first, end=end),
+        SocOffset(start=first, end=start + 3 * HALF_HOUR, offset_pct=7),
+        StatusFault(kind="soc_unreadable", start=start + HALF_HOUR, end=start + 2 * HALF_HOUR),
+    )
+    base, bad = run(case), run(case.model_copy(update={"faults": faults}))
+    readings = {r.at: r.inputs.soc for r in bad.replans}
+    assert readings[start + HALF_HOUR].status is SocStatus.UNAVAILABLE
+    frozen = 39 if starts_early else 38.85  # The first step uses .18 / 6 kWh.
+    for at in (start + 2 * HALF_HOUR, start + MAX_UNCHANGED):
+        assert readings[at].ok and readings[at].source_age_s == 0
+        assert readings[at].value == pytest.approx(frozen) and readings[at].reported_at == first
+    late = readings[end - HALF_HOUR]
+    assert late.status is SocStatus.UNCHANGED_TOO_LONG and late.soc_now == 0
+    assert late.value == pytest.approx(frozen) and late.age_s == (end - HALF_HOUR - first).seconds
+    assert base.replans[2].inputs.soc.value == pytest.approx(29.925)
+    assert all(r.inputs.soc.ok for r in base.replans)
+    assert readings[end].ok and readings[end].reported_at == end
+    assert readings[end].value == next(s.soc_after_pct for s in bad.steps if s.at == end - STEP)
+
+
+@pytest.mark.parametrize("kind", ["solar_forecast_missing", "solar_forecast_wrong",
+                                  "load_forecast_wrong"])
+def test_forecast_fault(case: Scenario, kind: str) -> None:
+    count = len(case.load.truth)
+    case = case.model_copy(update={"load": Series(truth=(1,) * count),
+                                   "solar": Series(truth=(.25,) * count),
+                                   "export_p90_kw": (.75,) * count})
+    start, end = case.start, case.start + HALF_HOUR
+    solar_error = ForecastError(kind="solar_forecast_wrong", start=start, end=end, multiplier=2)
+    faults: tuple[Fault, ...]
+    if kind == "solar_forecast_missing":
+        faults = (solar_error, StatusFault(kind="solar_forecast_missing", start=start, end=end))
+    elif kind == "solar_forecast_wrong":
+        faults = (solar_error, ForecastError(kind="solar_forecast_wrong", start=start,
+                                             end=end, multiplier=1.5))
+    else:
+        faults = (ForecastError(kind="load_forecast_wrong", start=start, end=end, multiplier=.5),)
+    changed = case.model_copy(update={"faults": faults})
+    base, bad = _plan(case).inputs, _plan(changed).inputs
+    assert base.load_slots and base.solar_slots
+    assert (base.predicted_home_load_kwh, base.solar_tomorrow_kwh) == (48, 12)
+    load, sun = {"solar_forecast_missing": (1, 0), "solar_forecast_wrong": (1, .75),
+                 "load_forecast_wrong": (.5, .25)}[kind]
+    assert bad.load_slots == (load,) * len(base.load_slots)
+    assert bad.solar_slots == (sun,) * len(base.solar_slots)
+    assert (bad.predicted_home_load_kwh, bad.solar_tomorrow_kwh) == (48 * load, 48 * sun)
+    assert bad.solar_slots_known == (kind != "solar_forecast_missing",) * len(base.solar_slots)
+    assert bad.export_p90_kw == (None if kind == "solar_forecast_missing" else base.export_p90_kw)
+    assert _plan(changed, end) == _plan(case, end)
+
+
+@pytest.mark.parametrize("drawing", [False, True], ids=["hold", "dated-window"])
+def test_unreadable_dispatch_keeps_resident_intent(case: Scenario, drawing: bool) -> None:
+    start, end = case.start, case.start + 2 * HALF_HOUR
+    dispatch = DispatchSlot(start=start, end=end, charge_in_kwh=2)
+    ev = EV(start=start, end=end, charge_kw=4) if drawing else None
+    offered = case.model_copy(update={"dispatches": (dispatch,), "ev": ev,
+                                      "dispatch_handover": True, "replan_offset_min": 5})
+    fault = StatusFault(kind="dispatch_unreadable", start=start + STEP, end=start + HALF_HOUR)
+    base, bad = run(offered), run(offered.model_copy(update={"faults": (fault,)}))
+    before, unreadable, recovered, *_ = bad.replans
+    assert before == base.replans[0]
+    assert not unreadable.inputs.dispatches_trusted
+    assert unreadable.inputs.dispatches == unreadable.inputs.unrated_dispatches == ()
+    assert unreadable.inputs.dispatch_purchase_slots == ()
+    assert base.replans[1].inputs.dispatches and base.replans[1].inputs.dispatches_trusted
+    assert not unreadable.plan.charge_intent.hold_trusted
+    assert not unreadable.plan.charge_intent.holds
+    if drawing:
+        assert base.replans[1].inputs.dispatch_purchase_slots
+        assert not unreadable.plan.charge_intent.daytime_trusted
+        assert not unreadable.plan.charge_intent.daytime_windows
+        assert all(s.action == Charge(3.25, 40.125) for s in bad.steps[1:6])
+    else:
+        assert all(s.action == Hold() for s in bad.steps[1:6])
+    assert bad.steps[5].after_kwh == pytest.approx(base.steps[5].after_kwh)
+    assert recovered.inputs.dispatches_trusted
+    healthy = base.replans[2].inputs
+    assert recovered.inputs.dispatches == healthy.dispatches
+    assert recovered.inputs.dispatch_purchase_slots == healthy.dispatch_purchase_slots
+
+
+def test_hold_survives_repeated_unreadable_reads(case: Scenario) -> None:
+    end = case.start + 3 * HALF_HOUR
+    dispatch = DispatchSlot(start=case.start, end=end)
+    fault = StatusFault(kind="dispatch_unreadable", start=case.start + STEP, end=end)
+    result = run(case.model_copy(update={"dispatches": (dispatch,), "faults": (fault,)}))
+    assert all(s.action == Hold() for s in result.steps[:18])
+    assert result.steps[18].action == SelfUse()
+
+
+def test_only_an_unreadable_source_keeps_the_old_intent(case: Scenario) -> None:
+    base = _plan(case).plan.charge_intent
+    start, end = case.start, case.start + HALF_HOUR
+    export = ExportIntent(("export", start, end), start, end, 1, 3.68, (start,), (1,))
+    old = replace(base, holds=((start, end),), export=export,
+                  daytime_windows=(DatedChargeWindow(start, end, 50, 1),))
+    # A trusted empty reading clears; an untrusted one doesn't.
+    assert _resident_intent(old, base) == base
+    unreadable = replace(base, hold_trusted=False, export_trusted=False, daytime_trusted=False)
+    kept = _resident_intent(old, unreadable)
+    assert (kept.holds, kept.export, kept.daytime_windows) == (
+        old.holds, old.export, old.daytime_windows)
+    # A window from another, readable source still replaces the old one.
+    window = DatedChargeWindow(end, end + HALF_HOUR, 60, 1)
+    bought = replace(unreadable, daytime_windows=(window,))
+    assert _resident_intent(old, bought).daytime_windows == (window,)
+
+
+def test_unreadable_event_keeps_resident_export(export_case: Scenario) -> None:
+    case = export_case
+    axle = _axle(case).model_copy(update={"end": case.start + 3 * HALF_HOUR})
+    offered = case.model_copy(update={"axle_event": axle})
+    fault = StatusFault(kind="event_unreadable", start=axle.start, end=axle.start + HALF_HOUR)
+    base, bad = run(offered), run(offered.model_copy(update={"faults": (fault,)}))
+    assert not bad.replans[1].inputs.flexibility_event_trusted
+    assert bad.replans[1].inputs.flexibility_event is None
+    assert base.replans[1].inputs.flexibility_event_trusted
+    assert base.replans[1].schedule.export_prices[0] == 1.5
+    assert bad.replans[1].schedule.export_prices[0] == .11
+    assert bad.replans[1].plan.charge_intent.export is None
+    assert not bad.replans[1].plan.charge_intent.export_trusted
+    assert bad.steps[6:12] == base.steps[6:12]
+    assert sum(s.flows.export_kwh for s in bad.steps[6:12]) == pytest.approx(1.265)
+    assert bad.replans[2] == base.replans[2] and bad.replans[2].inputs.flexibility_event is not None
+
+
+def test_missed_replan_keeps_first_plan(case: Scenario) -> None:
+    end = case.start + 2 * HALF_HOUR
+    fault = StatusFault(kind="replan_missed", start=case.start, end=end)
+    base, bad = run(case), run(case.model_copy(update={"faults": (fault,)}))
+    assert bad.replans == (base.replans[0], *base.replans[2:])
+    assert {s.replan_at for s in bad.steps[:12]} == {case.start}
+    assert bad.steps[6].action == SelfUse() and bad.steps[12].replan_at == end
+
+
+def test_reduced_capacity_loses_energy_between_steps(case: Scenario) -> None:
+    zero = Series(truth=(0,) * len(case.load.truth))
+    case = case.model_copy(update={"load": zero, "solar": zero})
+    start = case.start
+    faults = (
+        ReducedCapacity(start=start + HALF_HOUR, end=start + 2 * HALF_HOUR, true_capacity_kwh=10),
+        ReducedCapacity(start=start + 7 * STEP, end=start + 11 * STEP, true_capacity_kwh=5),
+    )
+    base, bad = run(case), run(case.model_copy(update={"faults": faults}))
+    assert bad.config.capacity_kwh == base.config.capacity_kwh == 20
+    for i, kwh, pct in [(5, 6.4, 32), (6, 3.2, 32), (7, 1.6, 32), (11, 1.6, 16), (12, 1.6, 8)]:
+        step = bad.steps[i]
+        assert base.steps[i].after_kwh == pytest.approx(6.4)
+        assert step.before_kwh == step.after_kwh == pytest.approx(kwh)
+        assert step.soc_after_pct == pytest.approx(pct) and step.flows.stored_change_kwh == 0
+    assert bad.replans[2].inputs.soc_now == pytest.approx(8)
+
+
+@pytest.mark.parametrize("seed", [0, 3, 5])
+def test_hard_scenario_runs(seed: int) -> None:
+    case = generate(seed, hard=True)
+    result = run(case)
+    assert len(result.steps) == STEPS_PER_SLOT * len(half_hour_starts(
+        case.start, case.days, case.time_zone,
+    ))
 
 
 def test_generated_cases_run() -> None:

@@ -365,7 +365,10 @@ def soc_points(result: Run) -> Iterator[SocPoint]:
         for i, (demand, sun) in enumerate(zip(load.truth, solar.truth, strict=True))
         for slot in (case.start + i * HALF_HOUR,)
     ]
+    faults = tuple(f for f in case.faults if f.kind != "replan_missed")
     for replan in result.replans:
+        if any(f.start <= replan.at < f.end for f in faults):
+            continue
         geo, plan = replan.inputs.geometry, replan.plan
         # Ordinary SoC comparisons don't account for exports or buys such as Happy Hour.
         if (geo is None or plan.charge_intent.export
@@ -374,6 +377,7 @@ def soc_points(result: Run) -> Iterator[SocPoint]:
         start_index = (replan.at - case.start) // HALF_HOUR
         stop = min(end, next((case.start + j * HALF_HOUR for j in range(start_index, len(eligible))
                               if not eligible[j]), end))
+        stop = min(stop, min((f.start for f in faults if replan.at < f.start), default=end))
         # An edge off the five-minute grid has no simultaneous house reading.
         if replan.at < (opening := geo.window_start) <= stop and opening in soc:
             yield SocPoint(replan.at, opening, "start",

@@ -1,8 +1,11 @@
 """Run one ideal inverter without live sources or writes.
 
-Read exact SoC at the start, then replan every real half-hour plus the offset.
-Spread each slot's true load
-and solar evenly over six steps. Sample intent at each five-minute step start,
+Plan at the start, then every real half-hour plus the offset unless a replan is
+missed. Check SoC without the product's energy-flow check or fallback charging
+schedule. Lost capacity takes its share of stored energy between steps, outside
+the step balance; restored capacity adds no energy.
+Spread each slot's true load and solar evenly over six steps.
+Sample intent at each five-minute step start,
 so an edge inside a step takes effect at the next step. Request the effective
 bank limit, with no current pacing, rounding, or device lag. Stop buying grid
 energy at the target, but prevent discharge until the window ends. Both charge
@@ -15,13 +18,15 @@ instead of every minute. It blocks discharge, even for export, but unlike the
 real coarse hold it leaves window charging enabled. It ends with the car's draw;
 the add-on waits for several clear readings. Debit session allowances
 by metered import, assigning each step to the sessions open at its start.
-Times keep the zone the product's own readers give them. A dynamic price list
-starts at today's local midnight, and all its future prices are already known.
+Dispatches and Axle events keep the zone their readers give them. Prices and
+sessions use local time and the planner compares them as instants. A dynamic
+price list starts at today's local midnight, and all its future prices are known.
 """
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from math import prod
 from zoneinfo import ZoneInfo
 
 from ha_spark.config import Settings
@@ -34,6 +39,7 @@ from ha_spark.energy.dispatch_evidence import (
 )
 from ha_spark.energy.horizon import HorizonGeometry
 from ha_spark.energy.models import (
+    ChargeIntent,
     ChargePlan,
     DispatchSlot,
     FreeSession,
@@ -41,8 +47,9 @@ from ha_spark.energy.models import (
     PlannerInputs,
     PricePoint,
 )
-from ha_spark.energy.soc_integrity import SocMeasurement, SocStatus
+from ha_spark.energy.soc_integrity import SocMeasurement, check_soc
 from ha_spark.energy.tariff import TariffSchedule
+from ha_spark.ha.models import EntityState
 from tests.sim.house import (
     STEP_HOURS,
     STEP_MINUTES,
@@ -54,7 +61,18 @@ from tests.sim.house import (
     SelfUse,
     step,
 )
-from tests.sim.scenario import HALF_HOUR, FixedTariff, IntelligentTariff, Scenario, half_hour_starts
+from tests.sim.scenario import (
+    HALF_HOUR,
+    Fault,
+    FixedTariff,
+    ForecastError,
+    IntelligentTariff,
+    ReducedCapacity,
+    Scenario,
+    SocOffset,
+    StatusFault,
+    half_hour_starts,
+)
 
 STEP = timedelta(minutes=STEP_MINUTES)
 STEPS_PER_SLOT = HALF_HOUR // STEP
@@ -97,8 +115,6 @@ class Run:
 
 def planner_config(scenario: Scenario) -> PlannerConfig:
     settings, battery, tariff = scenario.planner, scenario.battery, scenario.tariff
-    if scenario.faults:
-        raise NotImplementedError("the pilot does not support faults yet")
     return PlannerConfig(
         capacity_kwh=battery.configured_capacity_kwh,
         voltage_v=settings.voltage_v,
@@ -122,6 +138,10 @@ def planner_config(scenario: Scenario) -> PlannerConfig:
     )
 
 
+def _active_faults(scenario: Scenario, now: datetime) -> tuple[Fault, ...]:
+    return tuple(f for f in scenario.faults if f.start <= now < f.end)
+
+
 def _with_forecasts(
     inputs: PlannerInputs, scenario: Scenario, geometry: HorizonGeometry, zone: ZoneInfo,
 ) -> PlannerInputs:
@@ -137,14 +157,23 @@ def _with_forecasts(
     served = [i for i, at in enumerate(starts) if at.astimezone(zone).date() == geometry.served_day]
     load = scenario.load.forecast if scenario.load.forecast is not None else scenario.load.truth
     solar = scenario.solar.forecast if scenario.solar.forecast is not None else scenario.solar.truth
-    p90 = scenario.export_p90_kw
+    assert inputs.now is not None
+    faults = _active_faults(scenario, inputs.now)
+    missing = any(f.kind == "solar_forecast_missing" for f in faults)
+    load_factor = prod(f.multiplier for f in faults
+                       if isinstance(f, ForecastError) and f.kind == "load_forecast_wrong")
+    solar_factor = prod(f.multiplier for f in faults
+                       if isinstance(f, ForecastError) and f.kind == "solar_forecast_wrong")
+    p90 = None if missing else scenario.export_p90_kw
     return replace(
         inputs,
-        solar_tomorrow_kwh=sum(solar[i] for i in served),
-        predicted_home_load_kwh=sum(load[i] for i in served),
-        load_slots=tuple(load[i] for i in slots),
-        solar_slots=tuple(solar[i] for i in slots),
-        solar_slots_known=(True,) * len(slots),
+        solar_tomorrow_kwh=0.0 if missing else sum(solar[i] for i in served) * solar_factor,
+        predicted_home_load_kwh=sum(load[i] for i in served) * load_factor,
+        load_slots=tuple(load[i] * load_factor for i in slots),
+        solar_slots=(sources._solar_slots({}, geometry.slot_starts, zone) if missing
+                     else tuple(solar[i] * solar_factor for i in slots)),
+        solar_slots_known=(sources._solar_slots_known({}, geometry.slot_starts, zone) if missing
+                           else (True,) * len(slots)),
         export_p90_kw=tuple(p90[i] for i in slots) if p90 is not None else None,
     )
 
@@ -196,14 +225,38 @@ def _price_points(scenario: Scenario, now: datetime, zone: ZoneInfo) -> tuple[Pr
     return tuple(points)
 
 
+def _offset_soc(soc_pct: float, faults: tuple[Fault, ...]) -> float:
+    offsets = [f.offset_pct for f in faults if isinstance(f, SocOffset)]
+    return min(100.0, max(0.0, soc_pct + sum(offsets))) if offsets else soc_pct
+
+
+def _read_soc(
+    now: datetime, soc_pct: float, faults: tuple[Fault, ...],
+    frozen_soc: Mapping[StatusFault, tuple[datetime, float]], settings: Settings,
+) -> SocMeasurement:
+    reported, value = now, _offset_soc(soc_pct, faults)
+    stuck = next((f for f in faults if isinstance(f, StatusFault) and f.kind == "soc_stuck"), None)
+    if stuck is not None:
+        reported, value = frozen_soc.get(stuck, (reported, value))
+    raw = "unavailable" if any(f.kind == "soc_unreadable" for f in faults) else str(value)
+    return check_soc(
+        EntityState(entity_id="sensor.sim_soc", state=raw, last_reported=reported),
+        observed_at=now, max_age=timedelta(minutes=settings.soc_max_report_age_minutes),
+        source=EntityState(entity_id="sensor.sim_voltage", state="52", last_reported=now),
+    )
+
+
 def plan_at(
     scenario: Scenario, config: PlannerConfig, now: datetime, soc_pct: float, *,
     session_import_kwh: Mapping[str, float] | None = None,
+    frozen_soc: Mapping[StatusFault, tuple[datetime, float]] | None = None,
 ) -> Replan:
     now = now.astimezone(UTC)
     zone = ZoneInfo(scenario.time_zone)
     local = now.astimezone(zone)
+    faults = _active_faults(scenario, now)
     ev, axle, kind = scenario.ev, scenario.axle_event, scenario.tariff.kind
+    dispatches_trusted = not any(f.kind == "dispatch_unreadable" for f in faults)
     plugged = ev is not None and ev.start <= now < ev.end
     power = ev.charge_kw if ev is not None and plugged else 0.0
     evidence = DispatchEvidence() if ev is None else DispatchEvidence(
@@ -215,7 +268,7 @@ def plan_at(
     unrated = tuple(
         DispatchSlot(d.start.astimezone(dispatch_zone), d.end.astimezone(dispatch_zone),
                      d.charge_in_kwh, d.source)
-        for d in scenario.dispatches if now < d.end
+        for d in scenario.dispatches if dispatches_trusted and now < d.end
     )
     dispatches, _ = partition_dispatches(unrated, evidence, local)
     sessions = tuple(s for s in scenario.free_sessions if now < s.end)
@@ -229,14 +282,18 @@ def plan_at(
         event_trusted = True
     except AxleApiError:
         event, event_trusted = None, False
+    if any(f.kind == "event_unreadable" for f in faults):
+        event, event_trusted = None, False
+    settings = Settings.model_construct(
+        tariff_provider="octopus_intelligent" if kind == "intelligent" else kind,
+        export_event_provider="axle" if axle is not None else "none",
+        axle_event_rate_gbp_kwh=axle.rate_gbp_kwh if axle is not None else 1.0,
+    )
     inputs = PlannerInputs(
-        soc=SocMeasurement(
-            status=SocStatus.OK, observed_at=local, value=soc_pct, raw_state=str(soc_pct),
-            reported_at=local, age_s=0.0, max_age_s=600.0,
-        ),
+        soc=_read_soc(now, soc_pct, faults, frozen_soc or {}, settings),
         solar_tomorrow_kwh=0, predicted_home_load_kwh=0, now=local,
         dynamic_prices=_price_points(scenario, now, zone),
-        unrated_dispatches=unrated, dispatches=dispatches,
+        unrated_dispatches=unrated, dispatches=dispatches, dispatches_trusted=dispatches_trusted,
         dispatch_purchase_slots=draw_confirmed_dispatches(dispatches, evidence, local),
         dispatch_handover=scenario.dispatch_handover,
         car_plugged_in=plugged, ev_charging=power > 0,
@@ -249,11 +306,6 @@ def plan_at(
             for s in sessions if s.kind == "happy_hour" and s.remaining_kwh is not None
         },
         flexibility_event=event, flexibility_event_trusted=event_trusted,
-    )
-    settings = Settings.model_construct(
-        tariff_provider="octopus_intelligent" if kind == "intelligent" else kind,
-        export_event_provider="axle" if axle is not None else "none",
-        axle_event_rate_gbp_kwh=axle.rate_gbp_kwh if axle is not None else 1.0,
     )
     return plan_once(inputs, config, zone, scenario=scenario, settings=settings)
 
@@ -278,6 +330,16 @@ def action_at(
     return Hold() if ev_hold or intent.hold_active(at) else SelfUse()
 
 
+def _resident_intent(old: ChargeIntent, new: ChargeIntent) -> ChargeIntent:
+    return replace(
+        new,
+        holds=new.holds if new.hold_trusted else old.holds,
+        export=new.export if new.export_trusted or new.export is not None else old.export,
+        daytime_windows=(new.daytime_windows if new.daytime_trusted or new.daytime_windows
+                         else old.daytime_windows),
+    )
+
+
 def run(scenario: Scenario, *, inspect: Callable[[Replan], None] | None = None) -> Run:
     config = planner_config(scenario)
     battery = scenario.battery
@@ -289,6 +351,8 @@ def run(scenario: Scenario, *, inspect: Callable[[Replan], None] | None = None) 
     steps: list[HouseStep] = []
     offset = timedelta(minutes=scenario.replan_offset_min)
     session_import_kwh: dict[str, float] = {}
+    frozen_soc: dict[StatusFault, tuple[datetime, float]] = {}
+    active_plan: ChargePlan | None = None
     ev = scenario.ev
     counted = tuple(s for s in scenario.free_sessions
                     if s.kind == "happy_hour" and s.remaining_kwh is not None)
@@ -297,17 +361,36 @@ def run(scenario: Scenario, *, inspect: Callable[[Replan], None] | None = None) 
         solar = scenario.solar.truth[i] / STEPS_PER_SLOT
         for j in range(STEPS_PER_SLOT):
             start = at + j * STEP
-            if start == scenario.start or j * STEP == offset:
+            faults = _active_faults(scenario, start)
+            capacity = min((f.true_capacity_kwh for f in faults if isinstance(f, ReducedCapacity)),
+                           default=scenario.battery.true_capacity_kwh)
+            if capacity != battery.true_capacity_kwh:
+                if capacity < battery.true_capacity_kwh:
+                    stored = min(capacity, stored * (capacity / battery.true_capacity_kwh))
+                else:
+                    soc_pct = stored / capacity * 100
+                battery = battery.model_copy(update={"true_capacity_kwh": capacity})
+            for fault in faults:
+                if isinstance(fault, StatusFault) and fault.kind == "soc_stuck":
+                    frozen_soc.setdefault(fault, (start, _offset_soc(soc_pct, faults)))
+            if active_plan is None or (j * STEP == offset and not any(
+                f.kind == "replan_missed" for f in faults
+            )):
                 replan = plan_at(scenario, config, start, soc_pct,
-                                 session_import_kwh=session_import_kwh)
+                                 session_import_kwh=session_import_kwh, frozen_soc=frozen_soc)
                 if inspect is not None:
                     inspect(replan)
                 replans.append(replan)
+                new = replan.plan
+                active_plan = new if active_plan is None else replace(
+                    new,
+                    charge_intent=_resident_intent(active_plan.charge_intent, new.charge_intent),
+                )
             active = replans[-1]
             geometry = active.inputs.geometry
             assert geometry is not None
             ev_kw = ev.charge_kw if ev is not None and ev.start <= start < ev.end else 0.0
-            action = action_at(active.plan, start, geometry, ev_hold=ev_kw > 0)
+            action = action_at(active_plan, start, geometry, ev_hold=ev_kw > 0)
             before = stored
             stored, flows = step(
                 battery, before, action, load + ev_kw * STEP_HOURS, solar, min_soc=config.min_soc,
