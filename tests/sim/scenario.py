@@ -153,7 +153,7 @@ class FreeSession(Window):
 class AxleEvent(Window):
     direction: Literal["import", "export"]
     updated_at: Instant
-    rate_gbp_kwh: Price
+    rate_gbp_kwh: float = Field(ge=0, le=10)  # The setting it stands for can't be negative.
 
 
 class EV(Window):

@@ -1,4 +1,5 @@
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from typing import cast
@@ -25,8 +26,8 @@ from ha_spark.energy.soc_integrity import SocStatus
 from ha_spark.energy.tariff import TariffSchedule
 from tests.sim import pilot
 from tests.sim.house import Action, HouseInvariantError
-from tests.sim.judges import judge, judge_replan, judge_soc, soc_points
-from tests.sim.scenario import HALF_HOUR, Scenario, generate
+from tests.sim.judges import SocPoint, judge, judge_replan, judge_soc, soc_points
+from tests.sim.scenario import EV, HALF_HOUR, Scenario, generate
 from tests.sim.test_pilot import _case_json
 
 
@@ -226,7 +227,9 @@ def test_planted_bug(
 
 
 @pytest.mark.parametrize("seed", range(8))
-def test_generated_rules(seed: int) -> None:
+def test_generated_rules(seed: int, request: pytest.FixtureRequest) -> None:
+    if seed > 1:  # Two seeds judge the slow display series as well.
+        request.getfixturevalue("skip_display")
     assert judge(generate(seed, perfect_forecast=seed % 2 == 0)) == []
 
 
@@ -622,7 +625,7 @@ def test_soc_comparison_skips_exports_and_purchases(uneven_run: pilot.Run, plann
 
 
 @pytest.mark.parametrize("condition", [
-    "solar-surplus", "haircut", "discharge-limit", "solar-forecast",
+    "solar-surplus", "haircut", "discharge-limit", "solar-forecast", "ev-draw",
 ])
 def test_soc_comparison_stops_at_ineligible_slot(uneven_run: pilot.Run, condition: str) -> None:
     case, config = uneven_run.scenario, uneven_run.config
@@ -632,6 +635,10 @@ def test_soc_comparison_stops_at_ineligible_slot(uneven_run: pilot.Run, conditio
         load = case.load.truth
         load = (*load[:i], case.battery.discharge_limit_kw / 2 + 0.1, *load[i + 1:])
         case = case.model_copy(update={"load": case.load.model_copy(update={"truth": load})})
+    elif condition == "ev-draw":
+        case = case.model_copy(update={
+            "ev": EV(start=stop + pilot.STEP, end=stop + 2 * pilot.STEP, charge_kw=4),
+        })
     elif condition == "solar-forecast":
         solar = case.solar.truth
         solar = (*solar[:i], solar[i] + 0.01, *solar[i + 1:])
@@ -680,14 +687,19 @@ def test_invalid_plan_never_reaches_house(
             return replace(plan, required_kwh=100.0)
         return replace(plan, charge_intent=replace(intent, window_end=time(5, 16)))
 
-    def rejected(case: Scenario, config: PlannerConfig, now: datetime, soc: float) -> pilot.Replan:
-        base = original_plan_at(case, config, now, soc)
+    def rejected(
+        case: Scenario, config: PlannerConfig, now: datetime, soc: float, *,
+        session_import_kwh: Mapping[str, float] | None = None,
+    ) -> pilot.Replan:
+        base = original_plan_at(case, config, now, soc, session_import_kwh=session_import_kwh)
         inputs = replace(base.inputs, soc=replace(base.inputs.soc, status=SocStatus.UNAVAILABLE))
         return pilot.plan_once(inputs, config, base.zone)
 
-    def record(plan: ChargePlan, at: datetime, geometry: horizon.HorizonGeometry) -> Action:
+    def record(
+        plan: ChargePlan, at: datetime, geometry: horizon.HorizonGeometry, *, ev_hold: bool = False,
+    ) -> Action:
         actions.append(at)
-        return original_action(plan, at, geometry)
+        return original_action(plan, at, geometry, ev_hold=ev_hold)
 
     original_action = pilot.action_at
     original_plan_at = pilot.plan_at
@@ -800,6 +812,31 @@ def test_only_carried_happy_hour_energy_can_raise_overnight_targets(
         ))
         findings = judge_replan(replace(real, plan=plan), config)
         assert sum(f.rule == 3 for f in findings) == (0 if target == carried_soc else 2), findings
+
+
+def test_an_idle_car_leaves_every_soc_point(uneven_run: pilot.Run) -> None:
+    case = uneven_run.scenario
+    idle = case.model_copy(update={"ev": EV(start=case.start, end=case.start + 9 * HALF_HOUR)})
+    assert list(soc_points(replace(uneven_run, scenario=idle))) == list(soc_points(uneven_run))
+
+
+@pytest.mark.parametrize("slot", [1, 16])  # Before the charge window, and after it.
+def test_a_drawing_car_only_excludes_its_own_slot(uneven_run: pilot.Run, slot: int) -> None:
+    case = uneven_run.scenario
+    window = case.start + slot * HALF_HOUR, case.start + (slot + 1) * HALF_HOUR
+    car = case.model_copy(update={"ev": EV(start=window[0], end=window[1], charge_kw=4)})
+    kept = list(soc_points(replace(uneven_run, scenario=car)))
+
+    def clear(p: SocPoint) -> bool:
+        # A plan made in the slot compares nothing beyond its own start.
+        return p.at <= window[0] or p.replan_at >= window[1]
+
+    control = [p for p in soc_points(uneven_run) if clear(p)]
+    if slot == 1:  # The next plan, made in the following slot, is compared again.
+        assert any(p.replan_at == window[1] + timedelta(minutes=20) for p in control)
+    else:
+        assert any(p.at == window[0] for p in control)
+    assert kept == control
 
 
 def test_early_replan_path_is_checked(uneven_run: pilot.Run) -> None:
