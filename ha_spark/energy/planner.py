@@ -2177,6 +2177,7 @@ def compute_plan(
             inputs.unrated_dispatches or inputs.dispatches,
             cfg.window_start,
             cfg.window_end,
+            inputs.now.tzinfo if inputs.now is not None else None,
         ),
     )
 

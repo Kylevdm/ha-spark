@@ -375,12 +375,6 @@ def test_bst_dispatch_is_outside_the_local_window() -> None:
     assert not base.schedule.controlled_windows and not base.plan.charge_intent.holds
 
 
-class UnheldDispatch(AssertionError):
-    pass
-
-
-@pytest.mark.xfail(strict=True, raises=UnheldDispatch,
-                   reason="#1120: Octopus dispatches are compared in UTC")
 def test_intelligent_bst_dispatch_is_held() -> None:
     case = Scenario.model_validate_json(_case_json("2026-07-13T04:30Z"))
     changed = _plan(case.model_copy(update={
@@ -390,8 +384,7 @@ def test_intelligent_bst_dispatch_is_held() -> None:
     dispatch, = changed.inputs.dispatches
     if dispatch.start.tzinfo is not UTC or dispatch.end.tzinfo is not UTC:
         pytest.fail("the pilot must send UTC, as the Octopus reader does")
-    if not changed.plan.charge_intent.holds:
-        raise UnheldDispatch
+    assert changed.plan.charge_intent.holds == ((dispatch.start, dispatch.end),)
 
 
 def test_dispatch_purchase_needs_draw_and_unplugging_drops_the_hold(case: Scenario) -> None:

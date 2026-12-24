@@ -35,7 +35,7 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, datetime, time, timedelta, tzinfo
 from typing import Protocol
 
 from ha_spark.energy.horizon import HorizonGeometry
@@ -477,15 +477,23 @@ class TariffProvider(Protocol):
 
 
 def _controlled_windows(
-    dispatches: tuple[DispatchSlot, ...], window_start: time, window_end: time
+    dispatches: tuple[DispatchSlot, ...], window_start: time, window_end: time,
+    zone: tzinfo | None,
 ) -> tuple[tuple[datetime, datetime], ...]:
-    """Daytime dispatches (outside the overnight window) become controlled windows
-    the battery holds through; night dispatches fold into cheap coverage instead."""
-    return tuple(
-        (d.start, d.end)
-        for d in dispatches
-        if not _in_overnight_window(d.start.time(), window_start, window_end)
-    )
+    """Hold when the dispatch starts outside the overnight window on the household clock.
+
+    Compare only the start on that clock; keep the original bounds. Naive
+    starts are already wall times. Legacy inputs without a zone use the clock
+    as supplied rather than guessing a zone.
+    """
+    holds = []
+    for d in dispatches:
+        start = d.start
+        if zone is not None and start.utcoffset() is not None:
+            start = start.astimezone(zone)
+        if not _in_overnight_window(start.time(), window_start, window_end):
+            holds.append((d.start, d.end))
+    return tuple(holds)
 
 
 @dataclass(frozen=True)
@@ -497,7 +505,10 @@ class FixedTariffProvider:
     export_rate: float
 
     def schedule(self, inputs: PlannerInputs, cfg: PlannerConfig) -> TariffSchedule:
-        controlled = _controlled_windows(inputs.dispatches, cfg.window_start, cfg.window_end)
+        controlled = _controlled_windows(
+            inputs.dispatches, cfg.window_start, cfg.window_end,
+            inputs.now.tzinfo if inputs.now is not None else None,
+        )
         prices: tuple[float, ...] = ()
         cheap_fracs: tuple[float, ...] = ()
         cycle: tuple[tuple[datetime, float], ...] = ()
@@ -633,7 +644,10 @@ class DynamicTariffProvider:
             sum(comparison_prices[i] for i in cheapest) / len(cheapest)
             if cheapest else None
         )
-        controlled = _controlled_windows(inputs.dispatches, cfg.window_start, cfg.window_end)
+        controlled = _controlled_windows(
+            inputs.dispatches, cfg.window_start, cfg.window_end,
+            inputs.now.tzinfo if inputs.now is not None else None,
+        )
         return TariffSchedule(
             cheap_rate=self.fallback.cheap_rate,
             standard_rate=self.fallback.standard_rate,

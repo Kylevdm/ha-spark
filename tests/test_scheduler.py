@@ -7,7 +7,7 @@ import json
 import logging
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import UTC, date, datetime, time, timedelta, tzinfo
+from datetime import UTC, date, datetime, time, timedelta, timezone, tzinfo
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -43,6 +43,7 @@ from ha_spark.energy.models import (
 from ha_spark.energy.octopus import HappyHourBooking, HappyHourReading
 from ha_spark.energy.plan_run import PlanRun, StoredPlanRun, current_plan
 from ha_spark.energy.plan_view import build_plan_why
+from ha_spark.energy.planner import compute_plan
 from ha_spark.energy.scheduler import (
     SIGNAL_SAMPLE_INTERVAL,
     charge_current_changed,
@@ -4247,6 +4248,70 @@ async def test_a_fresh_overnight_dispatch_is_not_a_hold(
     [intent] = device.intents
     assert intent.holds == ()
     assert result.trusted_holds == ()
+
+
+@pytest.mark.parametrize("provider", ["octopus_intelligent", "fixed"], ids=["kraken", "ha"])
+@pytest.mark.parametrize("offset_hours", [0, 1], ids=["utc", "plus-one"])
+@pytest.mark.parametrize(
+    ("window_start", "window_end", "local_start", "minutes", "held"),
+    [
+        pytest.param("00:30", "05:15", "2026-07-13T05:30", 30, True, id="after-end"),
+        pytest.param("23:30", "05:30", "2026-07-13T06:00", 60, True, id="after-wrapped-end"),
+        pytest.param("23:30", "05:30", "2026-07-13T23:30", 30, False, id="at-wrapped-start"),
+        pytest.param("00:30", "04:30", "2026-07-13T00:30", 30, False, id="at-start"),
+        pytest.param("23:30", "05:30", "2026-07-13T05:30", 30, False, id="at-inclusive-end"),
+        pytest.param("00:30", "05:15", "2027-01-13T05:30", 30, True, id="winter-outside"),
+        pytest.param("00:30", "04:30", "2027-01-13T00:30", 30, False, id="winter-inside"),
+        pytest.param("00:30", "02:15", "2027-03-28T02:30", 30, True, id="after-clock-change"),
+    ],
+)
+@respx.mock
+async def test_planner_and_reconcile_classify_dispatch_on_the_household_clock(
+    monkeypatch: pytest.MonkeyPatch, provider: str, offset_hours: int,
+    window_start: str, window_end: str, local_start: str, minutes: int, held: bool,
+) -> None:
+    device = _IntentRecordingDevice()
+    monkeypatch.setattr(scheduler, "inverter_device", lambda *_a: device)
+    settings = _dispatch_settings(
+        timezone="Europe/London", tariff_provider=provider,
+        charge_window_start=window_start, charge_window_end=window_end,
+        dispatch_entity="" if provider == "octopus_intelligent" else "binary_sensor.dispatch",
+    )
+    zone = ZoneInfo(settings.timezone)
+    local = datetime.fromisoformat(local_start).replace(tzinfo=zone)
+    offset = timezone(timedelta(hours=offset_hours))
+    start = local.astimezone(offset)
+    end = start + timedelta(minutes=minutes)
+    # The tick's UTC clock isn't the household clock. On transition day the
+    # planner runs before the change, but the dispatch starts after it.
+    now = (start.astimezone(UTC) - timedelta(minutes=35)).astimezone(zone)
+    tick = start.astimezone(UTC) + timedelta(minutes=5)
+    inputs = PlannerInputs(
+        soc=_INTENT.soc, solar_tomorrow_kwh=0, predicted_home_load_kwh=24,
+        now=now, dispatches=(DispatchSlot(start, end),),
+        evidence_freshness={"octopus_dispatch": _fresh(now)},
+    )
+    config = sources.build_config(settings, settings.battery_voltage_v)
+    plan = compute_plan(inputs, config, sources.build_schedule(settings, inputs, config))
+    assert plan.charge_intent is not None
+    if provider == "fixed":
+        respx.get(_DISPATCH_URL).mock(return_value=_dispatch_state(
+            "on", [{"start": start.isoformat(), "end": end.isoformat()}], at=tick,
+        ))
+
+    result = await scheduler.reconcile_tick(settings, plan, tick)
+
+    [intent] = device.intents
+    expected = ((start, end),) if held else ()
+    assert intent.hold_trusted is True
+    assert intent.hold_active(tick) is held
+    for windows in (plan.charge_intent.holds, plan.charge_intent.unrated_holds,
+                    result.trusted_holds, intent.holds):
+        assert windows == expected
+        # Datetime equality alone would accept shifted clock times with another offset.
+        assert [(a.isoformat(), b.isoformat()) for a, b in windows] == (
+            [(start.isoformat(), end.isoformat())] if held else []
+        )
 
 
 @pytest.mark.parametrize(

@@ -1464,7 +1464,8 @@ async def reconcile_tick(
                     dispatches, evidence_read.evidence, now
                 )
                 trusted_holds = _controlled_windows(
-                    dispatches, fresh.window_start, fresh.window_end
+                    dispatches, fresh.window_start, fresh.window_end,
+                    load_timezone(settings.timezone),
                 )
                 fresh = replace(fresh, holds=trusted_holds, hold_trusted=True)
             await _hold_degraded_notice(
