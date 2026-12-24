@@ -166,23 +166,37 @@ If the status can't be read, the mode and fallback state are hidden until
 
 ### Home
 
-**Now** and **Next** say what the plan is doing and what it does next, on the
-household clock. In Observe they describe a plan that is only simulated. They
-are greyed, under "The last plan is shown, but nothing is being applied right
-now", when the operating mode is unknown, its record could not be saved, the
-switch of authority owner isn't finished, or the integration is out of touch on
-an integration-owned site. During fallback charging, Now says so and the plan's
-own action is marked **Paused**.
+The battery's charge is at the top when it is trusted, with a ring that marks the
+minimum SoC and the plan's target. Otherwise Home shows only the reason it isn't
+trusted, and hides the plan's figures. The target is left out while the plan isn't
+applied or fallback charging is active.
 
-Below them, Home shows the battery's SoC when it is trusted, or the reason it
-isn't; the plan's figures are hidden while it isn't trusted. It also shows the
-integration link (integration-owned sites) and any read-only device with its
-reason. On integration-owned sites with [pack telemetry](#pack-telemetry) mapped,
-Home names the SoC source in use and lists each battery pack with its trust, SoC,
-current and cell voltages; an untrusted pack shows its reason and how old its
-last report is. Pack rows appear only while the integration link is connected,
-like the native SoC figure. Each mapped bank also gets a line for its
-[cell safety check](#cell-safety-check).
+**Now**, **Next** and **Later** say what the plan is doing and the two changes after
+it, on the household clock; Later is left out when no second change is known. In
+Observe they describe a plan that is only simulated. They are greyed, under "The last
+plan is shown, but nothing is being applied right now", when the operating mode is
+unknown, its record could not be saved, the switch of authority owner isn't finished,
+or the integration is out of touch on an integration-owned site. During fallback
+charging, Now says so and the plan's own action is marked **Paused**. **Computed at**
+is when the plan was made.
+
+Under them are two charts from the Plan screen, from now to the end of the plan:
+**What ha-spark plans** and **Battery**, its SoC forecast. They are muted and marked
+**Not applied** or **Paused** when the plan isn't running. While SoC isn't trusted the
+first shows only holds and the second only the reason. "Charts unavailable" means that
+the plan couldn't be read, or didn't match the rows above; the rest of Home still works,
+and **Refresh** reads it again.
+
+Each mapped bank has a line for its [cell safety check](#cell-safety-check). A bank
+that needs attention, such as one whose charging is stopped, shows as a warning
+directly under the charge.
+
+Below them, Home shows the integration link (integration-owned sites) and any
+read-only device with its reason. On integration-owned sites with
+[pack telemetry](#pack-telemetry) mapped, it names the SoC source in use and lists
+each battery pack with its trust, SoC, current and cell voltages; an untrusted pack
+shows its reason and how old its last report is. Pack rows appear only while the
+integration link is connected, like the native SoC figure.
 
 **Battery savings** shows this week (from Monday), this month and since the ledger began,
 with coverage and any estimated Axle earnings. Do not add the Free sessions figure to it.

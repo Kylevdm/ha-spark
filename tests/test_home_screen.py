@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 SCREEN = Path(__file__).resolve().parents[1] / "ha_spark" / "api" / "static" / "home.js"
+CHARTS = SCREEN.with_name("home_charts.js")
 NODE = shutil.which("node")
 pytestmark = pytest.mark.skipif(NODE is None, reason="Node is not installed")
 
@@ -201,3 +202,24 @@ def test_visible_refresh(case: str, expected: dict) -> None:
         f"const CASES = {json.dumps({case: CASES[case]})};\n{HARNESS}"
     )
     assert run_module(script)[case] == expected
+
+
+# --- the plan while the status doesn't trust the SoC (#1081) ----------------------------------
+
+
+def test_masked_plan_keeps_only_holds() -> None:
+    plan = json.loads((Path(__file__).parent / "fixtures/ui/base/plan.json").read_text())
+    timeline = plan["timeline"]
+    timeline["slots"][8]["actions"] = ["charge", "hold", "export", "skip"]
+    masked = run_module(
+        f"const {{maskTimeline}} = await import({json.dumps(CHARTS.as_uri())});"
+        f"console.log(JSON.stringify(maskTimeline({json.dumps(timeline)}, 'a reason')));"
+    )
+    holds = [line for line in timeline["lines"] if line["kind"] == "hold"]
+    assert holds and masked == {
+        "now": timeline["now"], "slot_minutes": 30, "headline": {},
+        "slots": [{"start": slot["start"], "actions": ["hold"] if "hold" in slot["actions"] else []}
+                  for slot in timeline["slots"]],
+        "lines": [{key: line[key] for key in ("kind", "start", "end")} for line in holds],
+        "why": {"soc_trusted": False, "soc_reason": "a reason"},
+    }
