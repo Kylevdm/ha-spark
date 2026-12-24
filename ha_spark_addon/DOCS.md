@@ -108,10 +108,12 @@ charge current and Slot 1 read back, and that charging starts and stops on your 
 
 ### Change or check the mode
 
-**Mode → Change operating mode** lists unmet conditions. Protect and Optimise require
-confirmation. With unknown authority use **Confirm Observe**; it writes no hardware. A conflict
-reloads status but never retries your change. Refresh before retrying a queued request. Check
-that the handover completes; acceptance is not confirmation that the hardware changed.
+**Mode → Change operating mode** explains each choice. On add-on-owned sites it lists unmet
+conditions. On integration-owned sites the integration checks conditions when you ask. Protect
+and Optimise require confirmation. With unknown authority use **Confirm Observe**; it writes
+no hardware. A conflict reloads status but never retries your change. Refresh before retrying a
+queued request. Check that the handover completes; acceptance is not confirmation that the
+hardware changed.
 
 **Moving to Observe releases a hold even if the car is still charging**, and the battery can then
 feed the car. Stop the car charging first, unless you need Observe to stop an export. On an
@@ -123,16 +125,17 @@ On an integration-owned site, a move from Optimise to Observe goes ahead even if
 write fails during a [cell stop](#cell-safety-check). You get a notice with the reason. Check the inverter's own charging schedule then: ha-spark hasn't
 restored it.
 
-**Mode** shows the authority owner, mode, fallback, holds and their ends, planned export and any
-native supervision or manual session. **Details** shows the progress and failing steps of a mode
-change. Use [Native supervised export](#native-supervised-export) to arm or stop an export.
+**Mode** shows the mode in force and its authority owner first. Below are any manual session,
+battery holds, planned export and active supervisions. **Details** at the foot shows the progress
+and failing steps of a mode change. Use [Native supervised export](#native-supervised-export) to
+arm or stop an export.
 
 From the add-on shell or standalone CLI, use `ha-spark mode show`,
 `ha-spark mode set observe|protect|optimise` (choose one), or `ha-spark mode confirm-observe`.
 The running daemon handles requests, forwarding them to the integration on native sites.
 
 On integration-owned sites in Protect or Optimise, choose **Take manual control…** on the
-**Mode** screen. Review the end time before confirming. **Until tomorrow** means the next
+**Mode** screen. Review the end time before confirming. The morning option uses the next
 configured end time on the household clock, which can be today. If it changes before you confirm,
 manual control does not start; review the new end time and confirm again. Car protection stays on
 unless you turn it off for the session. To end early, choose **Resume automatic control now**.
@@ -197,31 +200,43 @@ including the savings.
 
 ### Plan view
 
-In **Why this plan**, read **Answer** for the charge target, **Timeline** for reasons in order,
-or **Ledger** for the limits and full explanation. **Forecast for this plan** compares the plan's
-cost with no-battery cost and shows any export revenue. These aren't measured savings.
+**Plan** opens with the plan in one sentence, then the mode, the fallback state and when the plan
+was computed. In **Why this plan**, read **Answer** for the charge target, **Timeline** for
+reasons in order, or **Ledger** for the limits and full explanation. **Forecast for this plan**
+compares the plan's cost with no-battery cost and shows any export revenue. These aren't measured
+savings.
 
-The half-hour chart uses the household clock. It shows forecast SoC, solar before (dashed) and
-after (dotted) adjustment, load, prices and action lanes. Select a reason to highlight its span,
-or a half-hour to see the inputs and actions. Daytime purchases appear with evidence, price and
+Five cards show the plan on the household clock, from now to its end:
+
+| Card | Shows |
+|---|---|
+| **What ha-spark plans** | Each charge, hold, export and skipped export as a block with its word |
+| **Battery** | The SoC forecast, with the figure now and the highest one, the minimum and the target |
+| **Prices** | The import price, and the export price when there is one. A tariff with many prices gets a column for each half-hour |
+| **Solar and house use** | Solar after adjustment (shaded) and before it (dashed), and house use |
+| **Grid carbon** | The NESO forecast for your region |
+
+Tap a card, or use the arrow keys on it, to choose a half-hour: a line marks it on every card and
+its numbers appear under the card you used. Select a plan line under the first card to mark its
+span. Daytime purchases appear with evidence, price and
 reason, including refusals. See [Daytime cheap and free charging](#daytime-cheap-and-free-charging)
 for when the plan can act on one. The [balancing charge](#balancing-charge) line explains why
 it's due, even when there's no energy to buy.
 
 Untrusted SoC hides SoC-dependent figures, costs and charge, export and skip actions, even for an
-older plan. A daily model has no slot chart. Before the first plan, it says **no plan yet**.
+older plan; the first card then shows only holds and says so. A daily model has no half-hour cards. Before the first plan, it says **no plan yet**.
 
 #### Today so far
 
-The span before the plan's horizon compares today's solar with what was
-forecast. The forecast is the value the plan was using before each half-hour
+**Today so far**, beside **From now**, shows what was recorded from midnight until the plan was
+made. It compares today's solar with what was forecast. The forecast is the value the plan was using before each half-hour
 began, not a forecast revised afterwards. Measured solar comes from the
 `derive_solar_generation_entity` statistic, and appears only when Home Assistant
-has five-minute statistics for that entity; otherwise the span says measured
+has five-minute statistics for that entity; otherwise the card says measured
 solar isn't available and why. Half-hours without a trustworthy measurement are
-left blank. A **now** marker separates today so far from the plan.
+left blank.
 
-The chart also compares two SoC traces. **Overnight plan** (dashed) is what the
+The Battery card compares two SoC traces. **Overnight plan** (dashed) is what the
 last plan made before midnight expected for the day; later replans don't change
 it. **Actual** (solid) uses trusted readings only. Half-hours without both are
 left blank. After an add-on restart, the overnight trace
@@ -233,7 +248,8 @@ for the rest of that day is blank.
 Requests close together can combine. Each is recorded under your Home Assistant user. The
 plan view refreshes when the request finishes.
 
-When it finishes, a card says what happened:
+The button is at the foot of the screen. When the request finishes, a card at the top says what
+happened:
 
 | Card | Meaning |
 |---|---|
@@ -253,21 +269,27 @@ NESO forecast. Find your region at
 <https://carbonintensity.org.uk/>. ha-spark sends no postcode or location. With no region
 selected, it makes no requests. Clearing the region turns the strip off.
 
-It refreshes every 30 minutes, marks past periods **estimated**, and warns when the cache is
+It refreshes every 30 minutes, marks past periods **estimated** (in **Today so far**), and warns when the cache is
 more than two hours old. Gaps remain blank. If the cached forecast no longer covers the current
 half-hour, the strip shows unavailable. Carbon is display only; it changes neither the plan
 nor readiness. Data: [NESO Carbon Intensity API, CC BY 4.0](https://github.com/carbon-intensity/terms/).
 
 ### Activity
 
-**Older** and **Newer** step by household day. **Day at a glance** shows the half-hour ribbon,
-[overnight and actual SoC](#today-so-far), counts and notable events. **Hour by hour** lists
-newest first with filters; on a phone choose **See more**.
+**Older** and **Newer** step by household day. The counts and the
+[overnight and actual SoC](#today-so-far) strip stay at the top, beside the list in a wide
+window. The list runs newest first under **Evening**, **Afternoon**, **Morning** and **Night**,
+with the filters always visible; each entry sits in the part of the day where it starts, and an
+export window sits at its latest step.
 
-**Asked for** is an intent at the half-hour start, not a device result. Replanning doesn't
-rewrite it. Observe rows are marked as not written. Compare with **What happened**: mode
+Neighbouring half-hours with the same ask are one **Planned** entry with a start and an end that
+opens to its half-hours; a changed current, mode, hold or export, or a missing half-hour, splits
+it. **Planned** is the plan's ask at the half-hour start, not a device result, and replanning
+doesn't rewrite it. In Observe a planned entry says ha-spark wrote nothing by itself; the
+owner's own edits still reach the inverter. **Recorded** entries are what happened: mode
 changes, native export windows and command results, and add-on notification types and times
-(not messages). Native mode changes show when the add-on saw them, not who asked. Half-hour
+(not messages). An Axle event is recorded when it is accepted, so it can be listed before it
+starts. Native mode changes show when the add-on saw them, not who asked. Half-hour
 asks, Axle events and other activity can be unavailable independently.
 
 `activity_retention` defaults to blank (keep everything). Set 1 to 9999 followed by `d`, `m`
@@ -721,7 +743,7 @@ cleanup.** Follow the [supervised export runbook](../docs/runbooks/supervised-ax
 runs only in Optimise with live owner supervision for that event, never in Protect, Observe,
 fallback or manual control.
 
-1. In **Mode → Supervise this export**, confirm the rated AC output in watts for each inverter
+1. In **Mode → Planned export → Supervise this export**, confirm the rated AC output in watts for each inverter
    and choose **Arm supervised export**. Native device export bounds use those ratings, verified
    against device identity and the gateway ownership claim. The sum on each connection must fit
    the site export limit. An enabled inverter export limit doesn't count; ha-spark never writes it.

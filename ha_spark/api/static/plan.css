@@ -1,28 +1,41 @@
-.plan-warnings { padding-inline-start: 1.5rem; }
-.plan-lines button { text-align: start; color: var(--text); background: var(--surface); }
-.plan-lines button[aria-pressed="true"] { border-color: var(--accent); }
+.plan-lines { list-style: none; margin: .6rem 0 0; padding: 0; }
+.plan-lines li { border-top: 1px solid var(--border-soft); font-size: .875rem; }
+.plan-lines li:not(:has(button)) { padding: .6rem 0; }
+.plan-lines .plan-warnings { color: var(--warning); }
+.plan-lines button {
+    width: 100%;
+    min-height: 2.75rem;
+    margin: 0;
+    padding: .5rem 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    font-size: inherit;
+    text-align: start;
+}
+.plan-lines button[aria-pressed="true"] { padding-inline-start: .6rem; box-shadow: inset .2rem 0 0 var(--accent); }
 .line-span { fill: var(--accent); fill-opacity: .18; pointer-events: none; }
+.line-edge { stroke: var(--text); stroke-width: 3; }
 .carbon-very-low { --band: var(--carbon-very-low); }
 .carbon-low { --band: var(--carbon-low); }
 .carbon-moderate { --band: var(--carbon-moderate); }
 .carbon-high { --band: var(--carbon-high); }
 .carbon-very-high { --band: var(--carbon-very-high); }
-.carbon-cell { fill: var(--band); stroke: var(--border); stroke-width: 1; }
-/* The faded fill alone is under 3:1, so the outline carries the band. */
-.carbon-cell.carbon-estimated { fill-opacity: .4; stroke: var(--band); }
+/* The fill alone is under 3:1, so the outline carries the band. */
+.carbon-cell { fill: var(--band); fill-opacity: .35; stroke: var(--band); stroke-width: 1.5; }
+.carbon-cell.carbon-estimated { fill-opacity: .1; stroke-dasharray: 3 2; }
 .carbon-end { stroke: var(--text); stroke-width: 2; stroke-dasharray: 3 3; }
-.carbon-end-label { fill: var(--muted); font-size: 10px; }
-.carbon-legend { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; margin-top: .5rem; }
-.carbon-swatch { display: inline-flex; align-items: center; gap: .3rem; font-size: .9rem; }
-.carbon-swatch::before { content: ""; display: inline-block; width: 1rem; height: 1rem; border: 1px solid var(--border); background-color: var(--band); }
+.carbon-legend { display: flex; flex-wrap: wrap; gap: .3rem .8rem; align-items: center; margin: .5rem 0; }
+.carbon-swatch { display: inline-flex; align-items: center; gap: .3rem; font-size: .8rem; color: var(--muted); }
+.carbon-swatch::before { content: ""; display: inline-block; width: 1rem; height: 1rem; border: 1px solid var(--band); background-color: color-mix(in srgb, var(--band) 35%, transparent); }
 .carbon-swatch.carbon-estimated::before {
-    background-color: color-mix(in srgb, var(--muted) 40%, transparent);
-    border-color: var(--muted);
+    background-color: color-mix(in srgb, var(--muted) 15%, transparent);
+    border: 1px dashed var(--muted);
 }
 .carbon-attribution { font-size: .85rem; color: var(--muted); }
 /* #639: the typed replan outcome card on the Plan control. */
-.plan-controls { display: flex; flex-wrap: wrap; align-items: flex-start; gap: .4rem 1rem; }
-.plan-controls > button { margin: 0; }
+.plan-controls { display: flex; flex-wrap: wrap; align-items: flex-start; gap: .4rem 1rem; margin: 1rem 0; }
+.plan-controls > button { min-height: 2.75rem; margin: 0; padding-inline: 1.2rem; }
 /* Plan: Why this plan (Answer view) */
 .why-answer, .why-forecast {
     margin: 1rem 0;
@@ -31,9 +44,8 @@
     background: var(--surface);
 }
 .why-answer, .why-forecast { padding: clamp(.75rem, 2vw, 1.25rem); }
-.why-answer { border-inline-start: .25rem solid var(--accent); }
 .why-answer h2, .why-forecast h2 { margin: 0 0 .45rem; font-size: 1rem; }
-.why-answer-summary { margin: 0; font: 1.35rem/1.35 var(--serif); }
+.why-answer-summary { margin: 0 0 .6rem; font: 1.35rem/1.35 var(--serif); }
 .why-vitals { display: flex; flex-wrap: wrap; gap: .5rem; margin: .85rem 0 0; }
 .why-vitals div { padding: .45rem .65rem; border-radius: .35rem; background: var(--background); }
 .why-vitals dt, .why-note { color: var(--muted); font-size: .875rem; }
@@ -100,22 +112,69 @@
 .why-ledger p { margin: .35rem 0; }
 .why-ledger ul { list-style: none; padding: 0; margin: 0; }
 .why-ledger li { border-top: 1px solid var(--border-soft); padding-top: .55rem; margin-top: .55rem; }
-@media (width <= 64rem) {
-    /* On a phone the Ledger would sit under the tall chart, far from its toggle:
-       show it straight after the "Why this plan" section instead. */
-    .plan-with-ledger { display: flex; flex-direction: column; }
-    .plan-with-ledger > * { order: 1; }
-    .plan-with-ledger > :has(~ .why-view), .plan-with-ledger > .why-view,
-    .plan-with-ledger > .why-ledger { order: 0; }
-}
+.plan-facts { display: flex; flex-wrap: wrap; gap: .15rem .9rem; margin: 0 0 1rem; color: var(--muted); font-size: .9rem; }
+.plan-top-outcome { scroll-margin-top: .75rem; }
+.plan-cell-safety { margin: 1rem 0; }
+.plan-cell-safety h2 { margin: 0; font-size: 1rem; }
+.plan-cell-safety ul { list-style: none; margin: .35rem 0 0; padding: 0; }
+.plan-cell-safety li + li { margin-top: .35rem; }
+
+/* Five chart cards in one column (#1082). Each measures its own width and draws to it,
+   so its words keep their size on a phone. */
+.plan-columns > .why-ledger { margin-top: 0; }
 @media (width > 64rem) {
-    .plan-with-ledger {
+    .plan-columns.is-ledger {
         display: grid;
         grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
-        column-gap: 1rem;
+        gap: 1rem;
         align-items: start;
     }
-    .plan-with-ledger > * { grid-column: 1 / -1; }
-    .plan-with-ledger > :has(+ .why-ledger) { grid-column: 1; }
-    .plan-with-ledger > .why-ledger { grid-column: 2; }
+    .plan-columns.is-ledger > .why-ledger { order: 1; margin: 0; }
 }
+.plan-cards, .plan-view { display: grid; grid-template-columns: minmax(0, 1fr); gap: .75rem; }
+.plan-cards > p { margin: 0; }
+.plan-period { display: grid; grid-template-columns: 1fr 1fr; overflow: hidden; border: 1px solid var(--border); border-radius: .5rem; }
+.plan-period button { min-height: 2.75rem; margin: 0; border: 0; border-radius: 0; }
+.plan-period button[aria-pressed="true"] { background: var(--accent); color: var(--background); font-weight: 700; }
+.plan-period button:focus-visible { outline-offset: -.3rem; }
+.plan-period button[aria-pressed="true"]:focus-visible { outline-color: var(--background); }
+.chart-card {
+    min-width: 0;
+    padding: .8rem;
+    border: 1px solid var(--border);
+    border-radius: .65rem;
+    background: var(--surface);
+}
+.chart-card h2 { margin: 0; font-size: 1rem; }
+.chart-card p { margin: .35rem 0 0; font-size: .9rem; }
+.chart-card .chart-sentence { margin: .15rem 0 .6rem; color: var(--muted); }
+.chart-frame { min-width: 0; overflow: hidden; }
+.chart-frame svg { display: block; font: 12px system-ui, sans-serif; }
+.chart-frame text { pointer-events: none; }
+.chart-frame .slot-grid { stroke: var(--border-soft); }
+.chart-axis { fill: var(--muted); font-size: 11px; }
+.chart-figure { fill: var(--text); font-size: 12px; font-weight: 700; }
+.chart-halo { paint-order: stroke; stroke: var(--surface); stroke-width: 3px; stroke-linejoin: round; }
+.chart-word { fill: var(--surface); font-size: 12px; font-weight: 700; }
+.chart-word.is-small, .chart-value, .chart-flag { font-size: 11px; font-weight: 700; }
+.chart-value, .chart-flag { fill: var(--text); }
+.chart-leader { stroke: var(--muted); }
+.lane-rule.chart-track { stroke: var(--border-soft); stroke-width: 34px; }
+.chart-cursor { stroke: var(--text); stroke-width: 2; pointer-events: none; }
+.chart-hit:is(:hover, :focus-visible) { fill: transparent; }
+/* A browser rings any focused SVG shape; keep the ring for the keyboard. */
+.chart-frame :focus:not(:focus-visible) { outline: none; }
+.chart-hit:focus-visible { outline-offset: -.2rem; }
+/* The outline is the forecast line; its ends run outside the frame. */
+.chart-tint { fill: var(--accent); fill-opacity: .12; stroke-width: 2.2; }
+.price-block.is-other { fill: var(--border-soft); stroke: var(--muted); }
+.price-column { fill: var(--accent); }
+.is-cheap { fill: var(--accent); }
+.price-block.is-export, .price-column.export_price { fill: var(--export); }
+.chart-frame .chart-area { fill: var(--solar); fill-opacity: .35; stroke-width: 1; stroke-dasharray: none; }
+.chart-frame .series.load_kwh { stroke: var(--text); }
+.plan-cards .slot-details { margin-top: .6rem; padding-top: .6rem; border-top: 1px solid var(--border-soft); }
+.plan-cards .slot-details h3 { margin: 0; font-size: .95rem; }
+.plan-cards .slot-details dl { display: grid; grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr)); gap: .5rem .8rem; margin: .5rem 0 0; }
+.plan-cards .slot-details dt { color: var(--muted); font-size: .8rem; }
+.plan-cards .slot-details dd { margin: .1rem 0 0; font-size: .95rem; }
