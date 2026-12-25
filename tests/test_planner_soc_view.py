@@ -11,6 +11,7 @@ from ha_spark.energy.tariff import fixed_schedule
 from tests.test_planner import (
     _SAME_DAY_EVENT,
     _current_event_inputs,
+    _pre_window_inputs,
     _same_day_cfg,
     _same_day_inputs,
     _soc,
@@ -150,3 +151,52 @@ def test_soc_forecast_counts_a_legacy_pre_window_drain():
         config.min_soc,
         inputs.soc_now - plan.pre_window_drain_kwh / config.capacity_kwh * 100,
     ))
+
+
+def test_drain_larger_than_held_stops_the_forecast_at_the_reserve():
+    # A battery that starts above the reserve and drains stops there: held
+    # 2 kWh above it, pre-window drain 5 kWh, so the window opens at the reserve.
+    config = cfg(capacity_kwh=20)
+    now = datetime(2026, 1, 5, 22, 30, tzinfo=UTC)
+    inputs = _pre_window_inputs(now, 30, config, pre=2.5)
+    plan = compute_plan(inputs, config, fixed_schedule(inputs, config))
+
+    assert plan.charge_intent.expected_window_start_soc == pytest.approx(config.min_soc)
+    assert min(point.soc_pct for point in plan.view.soc) >= config.min_soc
+    assert plan.run_out_before_window_at is not None
+    assert plan.run_out_before_window_at < inputs.geometry.window_start
+
+
+def test_above_cap_before_window_forecast_starts_at_what_is_held():
+    # 20 kWh, cap 90 %, SoC 97 %: held 15.4 kWh, pre-window drain 0.8 kWh, so
+    # the window opens at 14.6 kWh = 93 %. Nothing is bought and the target
+    # stays within the cap, but the forecast keeps the stored energy.
+    config = cfg(capacity_kwh=20)
+    now = datetime(2026, 1, 5, 22, 30, tzinfo=LONDON)
+    inputs = replace(slot_inputs(now, config), soc=_soc(97))
+    plan = compute_plan(inputs, config, fixed_schedule(inputs, config))
+    geometry = inputs.geometry
+
+    assert plan.required_kwh == 0
+    assert plan.target_soc == pytest.approx(config.target_cap)
+    assert plan.soc_path[0][1] == pytest.approx(93)
+    values = {point.at: point.soc_pct for point in plan.view.soc}
+    assert plan.view.soc[0].soc_pct == 97
+    assert values[geometry.window_end.astimezone(UTC)] == pytest.approx(93)
+
+
+def test_above_cap_inside_window_forecast_starts_at_what_is_held():
+    # Same battery planned inside the window: no drain has happened, so the
+    # path and the displayed series start at the held 97 %, not the 90 % cap.
+    config = cfg(capacity_kwh=20)
+    now = datetime(2026, 1, 6, 1, 0, tzinfo=LONDON)
+    inputs = replace(slot_inputs(now, config), soc=_soc(97))
+    plan = compute_plan(inputs, config, fixed_schedule(inputs, config))
+    geometry = inputs.geometry
+
+    assert plan.required_kwh == 0
+    assert plan.target_soc == pytest.approx(config.target_cap)
+    assert plan.soc_path[0][1] == pytest.approx(97)
+    values = {point.at: point.soc_pct for point in plan.view.soc}
+    assert plan.view.soc[0].soc_pct == 97
+    assert values[geometry.window_end.astimezone(UTC)] == pytest.approx(97)

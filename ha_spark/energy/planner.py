@@ -32,12 +32,13 @@ to cover the *expensive* slots' net load (load - solar).
 Pre-window outflow P includes expensive net load before the window, selected
 exports before it. Legacy inputs also carry their separate pre-window drain.
 The reach-charge-window reservation traces P but is never funded by charging.
-Explicit geometry sizes charging from E_ws = max(0, usable_now - P), against the
-larger of post-window reservations and the buffered post-window deficit. Its
-target is the SoC to reach at the window end, not the observed SoC plus a purchase
-that would ignore the evening drain. Legacy inputs keep their original numbers;
-the daily-balance fallback above is unchanged. Both models also project a two-rate
-cost (off-peak/peak) with and without the battery.
+Explicit geometry sizes charging from E_ws = max(min(0, usable_now), usable_now - P)
+— a battery below its reserve does not discharge, so the gap stays negative —
+against the larger of post-window reservations and the buffered post-window
+deficit. Its target is the SoC to reach at the window end, not the observed SoC
+plus a purchase that would ignore the evening drain. Legacy inputs keep their
+original numbers; the daily-balance fallback above is unchanged. Both models
+also project a two-rate cost (off-peak/peak) with and without the battery.
 
 Each slot's forecast power is full-slot (kWh x 2); energy totals carry only the
 remaining part of a part-elapsed slot 0, while the DNO/supply/export-capacity
@@ -922,7 +923,8 @@ def _soc_path(
 
     Starts at ``target_soc`` when the window closes, then drains each slot's
     uncovered house load, or all of it plus the export in a selected export
-    slot. Never below ``min_soc``.
+    slot. A battery below ``min_soc`` does not discharge; one above it stops
+    there.
     """
     exported = (
         {
@@ -948,7 +950,9 @@ def _soc_path(
             if start in exported
             else (1.0 - schedule.cheap_fracs[i]) * net[i]
         )
-        soc = max(cfg.min_soc, soc - drain / cfg.capacity_kwh * 100.0)
+        # A battery below the reserve does not discharge; one above it stops
+        # there, so the drain never lifts a low reading up to the reserve.
+        soc = max(min(cfg.min_soc, soc), soc - drain / cfg.capacity_kwh * 100.0)
         added = _daytime_slot_energy(daytime_purchases, i)
         if i in happy_hour_slots:
             ceiling = 100.0
@@ -973,6 +977,9 @@ def _soc_series(
     if (not plan.soc.ok or geometry is None or cfg.capacity_kwh <= 0
             or geometry.horizon_start.tzinfo is None):
         return ()
+    # Explicit geometry keeps stored energy above the cap and below the
+    # reserve in the forecast; legacy callers keep the original clamps.
+    explicit = inputs.geometry is not None
     now = (inputs.now or geometry.horizon_start).astimezone(UTC)
     window_start = geometry.window_start.astimezone(UTC)
     window_end = geometry.window_end.astimezone(UTC)
@@ -1053,7 +1060,10 @@ def _soc_series(
                     overlap = max(0.0, (min(at, hi) - max(previous, lo)).total_seconds())
                     if seconds > 0:
                         added += _daytime_slot_energy((p,), i) * overlap / seconds
-            ceiling = 100.0 if balancing and at > window_start else before_ceiling
+            # Stored energy above the cap is real: only the physical full
+            # bound limits an explicit forecast (#1112).
+            ceiling = (100.0 if explicit or (balancing and at > window_start)
+                       else before_ceiling)
             soc = min(ceiling, max(min(soc, cfg.min_soc),
                                   soc + (added - drain) / cfg.capacity_kwh * 100))
         elif admitted:
@@ -1082,8 +1092,12 @@ def _soc_series(
                               * (overlap - covered_overlap) / (seconds - covered_seconds))
                 if seconds > 0:
                     drain += exported.get(start, 0.0) * overlap / 3600
-            soc = min(after_ceiling, max(cfg.min_soc,
-                                         soc + (added - drain) / cfg.capacity_kwh * 100))
+            # As before the window: a battery below the reserve does not
+            # discharge, and stored energy above the cap is kept (#1112, #1113).
+            floor = min(soc, cfg.min_soc) if explicit else cfg.min_soc
+            ceiling = 100.0 if explicit else after_ceiling
+            soc = min(ceiling, max(floor,
+                                   soc + (added - drain) / cfg.capacity_kwh * 100))
         # Never feed the forecast back into soc_path. At matching
         # instants that ledger is authoritative, including the window end.
         soc = path.get(at, soc)
@@ -1205,7 +1219,8 @@ def _drain_daytime_slot(projection: _DaytimeProjection, index: int) -> None:
                  + projection.exported[slot] * _slot_hours(projection.geometry, index))
     else:
         drain = (1 - projection.schedule.cheap_fracs[index]) * projection.net[index]
-    projection.energy = max(0.0, projection.energy - drain)
+    # A battery below the reserve does not discharge; one above it stops there.
+    projection.energy = max(min(0.0, projection.energy), projection.energy - drain)
 
 
 def _import_loser_label(schedule: TariffSchedule, index: int) -> str | None:
@@ -1515,13 +1530,18 @@ def _daytime_session_run(
     delivered = _delivered_amounts(amount, capacities)
     # A later session must not erase energy already stored above the
     # ordinary target cap. Its own purchase is still sized to that cap.
+    # Explicit geometry always keeps stored energy (#1112); legacy callers
+    # keep the original flag.
+    keep_stored = projection.preserve_above_cap or projection.inputs.geometry is not None
     ceiling = (
         max(run_cap, projection.energy)
-        if projection.preserve_above_cap and not happy_hour else run_cap
+        if keep_stored and not happy_hour else run_cap
     )
     for k, added in zip(range(i, j), delivered, strict=True):
         drain = (1 - schedule.cheap_fracs[k]) * projection.remaining[k]
-        projection.energy = min(ceiling, max(0.0, projection.energy - drain) + added)
+        projection.energy = min(
+            ceiling, max(min(0.0, projection.energy), projection.energy - drain) + added,
+        )
     if amount > 1e-9 or hold_full:
         price = schedule.battery_import_prices[i]
         evidence = (f"{'booked hour' if happy_hour else 'listed session'} "
@@ -1575,10 +1595,12 @@ def _daytime_purchases(
     never borrowing a future buy."""
     exported = dict(zip(export.selected_slots, export.slot_export_kw, strict=True)) \
         if export else {}
+    # ``initial_energy`` arrives floored by the caller: below the reserve the
+    # battery holds its gap (negative), which charging fills first (#1113).
     projection = _DaytimeProjection(
         inputs, cfg, schedule, geometry, limits, efficiency, loads, observations, net, exported,
         cap=max(0.0, cfg.capacity_kwh * (cfg.target_cap - cfg.min_soc) / 100),
-        energy=max(0.0, initial_energy), remaining=list(net), preserve_above_cap=preserve_above_cap,
+        energy=initial_energy, remaining=list(net), preserve_above_cap=preserve_above_cap,
     )
     hold_names = _hold_slot_names(schedule, inputs, geometry)
     axle = _axle_export_slot_flags(inputs, geometry)
@@ -1869,9 +1891,18 @@ def compute_plan(
     daytime_balance = None
     before_ceiling = cfg.target_cap
     if daytime_enabled and geometry is not None:
+        # The walk starts from what the battery holds now. Below the reserve it
+        # does not discharge, so the pre-window drain is imported rather than
+        # drawn and the gap stays negative (#1113). Legacy callers keep the
+        # original floor at the reserve.
+        walk_start = usable_now - inputs.pre_window_drain_kwh
+        if inputs.geometry is not None:
+            walk_start = max(min(0.0, usable_now), walk_start)
+        else:
+            walk_start = max(0.0, walk_start)
         before, windows, daytime_net, balance = _daytime_purchases(
             inputs, cfg, schedule, geometry, net,
-            usable_now - inputs.pre_window_drain_kwh, 0, window_first,
+            walk_start, 0, window_first,
             planning_limits, efficiency, loads, major_loads, export, coarse_hold,
         )
         admitted_before = tuple(purchase for purchase in before if not purchase.refused)
@@ -1890,7 +1921,9 @@ def compute_plan(
                 for start, power in zip(export.selected_slots, export.slot_export_kw, strict=True)
                 if start in geometry.slot_starts[:window_first]
             ) if export is not None else 0.0
-            daytime_balance = max(0.0, balance - straddle - max(
+            # The straddle and any un-walked export drain the walk's balance; a
+            # battery below the reserve does not discharge, so the gap stays.
+            daytime_balance = max(min(0.0, balance), balance - straddle - max(
                 0.0, pre_window_export_kwh - walked_export_kwh))
         else:
             # Refused purchases are diagnostics only: their slots stay exactly
@@ -1898,19 +1931,16 @@ def compute_plan(
             daytime_purchases = before
     usable_at_window = (daytime_balance if daytime_balance is not None
                         else usable_now - pre_window_outflow)
-    # Explicit current-slot geometry uses the window-start balance. Legacy
-    # inputs and the daily fallback retain their original numbers.
-    overnight_start_energy = usable_at_window
     if inputs.load_slots is not None and inputs.geometry is not None:
-        usable_at_window = max(0.0, usable_at_window)
-        overnight_start_energy = usable_at_window
-        if balancing_due and daytime_balance is None and usable_now < 0:
-            # Energy below the discharge floor cannot serve a reservation, but
-            # filling to 100% still has to replace it within the charge limit.
-            overnight_start_energy = usable_now
+        # Explicit current-slot geometry uses the window-start balance, floored
+        # at what the battery holds now: below the reserve it does not
+        # discharge, so pre-window load is imported rather than drawn and the
+        # gap stays negative for sizing (#1113). Legacy inputs and the daily
+        # fallback retain their original numbers.
+        usable_at_window = max(min(0.0, usable_now), usable_at_window)
         battery_room = max(
             0.0, cfg.capacity_kwh * (overnight_cap - cfg.min_soc) / 100.0
-            - overnight_start_energy,
+            - usable_at_window,
         )
     else:
         battery_room += pre_window_export_kwh
@@ -1947,13 +1977,18 @@ def compute_plan(
             0.0,
             min(battery_room, charge_limit),
         )
-    usable_after_charge = (
-        max(0.0, overnight_start_energy + required) if balancing_due
-        else usable_at_window + required
-    )
-    uncovered = max(0.0, buffered_deficit - usable_at_window - required)
-    if balancing_due:
-        uncovered = max(0.0, buffered_deficit - usable_after_charge)
+    usable_after_charge = usable_at_window + required
+    if balancing_due and inputs.geometry is None:
+        # Legacy callers keep the original floor at the reserve.
+        usable_after_charge = max(0.0, usable_after_charge)
+    if inputs.geometry is not None:
+        # The gap below the reserve is not house load: only energy actually
+        # stored after the charge serves the deficit (#1113).
+        uncovered = max(0.0, buffered_deficit - max(0.0, usable_after_charge))
+    else:
+        uncovered = max(0.0, buffered_deficit - usable_at_window - required)
+        if balancing_due:
+            uncovered = max(0.0, buffered_deficit - usable_after_charge)
     shortfall_after_window = uncovered if inputs.load_slots is not None else 0.0
     run_out_before = run_out_after = None
     if inputs.load_slots is not None and geometry is not None:
@@ -1961,8 +1996,13 @@ def compute_plan(
             geometry, original_net, schedule, export, usable_now - inputs.pre_window_drain_kwh,
             before_window=True,
         )
+        # A negative balance would read as running out in the first slot with
+        # no drain; after the window pass at least the reserve floor (#1113).
+        # Legacy callers keep the original value.
+        after_energy = (max(0.0, usable_after_charge) if inputs.geometry is not None
+                        else usable_after_charge)
         run_out_after = _run_out_at(
-            geometry, original_net, schedule, export, usable_after_charge,
+            geometry, original_net, schedule, export, after_energy,
             before_window=False,
         )
     if inputs.load_slots is not None and inputs.geometry is not None:
@@ -2013,11 +2053,12 @@ def compute_plan(
         # A rate-based charger sizes from this before the window (#402), so it
         # is set only where the target is built from E_ws: a legacy target
         # (soc_now + required) already prices in the drain. Without a daytime
-        # purchase, never above the observed SoC: a battery below min_soc sizes
-        # from what it holds. A Happy Hour can leave it above the target cap.
+        # purchase, never above the observed SoC. It sizes from what the
+        # battery holds: below the reserve the gap stays negative, and stored
+        # energy above the cap is real (#1112, #1113).
         expected_window_start_soc = min(
-            before_ceiling if daytime_balance is not None else inputs.soc_now,
-            cfg.min_soc + max(0.0, usable_at_window) / cfg.capacity_kwh * 100.0,
+            100.0 if daytime_balance is not None else inputs.soc_now,
+            cfg.min_soc + usable_at_window / cfg.capacity_kwh * 100.0,
         )
         if window_first > 0 and export_overlaps_charge:
             # Export wins the window (required = 0). Decision B's target
@@ -2025,7 +2066,7 @@ def compute_plan(
             # a rate-based charger would turn into current in the export window.
             target_soc = expected_window_start_soc
         elif balancing_due and not export_overlaps_charge:
-            target_soc = cfg.min_soc + (overnight_start_energy + required) / cfg.capacity_kwh * 100
+            target_soc = cfg.min_soc + (usable_at_window + required) / cfg.capacity_kwh * 100
         elif window_first > 0:
             target_energy = usable_at_window + required
             if pre_window_outflow > 0 and required == 0 and daytime_balance is None:
@@ -2043,8 +2084,14 @@ def compute_plan(
     target_soc = _clamp(target_soc, 0.0, overnight_cap)
 
     if daytime_enabled and geometry is not None:
+        # The walk starts from the energy the window leaves. Below the reserve
+        # the gap stays negative (#1113); legacy callers keep the original
+        # floor at the reserve.
+        after_start = usable_after_charge
+        if inputs.geometry is None:
+            after_start = max(0.0, after_start)
         after, windows, daytime_net, _ = _daytime_purchases(
-            inputs, cfg, schedule, geometry, net, usable_after_charge,
+            inputs, cfg, schedule, geometry, net, after_start,
             geometry.window_slot_range[1], len(net), planning_limits, efficiency,
             loads, major_loads, export, coarse_hold,
             # Carry the overnight energy forward without raising the buy cap.
@@ -2063,13 +2110,11 @@ def compute_plan(
         and not export_overlaps_charge
     ):
         path_start_soc = (
+            # Stored energy above the cap and below the reserve is real; only
+            # the physical bounds limit the forecast (#1112, #1113).
             _clamp(
                 cfg.min_soc + usable_after_charge / cfg.capacity_kwh * 100,
-                cfg.min_soc,
-                # Match the energy carried into the after-window pass.
-                100.0 if balancing_due or any(
-                    p.overlay == "happy_hour" and not p.refused for p in daytime_purchases
-                ) else before_ceiling,
+                0.0, 100.0,
             ) if inputs.geometry is not None else target_soc
         )
         soc_path = _soc_path(
@@ -2082,13 +2127,19 @@ def compute_plan(
     if admitted_purchases and geometry is not None:
         # Free Electricity covers only battery buys. Happy Hour also credits
         # house imports inside an admitted purchase; sizing reserved gross load.
-        energy = max(0.0, usable_now - inputs.pre_window_drain_kwh)
+        energy = usable_now - inputs.pre_window_drain_kwh
+        if inputs.geometry is not None:
+            # Below the reserve the battery does not discharge (#1113).
+            energy = max(min(0.0, usable_now), energy)
+        else:
+            energy = max(0.0, energy)
         house_cost = 0.0
         ceiling = before_ceiling
         for i, demand in enumerate(net):
             covered = schedule.cheap_fracs[i] * demand
             drain = demand - covered
-            missing = max(0.0, drain - energy)
+            # The gap below the reserve is not an import (#1113).
+            missing = max(0.0, drain - max(0.0, energy))
             house_import = original_net[i] - demand + covered + missing
             house_cost += house_import * schedule.prices[i]
             for p in admitted_purchases:
@@ -2100,7 +2151,7 @@ def compute_plan(
                     share = max(0.0, (hi - lo).total_seconds() / 3600) / _slot_hours(geometry, i)
                     credited = min(house_import, original_net[i] * share)
                     house_cost -= credited * (schedule.prices[i] - p.effective_price)
-            energy = max(0.0, energy - drain)
+            energy = max(min(0.0, energy), energy - drain)
             energy += _daytime_slot_energy(admitted_purchases, i)
             if charge_limit > 0:
                 hours = _slot_hours(geometry, i) * geometry.window_fracs[i]
@@ -2110,7 +2161,11 @@ def compute_plan(
                     if balancing_due and hours > 0 and not export_overlaps_charge:
                         ceiling = overnight_cap
                     energy += required * hours / remaining_hours
-            energy = min(cfg.capacity_kwh * (ceiling - cfg.min_soc) / 100, energy)
+            if inputs.geometry is not None:
+                # Stored energy above the cap is real; only full bounds it.
+                energy = min(cfg.capacity_kwh * (100.0 - cfg.min_soc) / 100, energy)
+            else:
+                energy = min(cfg.capacity_kwh * (ceiling - cfg.min_soc) / 100, energy)
         planned_cost = house_cost + purchase * schedule.cheap_rate - (export_revenue or 0.0)
         planned_cost += sum(p.energy_kwh / efficiency * p.effective_price
                             for p in admitted_purchases)

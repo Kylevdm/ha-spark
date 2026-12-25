@@ -250,10 +250,7 @@ class SocMismatch(AssertionError):
 
 
 @pytest.mark.parametrize(("seed", "feature"), [
-    (5, None), (13, Hold), (27, Charge), (44, Export),
-    pytest.param(24, None, marks=pytest.mark.xfail(
-        strict=True, raises=SocMismatch, reason="#1113: battery below min_soc",
-    )),
+    (5, None), (13, Hold), (27, Charge), (44, Export), (24, None),
 ])
 def test_hard_soc_coverage(
     seed: int, feature: type[Action] | None, monkeypatch: pytest.MonkeyPatch,
@@ -288,22 +285,14 @@ def test_hard_soc_coverage(
         actions = {step.at + pilot.STEP: type(step.action) for step in result.steps}
         assert any(at < end <= latest.get(at, at) and actions.get(end) is feature
                    for at, end in ends)
-    if findings:
-        assert seed == 24 and {f.rule for f in findings} == {9}, findings
-        assert findings[0].message.startswith("required")
-        raise SocMismatch(findings)
+    assert not findings, findings
 
 
 @pytest.mark.usefixtures("skip_display")
 @pytest.mark.parametrize(("seed", "start_min", "after_min", "hours", "varied"), [
     (0, 3, 26, 24, False), (4, 36, 360, 23, False), (5, 36, 504, 25, False),
     (11, 1, 429, 24, True), (21, 1, 351, 23, True),
-    pytest.param(46, 3, 407, 23, False, marks=pytest.mark.xfail(
-        strict=True, raises=SocMismatch, reason="#1112: battery above the target cap",
-    )),
-    pytest.param(56, 1, 45, 24, False, marks=pytest.mark.xfail(
-        strict=True, raises=SocMismatch, reason="#1113: battery below min_soc",
-    )),
+    (46, 3, 407, 23, False), (56, 1, 45, 24, False),
 ])
 def test_generated_soc_coverage(
     seed: int, start_min: int, after_min: int, hours: int, varied: bool,

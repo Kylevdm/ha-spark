@@ -1973,14 +1973,16 @@ def test_midslot_same_day_export_spends_only_the_rest_of_the_slot_in_progress() 
     assert plan.required_kwh == pytest.approx(without.required_kwh + 2.7 * 0.75)
 
 
-def _pre_window_inputs(now: datetime, soc: float, config: PlannerConfig) -> PlannerInputs:
+def _pre_window_inputs(
+    now: datetime, soc: float, config: PlannerConfig, *, pre: float = 0.5, post: float = 0.25,
+) -> PlannerInputs:
     geometry = compute_horizon_geometry(
         now, config.window_start, config.window_end, ZoneInfo("UTC")
     )
     first, end = geometry.window_slot_range
     loads = [0.0] * len(geometry.slot_starts)
-    loads[:first] = [0.5] * first
-    loads[end:] = [0.25] * (len(loads) - end)
+    loads[:first] = [pre] * first
+    loads[end:] = [post] * (len(loads) - end)
     return PlannerInputs(
         soc=_soc(soc), solar_tomorrow_kwh=0, predicted_home_load_kwh=sum(loads),
         now=now, horizon_start=geometry.horizon_start, geometry=geometry,
@@ -2103,18 +2105,67 @@ def test_pre_window_shortfall_does_not_become_a_charge_obligation(
     assert plan.pre_window_drain_kwh == 1
 
 
-@pytest.mark.parametrize("soc", [10, 80])
-def test_running_window_zero_charge_target_keeps_observed_soc(soc: float) -> None:
+@pytest.mark.parametrize(("soc", "required", "target"), [(10, 2.0, 20.0), (80, 0.0, 80.0)])
+def test_running_window_zero_charge_target_keeps_observed_soc(
+    soc: float, required: float, target: float,
+) -> None:
     config = cfg(capacity_kwh=20)
     now = datetime(2026, 1, 6, 1, tzinfo=UTC)
     inputs = _pre_window_inputs(now, soc, config)
     inputs = replace(inputs, load_slots=(0.0,) * len(inputs.load_slots or ()))
     plan = _plan(inputs, config)
 
-    assert plan.required_kwh == 0
-    assert plan.target_soc == soc
+    # Below the reserve the plan buys the gap back to it even with no load
+    # (#1113): 20 kWh x (20 - 10) % = 2 kWh, targeting the reserve itself.
+    assert plan.required_kwh == pytest.approx(required)
+    assert plan.target_soc == pytest.approx(target)
     assert plan.pre_window_drain_kwh == 0
     assert all(r.name != "reach-charge-window" for r in plan.reservations)
+
+
+def test_below_reserve_window_limited_charge_sizes_from_what_is_held() -> None:
+    # 20 kWh battery, reserve 20 %, cap 90 %, SoC 10 %: E_ws = -2 kWh. The
+    # pre-window load (2 x 0.5 kWh) is imported, not drawn, so the gap stays.
+    # Obligation 18 kWh (36 post-window slots x 0.5), room 14 + 2 = 16 kWh,
+    # window limit 2.04 kW x 6 h = 12.24 kWh binds: required = 12.24 kWh.
+    config = cfg(capacity_kwh=20, max_current_a=40)
+    now = datetime(2026, 1, 5, 22, 30, tzinfo=UTC)
+    plan = _plan(_pre_window_inputs(now, 10, config, post=0.5), config)
+
+    assert plan.required_kwh == pytest.approx(12.24)
+    # Target and path start from the held 10 %: 20 + (-2 + 12.24) / 20 x 100.
+    assert plan.target_soc == pytest.approx(71.2)
+    assert plan.charge_intent.expected_window_start_soc == pytest.approx(10)
+    assert plan.soc_path[0][1] == pytest.approx(71.2)
+
+
+def test_below_reserve_unlimited_window_buys_the_gap_and_the_obligation() -> None:
+    # Same house, full 62.5 A window (19.125 kWh): room 16 kWh binds, so the
+    # plan buys the 2 kWh gap plus 14 kWh to the cap: required = 16 kWh.
+    config = cfg(capacity_kwh=20)
+    now = datetime(2026, 1, 5, 22, 30, tzinfo=UTC)
+    plan = _plan(_pre_window_inputs(now, 10, config, post=0.5), config)
+
+    assert plan.required_kwh == pytest.approx(16)
+    assert plan.target_soc == pytest.approx(90)
+    assert plan.charge_intent.expected_window_start_soc == pytest.approx(10)
+    assert plan.soc_path[0][1] == pytest.approx(90)
+
+
+def test_below_reserve_run_out_and_cost_ignore_the_gap() -> None:
+    # Window limit 0.102 kW x 6 h = 0.612 kWh cannot fill the 2 kWh gap, so the
+    # battery ends the window at -1.388 kWh: it serves nothing afterwards.
+    config = cfg(capacity_kwh=20, max_current_a=2)
+    now = datetime(2026, 1, 5, 22, 30, tzinfo=UTC)
+    inputs = _pre_window_inputs(now, 10, config, post=0.5)
+    plan = _plan(inputs, config)
+
+    assert plan.required_kwh == pytest.approx(0.612)
+    # Run-out is the window end itself, not part-way into the first slot.
+    assert plan.run_out_after_window_at == inputs.geometry.window_end
+    # The 18 kWh deficit is all imported; the gap below the reserve is not
+    # counted as extra house load.
+    assert plan.shortfall_after_window_kwh == pytest.approx(18)
 
 
 @pytest.mark.parametrize("elapsed_slots", [0, 3])

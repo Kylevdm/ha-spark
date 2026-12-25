@@ -12,7 +12,7 @@ from ha_spark.energy.tariff import (
     apply_import_overlay,
     fixed_schedule,
 )
-from tests.test_planner import _soc, _soc_unavailable, cfg
+from tests.test_planner import _pre_window_inputs, _soc, _soc_unavailable, cfg
 from tests.test_planner_limits import config as limits_config
 from tests.test_planner_limits import native
 from tests.test_planner_reserve import site
@@ -574,3 +574,70 @@ def test_repeated_cheap_slots_never_buy_beyond_the_target_cap():
         usable_cap - (inputs.soc_now - config.min_soc) / 100 * config.capacity_kwh)
     assert max(point.soc_pct for point in plan.view.soc) <= config.target_cap + 1e-9
     assert plan.required_kwh == pytest.approx(0)
+
+
+def test_below_reserve_session_before_window_fills_the_gap_first():
+    # 26.88 kWh, reserve 20 %, SoC 10 %: the pre-window walk starts at the held
+    # -2.688 kWh, so the session's headroom is the cap room plus the gap,
+    # 18.816 + 2.688 = 21.504 kWh, and charging fills the gap first (#1113).
+    config = cfg()
+    now = datetime(2026, 1, 12, 12, tzinfo=LONDON)
+    inputs = slot_inputs(now, config)
+    inputs = replace(inputs, soc=_soc(10), load_slots=(0.0,) * len(inputs.load_slots),
+                     solar_slots=(0.0,) * len(inputs.load_slots))
+    session = FreeSession("free_electricity", "before", now + timedelta(hours=1),
+                          now + timedelta(hours=11))
+    plan = planned(replace(inputs, free_sessions=(session,)), config)
+
+    purchase, = plan.daytime_purchases
+    assert not purchase.refused
+    assert purchase.energy_kwh == pytest.approx(21.504)
+    assert plan.required_kwh == 0
+    window, = plan.charge_intent.daytime_windows
+    assert window.target_soc_pct <= config.target_cap
+
+
+def test_below_reserve_session_after_window_sizes_from_the_window_balance():
+    # 20 kWh, reserve 20 %, SoC 10 %, window limit 2.04 kW x 6 h = 12.24 kWh.
+    # The window leaves -2 + 12.24 = 10.24 kWh, so the session after it sees a
+    # headroom of 14 - 10.24 = 3.76 kWh, not 14 - 12.24 = 1.76 kWh (#1113).
+    config = cfg(capacity_kwh=20, max_current_a=40)
+    now = datetime(2026, 1, 5, 22, 30, tzinfo=UTC)
+    inputs = _pre_window_inputs(now, 10, config, post=0.5)
+    end = inputs.geometry.window_end
+    session = FreeSession("free_electricity", "after", end, end + timedelta(hours=2))
+    plan = planned(replace(inputs, free_sessions=(session,)), config)
+
+    assert plan.required_kwh == pytest.approx(12.24)
+    purchase, = plan.daytime_purchases
+    assert not purchase.refused
+    assert purchase.energy_kwh == pytest.approx(3.76)
+    window, = plan.charge_intent.daytime_windows
+    assert window.target_soc_pct <= config.target_cap
+
+
+def test_above_cap_session_after_window_keeps_the_stored_energy():
+    # 20 kWh, cap 90 %, SoC 97 %: the window leaves 15 kWh (95 %), above the
+    # 14 kWh cap room. The first session buys nothing; by the second, real
+    # drains have left 0.2 kWh of headroom, not the 0.8 kWh a clamp to the cap
+    # would invent (#1112). No purchase or window target exceeds the cap.
+    config = cfg(capacity_kwh=20)
+    now = datetime(2026, 1, 12, 23, tzinfo=LONDON)
+    inputs = slot_inputs(now, config)
+    end = inputs.geometry.window_end.astimezone(LONDON)
+    sessions = (
+        FreeSession("free_electricity", "s1", end + timedelta(minutes=30),
+                    end + timedelta(hours=1, minutes=30)),
+        FreeSession("free_electricity", "s2", end + timedelta(hours=2, minutes=30),
+                    end + timedelta(hours=3, minutes=30)),
+    )
+    plan = planned(replace(inputs, soc=_soc(97), free_sessions=sessions), config)
+
+    assert plan.required_kwh == 0
+    assert plan.target_soc <= config.target_cap
+    assert plan.soc_path[0][1] == pytest.approx(95)
+    purchase, = plan.daytime_purchases
+    assert purchase.session_id == "s2"
+    assert purchase.energy_kwh == pytest.approx(0.2)
+    window, = plan.charge_intent.daytime_windows
+    assert window.target_soc_pct <= config.target_cap

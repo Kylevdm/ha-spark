@@ -15,6 +15,8 @@ from ha_spark.energy.soc_integrity import SocMeasurement, SocStatus
 from ha_spark.energy.sources import build_config
 from ha_spark.energy.tariff import fixed_schedule
 from ha_spark.energy.topology import Topology, effective_limits, legacy_topology
+from tests.test_planner import _pre_window_inputs
+from tests.test_planner import cfg as base_cfg
 
 NOW = datetime(2026, 10, 29, 23, 30, tzinfo=UTC)
 
@@ -243,3 +245,17 @@ def test_zero_charge_limit_keeps_a_lower_capped_target() -> None:
     plan = compute_plan(inp, cfg, fixed_schedule(inp, cfg))
     assert plan.required_kwh == 0
     assert plan.target_soc == pytest.approx(90)
+
+
+def test_below_reserve_with_unavailable_limits_buys_nothing() -> None:
+    # Safety property: an unavailable limit still buys nothing below the
+    # reserve, and the target never rises above the observed SoC (#1113).
+    cfg = base_cfg(capacity_kwh=20)
+    now = datetime(2026, 1, 5, 22, 30, tzinfo=UTC)
+    inp = _pre_window_inputs(now, 10, cfg, post=0.5)
+    plan = compute_plan(inp, cfg, fixed_schedule(inp, cfg), limits_unavailable="testing")
+
+    assert plan.limits_reason == "testing"
+    assert plan.required_kwh == 0
+    assert plan.target_soc == pytest.approx(10)
+    assert plan.charge_intent.expected_window_start_soc == pytest.approx(10)
