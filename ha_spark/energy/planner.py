@@ -1979,7 +1979,7 @@ def compute_plan(
             min(battery_room, charge_limit),
         )
     usable_after_charge = usable_at_window + required
-    if balancing_due and inputs.geometry is None:
+    if balancing_due and (inputs.load_slots is None or inputs.geometry is None):
         # Legacy callers keep the original floor at the reserve.
         usable_after_charge = max(0.0, usable_after_charge)
     if inputs.load_slots is not None and inputs.geometry is not None:

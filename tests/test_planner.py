@@ -2680,3 +2680,36 @@ def test_legacy_view_cuts_stored_energy_above_the_cap_to_the_cap() -> None:
     points = [p for p in plan.view.soc if p.at > horizon_start]
     assert points
     assert all(p.soc_pct == pytest.approx(90.0) for p in points)
+
+
+def test_below_reserve_gap_marks_the_overnight_charge_capped() -> None:
+    # Cap 45 % leaves 5 kWh of room; the window reaches -2 + 6.12 = 4.12 kWh.
+    config = cfg(capacity_kwh=20, max_current_a=20, target_cap=45)
+    plan = _plan(_after_window_export_inputs(10.0, config), config)
+    assert plan.overnight_charge_capped is True
+
+
+def test_below_reserve_export_ignores_load_the_battery_cannot_serve() -> None:
+    # 1.5 kWh before the window is imported, so the gap stays 2 kWh: one slot, as without it.
+    config = cfg(capacity_kwh=20, max_current_a=20)
+    inputs = _after_window_export_inputs(10.0, config)
+    assert inputs.load_slots is not None
+    loads = (0.0, 1.5, *inputs.load_slots[2:])
+    plan = _plan(replace(inputs, load_slots=loads), config)
+    assert plan.export_revenue == pytest.approx(1.5)
+
+
+def test_daily_model_balancing_cost_is_geometry_independent_below_reserve() -> None:
+    config = cfg(capacity_kwh=20, max_current_a=2)
+    now = datetime(2026, 1, 5, 6, 0, tzinfo=UTC)
+    geometry = compute_horizon_geometry(
+        now, config.window_start, config.window_end, ZoneInfo("UTC")
+    )
+    with_geometry = PlannerInputs(
+        soc=_soc(10), solar_tomorrow_kwh=0.0, predicted_home_load_kwh=10.0, now=now,
+        geometry=geometry, horizon_start=geometry.horizon_start,
+        balancing_reference_at=geometry.window_start - timedelta(days=40),
+    )
+    costs = [_plan(i, config).planned_cost
+             for i in (with_geometry, replace(with_geometry, geometry=None))]
+    assert costs[0] == pytest.approx(costs[1])
