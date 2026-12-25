@@ -716,14 +716,11 @@ def _event_export_plan(
     else:
         # The window can't always fill to the cap: 62.5 A for six hours adds
         # less than a deep battery's room below the cap.
-        reachable = (
-            max(
-                0.0,
-                cfg.capacity_kwh * (inputs.soc_now - cfg.min_soc) / 100.0
-                - pre_window_outflow,
-            )
-            + charge_limit
-        )
+        # Below the reserve the charge fills the gap before it can fund an
+        # export (#1113); legacy callers keep the floor at the reserve.
+        held = cfg.capacity_kwh * (inputs.soc_now - cfg.min_soc) / 100.0
+        gap = min(0.0, held) if inputs.geometry is not None else 0.0
+        reachable = max(0.0, max(gap, held - pre_window_outflow) + charge_limit)
         charge_capped = reachable < usable_capacity - 1e-9
         usable_capacity = min(usable_capacity, reachable)
 
@@ -918,6 +915,7 @@ def _soc_path(
     target_soc: float,
     cfg: PlannerConfig,
     daytime_purchases: tuple[DaytimePurchase, ...] = (),
+    *, keep_gap: bool = True,
 ) -> tuple[tuple[datetime, float], ...]:
     """Expected SoC at each slot start from the window end, if the plan holds.
 
@@ -952,7 +950,8 @@ def _soc_path(
         )
         # A battery below the reserve does not discharge; one above it stops
         # there, so the drain never lifts a low reading up to the reserve.
-        soc = max(min(cfg.min_soc, soc), soc - drain / cfg.capacity_kwh * 100.0)
+        floor = min(cfg.min_soc, soc) if keep_gap else cfg.min_soc
+        soc = max(floor, soc - drain / cfg.capacity_kwh * 100.0)
         added = _daytime_slot_energy(daytime_purchases, i)
         if i in happy_hour_slots:
             ceiling = 100.0
@@ -1863,8 +1862,10 @@ def compute_plan(
         else 0.0
     )
     pre_window_outflow += pre_window_export_kwh
+    # The gap below the reserve is not house load either (#1113).
+    held_now = max(0.0, usable_now) if inputs.geometry is not None else usable_now
     shortfall_before_window = (
-        max(0.0, pre_window_outflow - usable_now) if inputs.load_slots is not None else 0.0
+        max(0.0, pre_window_outflow - held_now) if inputs.load_slots is not None else 0.0
     )
     # Purchases can replace `net`, but the run-out estimates don't count them.
     original_net = net if inputs.load_slots is not None else []
@@ -1981,7 +1982,7 @@ def compute_plan(
     if balancing_due and inputs.geometry is None:
         # Legacy callers keep the original floor at the reserve.
         usable_after_charge = max(0.0, usable_after_charge)
-    if inputs.geometry is not None:
+    if inputs.load_slots is not None and inputs.geometry is not None:
         # The gap below the reserve is not house load: only energy actually
         # stored after the charge serves the deficit (#1113).
         uncovered = max(0.0, buffered_deficit - max(0.0, usable_after_charge))
@@ -1993,7 +1994,7 @@ def compute_plan(
     run_out_before = run_out_after = None
     if inputs.load_slots is not None and geometry is not None:
         run_out_before = _run_out_at(
-            geometry, original_net, schedule, export, usable_now - inputs.pre_window_drain_kwh,
+            geometry, original_net, schedule, export, held_now - inputs.pre_window_drain_kwh,
             before_window=True,
         )
         # A negative balance would read as running out in the first slot with
@@ -2006,9 +2007,8 @@ def compute_plan(
             before_window=False,
         )
     if inputs.load_slots is not None and inputs.geometry is not None:
-        # usable_at_window is clamped at zero; a shortfall before the window
-        # is imported at the standard rate.
-        uncovered += max(0.0, pre_window_outflow - usable_now)
+        # A shortfall before the window is imported at the standard rate.
+        uncovered += max(0.0, pre_window_outflow - held_now)
     # The grid supplies required/efficiency AC kWh to store `required` kWh
     # (round-trip: AC->DC charging now, DC->AC discharge to the load later).
     purchase = required / efficiency
@@ -2119,6 +2119,7 @@ def compute_plan(
         )
         soc_path = _soc_path(
             geometry, net, schedule, export, path_start_soc, cfg, daytime_purchases,
+            keep_gap=inputs.geometry is not None,
         )
 
     admitted_purchases = tuple(
@@ -2176,7 +2177,7 @@ def compute_plan(
             f"Reserving {pre_window_outflow:.2f} kWh to cover forecast house load until the "
             f"{cfg.window_start:%H:%M} charge window."
         )
-        shortfall = max(0.0, pre_window_outflow - usable_now)
+        shortfall = max(0.0, pre_window_outflow - held_now)
         if shortfall > 1e-9:
             reason += (
                 f" A {shortfall:.2f} kWh shortfall will be imported before the charge window."

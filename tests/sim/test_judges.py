@@ -190,7 +190,7 @@ def test_planted_bug(
         def wrong_path(
             geo: horizon.HorizonGeometry, net: list[float], schedule: TariffSchedule,
             export: ExportIntent | None, target: float, cfg: PlannerConfig,
-            purchases: tuple[DaytimePurchase, ...] = (),
+            purchases: tuple[DaytimePurchase, ...] = (), *, keep_gap: bool = True,
         ) -> tuple[tuple[datetime, float], ...]:
             if bug == "swapped-weights":
                 # Apply each edge slot's tariff weight to its neighbour's load.
@@ -201,7 +201,8 @@ def test_planted_bug(
             else:
                 # Stop the discharge ledger at the target cap, not the reserve floor.
                 cfg = replace(cfg, min_soc=cfg.target_cap)
-            return original_path(geo, net, schedule, export, target, cfg, purchases)
+            return original_path(
+                geo, net, schedule, export, target, cfg, purchases, keep_gap=keep_gap)
 
         monkeypatch.setattr(planner, "_soc_path", wrong_path)
     elif bug == "no-over-limit-refusal":
