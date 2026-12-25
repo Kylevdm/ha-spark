@@ -803,3 +803,23 @@ def test_below_reserve_cost_counts_the_gap_as_held_not_imported():
     assert plan.required_kwh == pytest.approx(0.40625)
     # 2 slots x 1.0 kWh at £0.30 + 0.40625 kWh at £0.069 + free session at £0.
     assert plan.planned_cost == pytest.approx(0.6 + 0.40625 * 0.069)
+
+
+def test_cost_keeps_stored_energy_above_the_cap_before_a_purchase():
+    # 5 kWh, reserve 20 %, cap 90 %, SoC 97 %: 3.85 kWh held, 0.35 kWh more
+    # than the 3.5 kWh the cap allows. Slot 0 has no load, slot 1 uses 1 kWh
+    # (2.85 left), and the free session in slot 2 fills to the cap: 0.65 kWh.
+    # Slot 3 needs 4 kWh from the 3.5 held, so 0.5 kWh is imported at £0.30.
+    # Clamping slot 0 to the cap would lose 0.35 kWh and import 0.85 (#1112).
+    config = cfg(capacity_kwh=5)
+    now = datetime(2026, 1, 5, 21, 30, tzinfo=UTC)
+    inputs = _session_inputs(now, config, 97, [0.0, 1.0, 0.0, 4.0])
+    session = FreeSession("free_electricity", "x", now + timedelta(hours=1),
+                          now + timedelta(hours=1, minutes=30))
+    plan = planned(replace(inputs, free_sessions=(session,)), config)
+
+    purchase, = plan.daytime_purchases
+    assert not purchase.refused
+    assert purchase.energy_kwh == pytest.approx(0.65)
+    assert plan.required_kwh == pytest.approx(0)
+    assert plan.planned_cost == pytest.approx(0.5 * 0.30)
