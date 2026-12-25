@@ -10,7 +10,7 @@ from ha_spark.config import Settings
 from ha_spark.devices.execution import ExecutionContext
 from ha_spark.devices.inverters.solis import solis_current_a
 from ha_spark.energy.balancing import BalancingRecord, FullChargeEvaluator, load_record
-from ha_spark.energy.models import FreeSession, LoadForecast
+from ha_spark.energy.models import FreeSession, LoadForecast, PlannerInputs
 from ha_spark.energy.plan_run import PlanRun, StoredPlanRun
 from ha_spark.energy.planner import _soc_series, compute_plan
 from ha_spark.energy.readiness_ledger import PlanRevision, ReadinessLedger, record_slot
@@ -21,6 +21,7 @@ from ha_spark.energy.topology_record import LoadedTopology
 from tests.test_planner import (
     _SAME_DAY_EVENT,
     _current_event_inputs,
+    _pre_window_inputs,
     _same_day_cfg,
     _same_day_inputs,
     _soc,
@@ -372,3 +373,44 @@ async def test_readiness_uses_100_only_in_the_plans_balancing_window(tmp_path):
     rows = await ReadinessLedger(path).slots(WINDOW, WINDOW + timedelta(days=2))
     assert [row.charge_window_fraction for row in rows] == [0.5, 0, 0.5]
     assert [row.target_cap for row in rows] == [100, config.target_cap, config.target_cap]
+
+
+def test_balancing_target_counts_the_gap_below_the_reserve() -> None:
+    # 20 kWh, reserve 20 %, SoC 10 % (held -2 kWh), 20 A window (6.12 kWh),
+    # 22:30, balancing due, no load. The target is built from the window-start
+    # balance: 20 + (-2 + 6.12) / 20 x 100 = 40.6 %, not from the reserve floor
+    # (which would give 20 + 6.12 / 20 x 100 = 50.6 %) (#1113).
+    config = cfg(capacity_kwh=20, max_current_a=20)
+    now = datetime(2026, 1, 5, 22, 30, tzinfo=UTC)
+    inputs = _pre_window_inputs(now, 10, config, pre=0.0, post=0.0)
+    assert inputs.geometry is not None
+    reference = inputs.geometry.window_start - timedelta(days=8)
+    plan = _compute(replace(inputs, balancing_reference_at=reference), config)
+
+    assert plan.balancing_due
+    assert plan.required_kwh == pytest.approx(6.12)
+    assert plan.target_soc == pytest.approx(40.6)
+
+
+def test_legacy_balancing_floors_the_after_charge_energy_at_the_reserve() -> None:
+    # Old caller (no geometry), 20 kWh, reserve 20 %, SoC 10 % (raw -2 kWh),
+    # 2 A window (0.612 kWh), balancing due, 0.5 kWh in each of the 36
+    # post-window slots (deficit 18 kWh). The window leaves -2 + 0.612 =
+    # -1.388 kWh; legacy callers floor the after-charge energy at the reserve
+    # (0 kWh), so all 18 kWh is uncovered: shortfall 18 kWh and cost
+    # 0.612 x £0.069 + 18 x £0.30 = £5.442228 (#1113).
+    config = cfg(capacity_kwh=20, max_current_a=2)
+    horizon_start = datetime(2026, 1, 5, 23, 30, tzinfo=UTC)
+    loads = [0.0] * 12 + [0.5] * 36
+    inputs = PlannerInputs(
+        soc=_soc(10), solar_tomorrow_kwh=0.0, predicted_home_load_kwh=18.0,
+        horizon_start=horizon_start, load_slots=tuple(loads),
+        solar_slots=(0.0,) * 48,
+        balancing_reference_at=horizon_start - timedelta(days=8),
+    )
+    plan = _compute(inputs, config)
+
+    assert plan.balancing_due
+    assert plan.required_kwh == pytest.approx(0.612)
+    assert plan.shortfall_after_window_kwh == pytest.approx(18.0)
+    assert plan.planned_cost == pytest.approx(0.612 * 0.069 + 18.0 * 0.30)
