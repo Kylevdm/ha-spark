@@ -4,7 +4,7 @@ from datetime import UTC, datetime, time, timedelta
 
 import pytest
 
-from ha_spark.energy.models import FreeSession, PricePoint
+from ha_spark.energy.models import FreeSession, PlannerInputs, PricePoint
 from ha_spark.energy.planner import compute_plan
 from ha_spark.energy.tariff import (
     DynamicTariffProvider,
@@ -822,4 +822,124 @@ def test_cost_keeps_stored_energy_above_the_cap_before_a_purchase():
     assert not purchase.refused
     assert purchase.energy_kwh == pytest.approx(0.65)
     assert plan.required_kwh == pytest.approx(0)
+    assert plan.planned_cost == pytest.approx(0.5 * 0.30)
+
+
+def test_below_reserve_after_window_session_buys_the_gap_plus_cap_room() -> None:
+    # 20 kWh, reserve 20 %, SoC 2 % (held -3.6 kWh), planned at 05:00 inside the
+    # window (ends 05:30), no load. The remaining half hour at 62.5 A adds
+    # 3.1875 kW x 0.5 h = 1.59375 kWh, leaving -2.00625 kWh. The free session
+    # after the window sees the 14 kWh cap room plus the 2.00625 kWh gap:
+    # 16.00625 kWh (the 3.1875 kW rate over 8 h allows 25.5 kWh) (#1113).
+    config = cfg(capacity_kwh=20)
+    now = datetime(2026, 1, 5, 5, 0, tzinfo=UTC)
+    inputs = _session_inputs(now, config, 2, [0.0])
+    end = inputs.geometry.window_end
+    session = FreeSession("free_electricity", "x", end, end + timedelta(hours=8))
+    plan = planned(replace(inputs, free_sessions=(session,)), config)
+
+    assert plan.required_kwh == pytest.approx(1.59375)
+    purchase, = plan.daytime_purchases
+    assert not purchase.refused
+    assert purchase.energy_kwh == pytest.approx(16.00625)
+
+
+def _legacy_inputs(horizon_start, config, soc, loads, **kw):
+    """Old-caller inputs: no geometry, horizon_start at the window start."""
+    return PlannerInputs(
+        soc=_soc(soc), solar_tomorrow_kwh=0.0, predicted_home_load_kwh=sum(loads),
+        horizon_start=horizon_start, load_slots=tuple(loads),
+        solar_slots=(0.0,) * len(loads), **kw,
+    )
+
+
+def test_legacy_after_window_walk_starts_at_the_reserve_floor() -> None:
+    # Old caller, 20 kWh, reserve 50 %, cap 90 %, SoC 0 % (held -10 kWh), 20 A
+    # window (6.12 kWh), no load. The window leaves -10 + 6.12 = -3.88 kWh.
+    # Legacy callers floor the after-window walk at the reserve (0 kWh), so the
+    # free session sees the full cap room 20 x (90-50)/100 = 8 kWh; the 1.02 kW
+    # rate over 10 h allows 10.2 kWh, so the cap room binds: 8 kWh (#1113).
+    config = cfg(capacity_kwh=20, min_soc=50, max_current_a=20)
+    horizon_start = datetime(2026, 1, 5, 23, 30, tzinfo=UTC)
+    inputs = _legacy_inputs(horizon_start, config, 0, [0.0] * 48)
+    end = horizon_start + timedelta(hours=config.window_hours)
+    session = FreeSession("free_electricity", "x", end, end + timedelta(hours=10))
+    plan = planned(replace(inputs, free_sessions=(session,)), config)
+
+    assert plan.required_kwh == pytest.approx(6.12)
+    purchase, = plan.daytime_purchases
+    assert not purchase.refused
+    assert purchase.energy_kwh == pytest.approx(8.0)
+
+
+def test_legacy_cost_starts_at_the_reserve_floor_below_it() -> None:
+    # Old caller, 20 kWh, reserve 20 %, SoC 10 % (raw -2 kWh), 20 A window
+    # (6.12 kWh), 5 kWh in the first post-window slot, a free session later.
+    # The window buys 6.12 kWh at £0.069 = £0.42228. Legacy callers start the
+    # cost ledger at the reserve (0 kWh, not -2); the window charge lifts it to
+    # 6.12 kWh, which covers the 5 kWh load, so no peak import is counted and
+    # the free session costs £0 (#1113).
+    config = cfg(capacity_kwh=20, max_current_a=20)
+    horizon_start = datetime(2026, 1, 5, 23, 30, tzinfo=UTC)
+    loads = [0.0] * 48
+    loads[12] = 5.0
+    inputs = _legacy_inputs(horizon_start, config, 10, loads)
+    slot20 = horizon_start + timedelta(minutes=30 * 20)
+    session = FreeSession("free_electricity", "x", slot20, slot20 + timedelta(minutes=30))
+    plan = planned(replace(inputs, free_sessions=(session,)), config)
+
+    purchase, = plan.daytime_purchases
+    assert not purchase.refused
+    assert plan.required_kwh == pytest.approx(6.12)
+    assert plan.planned_cost == pytest.approx(6.12 * 0.069)
+
+
+def test_legacy_session_cuts_stored_energy_above_the_cap_to_the_cap() -> None:
+    # Old caller, 20 kWh, reserve 20 %, cap 90 % (room 14 kWh), SoC 97 % (15.4
+    # kWh held). The first free session (06:00-07:00) buys nothing (no
+    # headroom) but cuts the stored energy to the 14 kWh cap; the 2 x 0.5 kWh
+    # load between the sessions drains it to 13 kWh, leaving 1 kWh of headroom
+    # that the second session (08:00-09:00) buys (#1112).
+    config = cfg(capacity_kwh=20)
+    horizon_start = datetime(2026, 1, 5, 23, 30, tzinfo=UTC)
+    loads = [0.0] * 48
+    loads[15] = 0.5
+    loads[16] = 0.5
+    inputs = _legacy_inputs(horizon_start, config, 97, loads)
+
+    def at(hours: float) -> datetime:
+        return horizon_start + timedelta(hours=hours)
+
+    sessions = (
+        FreeSession("free_electricity", "s1", at(6.5), at(7.5)),
+        FreeSession("free_electricity", "s2", at(8.5), at(9.5)),
+    )
+    plan = planned(replace(inputs, free_sessions=sessions), config)
+
+    purchase, = plan.daytime_purchases
+    assert purchase.session_id == "s2"
+    assert not purchase.refused
+    assert purchase.energy_kwh == pytest.approx(1.0)
+
+
+def test_legacy_cost_ceiling_cuts_stored_energy_to_the_cap() -> None:
+    # Old caller, 5 kWh, reserve 20 %, cap 90 % (room 3.5 kWh), SoC 97 % (3.85
+    # kWh held), 2 kWh in each of the first two post-window slots, a free
+    # session later. Legacy callers cut the cost ledger to the cap room:
+    # 3.85 -> 3.5 kWh at the first slot. The first 2 kWh load leaves 1.5 kWh,
+    # so the second imports 2 - 1.5 = 0.5 kWh at £0.30 = £0.15; the window buys
+    # nothing (no room above the cap) and the session is free (#1112).
+    config = cfg(capacity_kwh=5)
+    horizon_start = datetime(2026, 1, 5, 23, 30, tzinfo=UTC)
+    loads = [0.0] * 48
+    loads[12] = 2.0
+    loads[13] = 2.0
+    inputs = _legacy_inputs(horizon_start, config, 97, loads)
+    slot20 = horizon_start + timedelta(minutes=30 * 20)
+    session = FreeSession("free_electricity", "x", slot20, slot20 + timedelta(minutes=30))
+    plan = planned(replace(inputs, free_sessions=(session,)), config)
+
+    purchase, = plan.daytime_purchases
+    assert not purchase.refused
+    assert plan.required_kwh == 0.0
     assert plan.planned_cost == pytest.approx(0.5 * 0.30)

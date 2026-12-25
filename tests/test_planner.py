@@ -2430,3 +2430,253 @@ def test_below_reserve_run_out_names_the_first_slot_with_load() -> None:
 
     assert plan.required_kwh == pytest.approx(0.612)
     assert plan.run_out_after_window_at == inputs.geometry.slot_starts[first_after + 2]
+
+
+# --- the energy missing below the reserve is not stored energy (#1113) ---
+
+
+def _after_window_export_inputs(soc: float, config: PlannerConfig) -> PlannerInputs:
+    """Explicit geometry at 06:00; 0.1 kWh a slot after the window; event next evening."""
+    now = datetime(2026, 1, 5, 6, 0, tzinfo=UTC)
+    geometry = compute_horizon_geometry(
+        now, config.window_start, config.window_end, ZoneInfo("UTC")
+    )
+    n = len(geometry.slot_starts)
+    loads = [0.0] * n
+    first_after = geometry.window_slot_range[1]
+    loads[first_after:] = [0.1] * (n - first_after)
+    event_start = datetime(2026, 1, 6, 17, 0, tzinfo=UTC)
+    return PlannerInputs(
+        soc=_soc(soc), solar_tomorrow_kwh=0.0, predicted_home_load_kwh=sum(loads),
+        now=now, geometry=geometry, horizon_start=geometry.horizon_start,
+        load_slots=tuple(loads), solar_slots=(0.0,) * n,
+        flexibility_event=FlexibilityEvent(
+            start=event_start, end=event_start + timedelta(minutes=90),
+            direction="export", updated_at=now, rate_gbp_kwh=1.0,
+        ),
+    )
+
+
+@pytest.mark.parametrize("soc, slots, revenue", [
+    (2.0, 0, 0.0),
+    (10.0, 1, 1.5),
+    (20.0, 2, 3.0),
+])
+def test_below_reserve_export_waits_for_the_gap_to_fill(
+    soc: float, slots: int, revenue: float,
+) -> None:
+    # 20 kWh, reserve 20 %, 20 A window (6.12 kWh), no load before the window,
+    # 0.1 kWh a slot after it, paid event 17:00-18:30 next day at £1. Each slot
+    # exports min(3.68 DNO, 3.2 battery - 0.2 house) = 3.0 kW = 1.5 kWh. The
+    # post-event reserve is 10 x 0.1 = 1.0 kWh and the house through the event
+    # is 23 x 0.1 + 3 x 0.1 = 2.6 kWh. Below the reserve the window must fill
+    # the gap before it funds an export (#1113): reachable = held + 6.12.
+    # SoC 2 %: -3.6 + 6.12 = 2.52 - 1.0 - 2.6 < 0, no export. SoC 10 %:
+    # -2 + 6.12 = 4.12 - 1.0 - 2.6 = 0.52 kWh, plus 0.98 kWh bought back from
+    # the post-event reserve (£0.30 < £1), funds the last slot only: 1.5 kWh.
+    # SoC 20 %: 0 + 6.12 - 1.0 - 2.6 = 2.52 kWh funds two slots: 3.0 kWh.
+    config = cfg(capacity_kwh=20, max_current_a=20)
+    plan = _plan(_after_window_export_inputs(soc, config), config)
+    export = plan.charge_intent.export
+    if slots == 0:
+        assert export is None
+        assert plan.export_revenue is None
+        return
+    assert export is not None
+    assert len(export.selected_slots) == slots
+    event_end = datetime(2026, 1, 6, 18, 30, tzinfo=UTC)
+    assert export.selected_slots == tuple(
+        event_end - timedelta(minutes=30 * (slots - i)) for i in range(slots)
+    )
+    assert plan.export_revenue == pytest.approx(revenue)
+
+
+def test_legacy_export_below_reserve_keeps_the_reserve_floor() -> None:
+    # Old caller (no geometry): horizon_start at the window start, 48 slots,
+    # 20 kWh, reserve 20 %, SoC 10 % (held -2 kWh), 20 A window (6.12 kWh),
+    # 0.1 kWh a slot after the window, event 17:00-18:30 next day at £1.
+    # Legacy callers floor the export reach at the reserve (gap 0), so the
+    # window funds reachable = 0 + 6.12 kWh: available 6.12 - 1.0 post-event
+    # - 2.6 house = 2.52 kWh plus 0.48 kWh bought back from the reserve, which
+    # funds two slots (3.0 kWh), not the one a negative gap would leave (#1113).
+    config = cfg(capacity_kwh=20, max_current_a=20)
+    horizon_start = datetime(2026, 1, 5, 23, 30, tzinfo=UTC)
+    loads = [0.0] * 12 + [0.1] * 36
+    event_start = datetime(2026, 1, 6, 17, 0, tzinfo=UTC)
+    inputs = PlannerInputs(
+        soc=_soc(10), solar_tomorrow_kwh=0.0, predicted_home_load_kwh=sum(loads),
+        horizon_start=horizon_start, load_slots=tuple(loads),
+        solar_slots=(0.0,) * 48,
+        flexibility_event=FlexibilityEvent(
+            start=event_start, end=event_start + timedelta(minutes=90),
+            direction="export", updated_at=horizon_start, rate_gbp_kwh=1.0,
+        ),
+    )
+    plan = _plan(inputs, config)
+    export = plan.charge_intent.export
+    assert export is not None
+    assert export.selected_slots == (
+        event_start + timedelta(minutes=30), event_start + timedelta(minutes=60),
+    )
+    assert plan.export_revenue == pytest.approx(3.0)
+
+
+def test_export_reachable_energy_is_floored_at_zero() -> None:
+    # 20 kWh, reserve 20 %, cap 20 % (no room above the reserve), SoC 2 %
+    # (held -3.6 kWh), 10 A window (3.06 kWh), event after the window. The
+    # window adds less than the 3.6 kWh gap, so the reachable export energy is
+    # negative before the floor. Floored at zero it is not below the (zero)
+    # usable capacity, so the charge window is not reported as the binding cap
+    # (#1113).
+    config = cfg(capacity_kwh=20, min_soc=20, target_cap=20, max_current_a=10)
+    plan = _plan(_after_window_export_inputs(2.0, config), config)
+    assert plan.charge_intent.export is None
+    assert plan.overnight_charge_capped is False
+
+
+def test_below_reserve_no_load_costs_only_the_gap_buyback() -> None:
+    # 20 kWh, reserve 20 %, SoC 10 % (held -2 kWh), 22:30, no load at all. The
+    # window buys the 2 kWh gap back to the reserve at £0.069 = £0.138; the
+    # missing energy below the reserve is not house load, so there is no
+    # shortfall and no run-out (#1113).
+    config = cfg(capacity_kwh=20)
+    now = datetime(2026, 1, 5, 22, 30, tzinfo=UTC)
+    plan = _plan(_pre_window_inputs(now, 10, config, pre=0.0, post=0.0), config)
+    assert plan.required_kwh == pytest.approx(2.0)
+    assert plan.planned_cost == pytest.approx(2.0 * 0.069)
+    assert plan.shortfall_before_window_kwh == 0.0
+    assert plan.shortfall_after_window_kwh == 0.0
+    assert plan.run_out_before_window_at is None
+    assert plan.run_out_after_window_at is None
+
+
+def test_pre_window_load_imports_the_shortfall_not_the_gap() -> None:
+    # Same house, 0.5 kWh in each of the two slots before the 23:30 window:
+    # outflow 1.0 kWh. The battery below the reserve does not discharge, so the
+    # whole 1.0 kWh is imported at £0.30; the 2 kWh gap below the reserve is
+    # not counted again (#1113). Cost = 2 kWh at £0.069 + 1.0 kWh at £0.30.
+    config = cfg(capacity_kwh=20)
+    now = datetime(2026, 1, 5, 22, 30, tzinfo=UTC)
+    inputs = _pre_window_inputs(now, 10, config, pre=0.5, post=0.0)
+    plan = _plan(inputs, config)
+    assert plan.pre_window_drain_kwh == pytest.approx(1.0)
+    assert plan.shortfall_before_window_kwh == pytest.approx(1.0)
+    assert plan.planned_cost == pytest.approx(2.0 * 0.069 + 1.0 * 0.30)
+    reach = next(r for r in plan.reservations if r.name == "reach-charge-window")
+    assert reach.reason == (
+        "Reserving 1.00 kWh to cover forecast house load until the 23:30 charge window."
+        " A 1.00 kWh shortfall will be imported before the charge window."
+    )
+
+
+def test_below_reserve_run_out_before_window_skips_empty_slots() -> None:
+    # 20 kWh, reserve 20 %, SoC 10 % (0 kWh held above the reserve). No load in
+    # the first pre-window slot, 0.5 kWh in the second. The run-out walk starts
+    # from what the battery holds above the reserve (0 kWh), skips the empty
+    # slot and names the second; a start from the raw -2 kWh balance would read
+    # as running out in the first slot even with no drain (#1113).
+    config = cfg(capacity_kwh=20)
+    now = datetime(2026, 1, 5, 22, 30, tzinfo=UTC)
+    inputs = _pre_window_inputs(now, 10, config, pre=0.0, post=0.0)
+    loads = [0.0] * len(inputs.load_slots or ())
+    loads[1] = 0.5  # the 23:00 slot; slot 0 (22:30) stays empty
+    inputs = replace(inputs, load_slots=tuple(loads), predicted_home_load_kwh=0.5)
+    plan = _plan(inputs, config)
+    assert plan.run_out_before_window_at == datetime(2026, 1, 5, 23, 0, tzinfo=UTC)
+
+
+def test_daily_model_cost_is_geometry_independent_below_reserve() -> None:
+    # Daily model (no load_slots), 20 kWh, reserve 20 %, SoC 10 % (held -2 kWh),
+    # 2 A window (0.612 kWh), 10 kWh forecast load, no solar. The window adds
+    # 0.612 kWh against the 2 kWh gap, leaving -1.388 kWh, so the daily rule
+    # counts 10 - (-2) - 0.612 = 11.388 kWh uncovered at £0.30. With geometry
+    # set the cost must be the same as without it (#1113).
+    config = cfg(capacity_kwh=20, max_current_a=2)
+    now = datetime(2026, 1, 5, 6, 0, tzinfo=UTC)
+    geometry = compute_horizon_geometry(
+        now, config.window_start, config.window_end, ZoneInfo("UTC")
+    )
+    base = PlannerInputs(soc=_soc(10), solar_tomorrow_kwh=0.0, predicted_home_load_kwh=10.0)
+    with_geometry = replace(
+        base, now=now, geometry=geometry, horizon_start=geometry.horizon_start
+    )
+    without = replace(base, now=None, geometry=None, horizon_start=None)
+    # cheap_net = min(10, 0 + 10 x 6/24) = 2.5 kWh; purchase 0.612 kWh at
+    # £0.069; uncovered 11.388 kWh at £0.30.
+    expected = (2.5 + 0.612) * 0.069 + 11.388 * 0.30
+    assert _plan(with_geometry, config).planned_cost == pytest.approx(expected)
+    assert _plan(without, config).planned_cost == pytest.approx(expected)
+
+
+def test_legacy_shortfall_reads_the_raw_balance_below_reserve() -> None:
+    # Old caller (no geometry), 20 kWh, reserve 20 %, SoC 10 % (raw balance
+    # -2 kWh), 1.0 kWh legacy pre-window drain, no slot load. Legacy callers
+    # keep the pre-#1113 number: the shortfall is measured from the raw
+    # balance, 1.0 - (-2) = 3.0 kWh, not from the reserve floor (#1113).
+    config = cfg(capacity_kwh=20)
+    horizon_start = datetime(2026, 1, 5, 23, 30, tzinfo=UTC)
+    inputs = PlannerInputs(
+        soc=_soc(10), solar_tomorrow_kwh=0.0, predicted_home_load_kwh=0.0,
+        pre_window_drain_kwh=1.0, horizon_start=horizon_start,
+        load_slots=(0.0,) * 48, solar_slots=(0.0,) * 48,
+    )
+    plan = _plan(inputs, config)
+    assert plan.shortfall_before_window_kwh == pytest.approx(3.0)
+    reach = next(r for r in plan.reservations if r.name == "reach-charge-window")
+    assert " A 3.00 kWh shortfall will be imported before the charge window." in reach.reason
+
+
+def test_legacy_soc_path_floors_at_the_reserve_below_it() -> None:
+    # Old caller, 20 kWh, reserve 20 %, SoC 10 %, no charge current (0 A), 0.5 kWh
+    # in the first post-window slot. Legacy callers keep the pre-#1113 path
+    # floor at the reserve: the drain would read 10 % - 2.5 % = 7.5 %, but the
+    # floor holds the forecast at the 20 % reserve from the next slot on (#1113).
+    config = cfg(capacity_kwh=20, max_current_a=0)
+    horizon_start = datetime(2026, 1, 5, 23, 30, tzinfo=UTC)
+    loads = [0.0] * 48
+    loads[12] = 0.5
+    inputs = PlannerInputs(
+        soc=_soc(10), solar_tomorrow_kwh=0.0, predicted_home_load_kwh=0.5,
+        horizon_start=horizon_start, load_slots=tuple(loads),
+        solar_slots=(0.0,) * 48,
+    )
+    plan = _plan(inputs, config)
+    assert plan.required_kwh == 0.0
+    assert plan.soc_path[0][1] == pytest.approx(10.0)
+    assert all(soc == pytest.approx(20.0) for _, soc in plan.soc_path[1:])
+
+
+def test_legacy_run_out_after_window_uses_the_raw_balance() -> None:
+    # Old caller, 20 kWh, reserve 20 %, SoC 10 %, 2 A window (0.612 kWh), no
+    # load. The window leaves -2 + 0.612 = -1.388 kWh. Legacy callers pass that
+    # raw balance to the after-window run-out walk, which reads a negative
+    # balance as running out at the first post-window slot (the window end),
+    # even with no drain (#1113).
+    config = cfg(capacity_kwh=20, max_current_a=2)
+    horizon_start = datetime(2026, 1, 5, 23, 30, tzinfo=UTC)
+    inputs = PlannerInputs(
+        soc=_soc(10), solar_tomorrow_kwh=0.0, predicted_home_load_kwh=0.0,
+        horizon_start=horizon_start, load_slots=(0.0,) * 48,
+        solar_slots=(0.0,) * 48,
+    )
+    plan = _plan(inputs, config)
+    assert plan.required_kwh == pytest.approx(0.612)
+    assert plan.run_out_after_window_at == datetime(2026, 1, 6, 5, 30, tzinfo=UTC)
+
+
+def test_legacy_view_cuts_stored_energy_above_the_cap_to_the_cap() -> None:
+    # Old caller, 20 kWh, reserve 20 %, cap 90 %, SoC 97 %: 15.4 kWh held, above
+    # the 14 kWh cap room. Legacy callers cut the forecast to the cap, so every
+    # view point after now reads 90 %, not the observed 97 % (#1112).
+    config = cfg(capacity_kwh=20)
+    horizon_start = datetime(2026, 1, 5, 23, 30, tzinfo=UTC)
+    inputs = PlannerInputs(
+        soc=_soc(97), solar_tomorrow_kwh=0.0, predicted_home_load_kwh=0.0,
+        horizon_start=horizon_start, load_slots=(0.0,) * 48,
+        solar_slots=(0.0,) * 48,
+    )
+    plan = _plan(inputs, config)
+    assert plan.view is not None
+    points = [p for p in plan.view.soc if p.at > horizon_start]
+    assert points
+    assert all(p.soc_pct == pytest.approx(90.0) for p in points)
