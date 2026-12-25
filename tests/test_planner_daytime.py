@@ -641,3 +641,165 @@ def test_above_cap_session_after_window_keeps_the_stored_energy():
     assert purchase.energy_kwh == pytest.approx(0.2)
     window, = plan.charge_intent.daytime_windows
     assert window.target_soc_pct <= config.target_cap
+
+
+def _session_inputs(now, config, soc, loads):
+    """UTC slot inputs with explicit per-slot loads and a trusted SoC.
+
+    ``loads`` is indexed by slot; it is padded or truncated to the geometry.
+    """
+    from zoneinfo import ZoneInfo
+
+    from ha_spark.energy.horizon import compute_horizon_geometry
+    from ha_spark.energy.models import PlannerInputs
+
+    geometry = compute_horizon_geometry(now, config.window_start, config.window_end,
+                                        ZoneInfo("UTC"))
+    n = len(geometry.slot_starts)
+    padded = (list(loads) + [0.0] * n)[:n]
+    return PlannerInputs(
+        soc=_soc(soc), solar_tomorrow_kwh=0, predicted_home_load_kwh=sum(padded),
+        now=now, horizon_start=geometry.horizon_start, geometry=geometry,
+        load_slots=tuple(padded),
+    )
+
+
+def test_below_reserve_session_run_keeps_the_gap_against_uncovered_load():
+    # 20 kWh, reserve 20 %, SoC 10 %: the walk starts at the held -2 kWh.
+    # A 15-minute session covers half of slot 0 (load 1.0 kWh), leaving 0.5 kWh
+    # uncovered. The rate binds the buy at 3.1875 kW x 0.25 h = 0.796875 kWh.
+    # The uncovered drain must not lift the gap: energy stays at
+    # -2 + 0.796875 = -1.203125 kWh, so the window opens at
+    # 20 + (-1.203125) / 20 x 100 = 13.984375 % (#1113).
+    config = cfg(capacity_kwh=20)
+    now = datetime(2026, 1, 5, 22, 30, tzinfo=UTC)
+    n = 50
+    loads = [0.0] * n
+    loads[0] = 1.0
+    loads[14:] = [0.25] * (n - 14)
+    inputs = _session_inputs(now, config, 10, loads)
+    session = FreeSession("free_electricity", "x", now, now + timedelta(minutes=15))
+    plan = planned(replace(inputs, free_sessions=(session,)), config)
+
+    purchase, = plan.daytime_purchases
+    assert not purchase.refused
+    assert purchase.energy_kwh == pytest.approx(0.796875)
+    assert plan.charge_intent.expected_window_start_soc == pytest.approx(13.984375)
+    assert plan.required_kwh == pytest.approx(10.203125)
+
+
+def test_session_run_drain_stops_at_the_reserve_from_above():
+    # 20 kWh, reserve 20 %, SoC 22 %: the walk starts at the held 0.4 kWh.
+    # The same 15-minute session leaves 0.5 kWh of slot 0's 1.0 kWh load
+    # uncovered, more than the 0.4 kWh held. The drain stops at the reserve
+    # (0 kWh usable), then the 0.796875 kWh buy lands: energy = 0.796875 kWh,
+    # not 0.4 - 0.5 + 0.796875 = 0.696875 kWh (#1113).
+    config = cfg(capacity_kwh=20)
+    now = datetime(2026, 1, 5, 22, 30, tzinfo=UTC)
+    n = 50
+    loads = [0.0] * n
+    loads[0] = 1.0
+    loads[14:] = [0.25] * (n - 14)
+    inputs = _session_inputs(now, config, 22, loads)
+    session = FreeSession("free_electricity", "x", now, now + timedelta(minutes=15))
+    plan = planned(replace(inputs, free_sessions=(session,)), config)
+
+    purchase, = plan.daytime_purchases
+    assert not purchase.refused
+    assert purchase.energy_kwh == pytest.approx(0.796875)
+    # Window opens at 20 + 0.796875 / 20 x 100 = 23.984375 %.
+    assert plan.charge_intent.expected_window_start_soc == pytest.approx(23.984375)
+
+
+def test_walk_start_floored_at_what_the_battery_holds():
+    # 20 kWh, reserve 20 %, SoC 30 %: usable 2 kWh. A legacy pre-window drain
+    # of 5 kWh exceeds it; below the reserve the battery does not discharge,
+    # so the walk starts floored at min(0, 2) = 0 kWh, not at 2 - 5 = -3 kWh.
+    # The 1-hour session then buys at the 3.1875 kW rate: 3.1875 kWh, and the
+    # window opens at 20 + 3.1875 / 20 x 100 = 35.9375 % (#1113).
+    config = cfg(capacity_kwh=20)
+    now = datetime(2026, 1, 5, 22, 30, tzinfo=UTC)
+    inputs = _pre_window_inputs(now, 30, config)
+    inputs = replace(inputs, pre_window_drain_kwh=5.0)
+    session = FreeSession("free_electricity", "x", now, now + timedelta(hours=1))
+    plan = planned(replace(inputs, free_sessions=(session,)), config)
+
+    purchase, = plan.daytime_purchases
+    assert not purchase.refused
+    assert purchase.energy_kwh == pytest.approx(3.1875)
+    assert plan.charge_intent.expected_window_start_soc == pytest.approx(35.9375)
+    assert plan.required_kwh == pytest.approx(5.8125)
+
+
+def test_window_balance_below_reserve_keeps_the_gap_through_the_straddle():
+    # 20 kWh, reserve 20 %, SoC 10 %, window opens at 23:45 inside slot 2.
+    # A 30-minute session buys 1.59375 kWh against the held -2 kWh, leaving
+    # the walk balance at -0.40625 kWh. The straddle (half of slot 2's 1.0 kWh
+    # load before the window) must not erase the gap: the balance stays at
+    # -0.40625 kWh, so the window opens at 20 - 0.40625 / 20 x 100 = 17.96875 %
+    # (#1113).
+    config = cfg(capacity_kwh=20, window_start=time(23, 45), window_end=time(5, 45))
+    now = datetime(2026, 1, 5, 22, 30, tzinfo=UTC)
+    loads = [0.0] * 51
+    loads[2] = 1.0  # the straddle slot: window opens half-way through it
+    loads[15:] = [0.25] * 36
+    inputs = _session_inputs(now, config, 10, loads)
+    session = FreeSession("free_electricity", "x", now, now + timedelta(minutes=30))
+    plan = planned(replace(inputs, free_sessions=(session,)), config)
+
+    purchase, = plan.daytime_purchases
+    assert not purchase.refused
+    assert purchase.energy_kwh == pytest.approx(1.59375)
+    assert plan.charge_intent.expected_window_start_soc == pytest.approx(17.96875)
+
+
+def test_window_balance_draining_from_above_stops_at_the_reserve():
+    # 20 kWh, reserve 20 %, SoC 10 % (held -2 kWh), window opens at 23:45
+    # inside slot 2. A 1-hour session buys 3.1875 kWh, lifting the walk balance
+    # to 1.1875 kWh — above the reserve. The straddle (half of slot 2's 3.0 kWh
+    # load = 1.5 kWh) would drain it to -0.3125 kWh; the reserve floor holds it
+    # at 0 kWh, so the window opens at the reserve itself: 20 % (#1113).
+    config = cfg(capacity_kwh=20, window_start=time(23, 45), window_end=time(5, 45))
+    now = datetime(2026, 1, 5, 22, 30, tzinfo=UTC)
+    loads = [0.0] * 51
+    loads[2] = 3.0  # the straddle slot: half its load falls before the window
+    loads[15:] = [0.25] * 36
+    inputs = _session_inputs(now, config, 10, loads)
+    session = FreeSession("free_electricity", "x", now, now + timedelta(hours=1))
+    plan = planned(replace(inputs, free_sessions=(session,)), config)
+
+    purchase, = plan.daytime_purchases
+    assert not purchase.refused
+    assert purchase.energy_kwh == pytest.approx(3.1875)
+    assert plan.charge_intent.expected_window_start_soc == pytest.approx(20.0)
+
+
+def test_below_reserve_cost_counts_the_gap_as_held_not_imported():
+    # 20 kWh, reserve 20 %, SoC 10 % (held -2 kWh). Slot 0 has 1.0 kWh of load
+    # covered by a free 30-minute session (buys 1.59375 kWh at £0); slot 1 has
+    # 1.0 kWh uncovered at £0.30. No post-window load.
+    #
+    # Cost loop, slot 0: net is zeroed by the session, so drain = 0. The held
+    # -2 kWh is not an import: missing = max(0, 0 - max(0, -2)) = 0, and
+    # house_import = original 1.0 - 0 + 0 + 0 = 1.0 kWh at £0.30 = £0.30.
+    # The session adds 1.59375 kWh: energy = -2 + 1.59375 = -0.40625 kWh.
+    # Slot 1: drain = 1.0. missing = max(0, 1.0 - max(0, -0.40625)) = 1.0
+    # (the gap below the reserve is not an import). house_import = 1.0 -
+    # 1.0 + 0 + 1.0 = 1.0 kWh at £0.30 = £0.30. House cost = £0.60.
+    # The window buys required = 0.40625 kWh at £0.069 = £0.02803125.
+    # The free session costs £0. planned_cost = 0.60 + 0.02803125 = £0.62803125.
+    config = cfg(capacity_kwh=20)
+    now = datetime(2026, 1, 5, 22, 30, tzinfo=UTC)
+    loads = [0.0] * 50
+    loads[0] = 1.0
+    loads[1] = 1.0
+    inputs = _session_inputs(now, config, 10, loads)
+    session = FreeSession("free_electricity", "x", now, now + timedelta(minutes=30))
+    plan = planned(replace(inputs, free_sessions=(session,)), config)
+
+    purchase, = plan.daytime_purchases
+    assert not purchase.refused
+    assert purchase.energy_kwh == pytest.approx(1.59375)
+    assert plan.required_kwh == pytest.approx(0.40625)
+    # 2 slots x 1.0 kWh at £0.30 + 0.40625 kWh at £0.069 + free session at £0.
+    assert plan.planned_cost == pytest.approx(0.6 + 0.40625 * 0.069)

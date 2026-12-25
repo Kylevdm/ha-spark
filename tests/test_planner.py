@@ -2395,3 +2395,38 @@ def test_plan_view_soc_warning_never_echoes_upstream_detail(status: SocStatus) -
     assert "SECRET-VIEW-CANARY" not in repr(plan.view)
     assert plan.view.headline.soc_now is None
     assert plan.view.lines[0].kind == "warning"
+
+
+def test_below_reserve_path_stays_flat_at_what_is_held() -> None:
+    # 20 kWh, reserve 20 %, SoC 10 %, window limit 0.102 kW x 6 h = 0.612 kWh.
+    # The window leaves -2 + 0.612 = -1.388 kWh = 13.06 %. Post-window load of
+    # 0.5 kWh per slot cannot discharge a battery below its reserve: the path
+    # stays flat at 13.06 %, neither rising to the 20 % reserve nor falling.
+    config = cfg(capacity_kwh=20, max_current_a=2)
+    now = datetime(2026, 1, 5, 22, 30, tzinfo=UTC)
+    plan = _plan(_pre_window_inputs(now, 10, config, post=0.5), config)
+
+    # -2 + 0.612 = -1.388 kWh; 20 + (-1.388) / 20 x 100 = 13.06 %.
+    assert plan.soc_path[0][1] == pytest.approx(13.06)
+    assert all(soc == pytest.approx(13.06) for _, soc in plan.soc_path)
+
+
+def test_below_reserve_run_out_names_the_first_slot_with_load() -> None:
+    # 20 kWh, reserve 20 %, SoC 10 %, window limit 0.612 kWh: the window leaves
+    # -2 + 0.612 = -1.388 kWh. No load in the first two slots after the window,
+    # then 0.5 kWh. A negative balance would read as running out in the first
+    # slot even with no drain; passed at least the reserve floor (0 kWh), the
+    # walk skips the empty slots and names the first slot that has load.
+    config = cfg(capacity_kwh=20, max_current_a=2)
+    now = datetime(2026, 1, 5, 22, 30, tzinfo=UTC)
+    inputs = _pre_window_inputs(now, 10, config, post=0.0)
+    assert inputs.geometry is not None
+    first_after = inputs.geometry.window_slot_range[1]
+    loads = [0.0] * len(inputs.load_slots or ())
+    loads[first_after + 2] = 0.5
+    loads[first_after + 3] = 0.5
+    inputs = replace(inputs, load_slots=tuple(loads))
+    plan = _plan(inputs, config)
+
+    assert plan.required_kwh == pytest.approx(0.612)
+    assert plan.run_out_after_window_at == inputs.geometry.slot_starts[first_after + 2]
