@@ -50,6 +50,9 @@ class EvidenceRead:
     overnight: bool
     ev_via_sibling: bool = False
     corroborated: tuple[DispatchWindow, ...] = ()
+    # A fresh reading shows some inverter's battery discharging inside its fresh
+    # resident window (#1006). False when unknown: it only ever re-enables holding.
+    discharging: bool = False
 
 
 class NativeEvidence:
@@ -207,6 +210,8 @@ class NativeEvidence:
             windows = []
         inverters = list(c.native.inverters.values())
         overnight = bool(inverters) and all(self._overnight(i, now, options) for i in inverters)
+        # Fresh discharge counts even when a window read fails on the same tick.
+        discharging = any(self._direction(i, now, options) is False for i in inverters)
         # Match the shipped start-clock exclusion, only when
         # every inverter has a fresh readable window. Unknown retains the hold.
         windows = [w for w in windows if not all(self._covered(i, w, now) for i in inverters)]
@@ -222,7 +227,7 @@ class NativeEvidence:
         via_sibling = freshness.get("ev_status", Freshness("unknown", None)).via_sibling
         return EvidenceRead(charging, ev.last_reported if ev and not via_sibling else None,
                             trusted, tuple(windows + corroborated), overnight, via_sibling,
-                            corroborated=tuple(corroborated))
+                            corroborated=tuple(corroborated), discharging=discharging)
 
     def _addon_dispatches(self, now: datetime) -> "AddonDispatches | None":
         c = self.coordinator
@@ -237,6 +242,10 @@ class NativeEvidence:
             return None
         return addon
 
+    def window(self, inverter: Inverter, now: datetime) -> tuple[time, time] | None:
+        """The resident Slot 1 charge window from a fresh (60 s) read, or None."""
+        return self._window(inverter, now)
+
     def _window(self, inverter: Inverter, now: datetime) -> tuple[time, time] | None:
         reading = self.coordinator.native.reading(inverter, "holding_43141")
         if reading is None or not fresh(reading.read_at, now, 60):
@@ -250,33 +259,44 @@ class NativeEvidence:
             return False
         return in_window(window.start.astimezone(zone).time(), *resident)
 
+    def _resident_now(self, inverter: Inverter, now: datetime) -> bool:
+        zone = self.coordinator.control.household_zone()
+        resident = self._window(inverter, now)
+        return (zone is not None and resident is not None
+                and in_window(now.astimezone(zone).time(), *resident))
+
     def _overnight(self, inverter: Inverter, now: datetime, options: EvidenceOptions) -> bool:
+        return (self._resident_now(inverter, now)
+                and self._direction(inverter, now, options) is True)
+
+    def _direction(self, inverter: Inverter, now: datetime,
+                   options: EvidenceOptions) -> bool | None:
+        """True: not discharging; False: a fresh reading shows discharge; None: unknown."""
         c = self.coordinator
         zone = c.control.household_zone()
-        resident = self._window(inverter, now)
-        if (zone is None or resident is None
-                or not in_window(now.astimezone(zone).time(), *resident)):
-            return False
+        if zone is None:
+            return None
         source = options.battery_direction
         if source.source == "native":
             reading = c.native.reading(inverter, "input_33132")
             if (reading is None or reading.registers is None
                     or not fresh(reading.read_at, now, source.max_age_s)):
-                return False
+                return None
             point = next(p for p in POINTS if p.address == 33149)
             watts = decode(point, reading.registers, zone, frame=True)
             if not isinstance(watts, (int, float)):
-                return False
+                return None
             # The direction register signs native battery power (charging
             # positive), so the owner's grid-port power_sign does not apply.
             return watts > -50
         state = c.hass.states.get(source.entity_id) if source.entity_id else None
         if (state is None or not fresh(state.last_reported, now, source.max_age_s)
                 or state.attributes.get("unit_of_measurement") != "W"):
-            return False
+            return None
         try:
             watts = float(state.state)
         except (ValueError, OverflowError):
-            return False
-        return isfinite(watts) and watts * (1 if options.battery_discharge_sign == "positive"
-                                           else -1) < 50
+            return None
+        if not isfinite(watts):
+            return None
+        return watts * (1 if options.battery_discharge_sign == "positive" else -1) < 50

@@ -2,7 +2,8 @@
 
 Status: Accepted (#800, owner decisions 2026-11-28). Implemented. Amends
 [ADR-0007](0007-protection-evidence-and-outage-boundary.md) and
-[ADR-0015](0015-dispatch-hold-handover.md).
+[ADR-0015](0015-dispatch-hold-handover.md). Changed by
+[ADR-0020](0020-window-start-release.md) (the window-start release).
 
 ## Context
 
@@ -53,8 +54,13 @@ when its own evidence corroborates it.
   remembers the latest corroborated window end per inverter, only for an
   existing dispatch hold. Until that end, the entity's empty list cannot
   release the hold, which lasts at least to that end and no longer on the
-  add-on's account. Holds the entity formed with no add-on window behind them
-  release exactly as before. Nothing is persisted: a restart forgets the
+  add-on's account. The one exception is the window-start release
+  ([ADR-0020](0020-window-start-release.md)): it can end a backed hold early, and for
+  the rest of that overnight window a corroborated window starts no new one,
+  unless the battery is seen discharging, a fresh read of the window fails, the
+  site leaves Optimise or the authority epoch changes. Holds the entity formed
+  with no add-on window behind them release exactly as before, apart from the
+  window-start release, which ends them like any other hold. Nothing is persisted: a restart forgets the
   backing and the entity decides again.
 
 ## Consequences

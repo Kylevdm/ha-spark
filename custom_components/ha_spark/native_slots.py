@@ -265,5 +265,8 @@ class NativeSlots:
                         self.epoch, (round(written * 10), *block))
             else:
                 self.boundary.verified_windows[self.inverter.id] = (self.epoch, block)
+                # Counts this pass's own verified window for the apply's plan record (#1006).
+                self.boundary.window_writes[self.inverter.id] = (
+                    self.boundary.window_writes.get(self.inverter.id, 0) + 1)
         # Whether the current stays counted is judged on the current alone.
         return worst(results, written_a=current_result.written_a), attempted and keep
